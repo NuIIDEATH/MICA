@@ -10,23 +10,29 @@
 
 ---
 
-A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-and-drop module instantiation, intelligent signal grouping, automatic connectivity inference, and one-click export — all in a single HTML file. No backend, no install, no setup.
+A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-and-drop module instantiation, intelligent signal grouping, automatic connectivity inference, and one-click export. Development uses modular source files; release builds are standalone HTML files with no backend or runtime dependencies.
 
 ## ✨ Features
 
 - **🖱️ Drag-and-Drop Instantiation** — Drag modules from the sidebar onto the canvas to instantiate them. Resize, reposition, and organize instances freely.
 
-- **🧠 Intelligent Auto-Grouping** — Heuristic port grouping with protocol-aware detection (AXI, APB, AHB, Wishbone, etc.). Ports are automatically clustered by prefix/suffix patterns, bus channel roles, and semantic similarity.
+- **🧠 Intelligent Auto-Grouping** — Deterministic protocol recognition (AXI3/4/5, ACE5, APB, AHB, Wishbone, I2C, SPI, UART, SWD, etc.) with residual-signature bucketing, width/direction disambiguation, differential pair protection, and 4-axis non-protocol grouping.
 
-- **⚡ One-Click Auto-Connect** — Select two instances and click Auto Connect. MICA infers connections by port name, prefix/suffix matching, and protocol role inference (master ↔ slave).
+- **⚡ One-Click Auto-Connect** — Unified `ConnectionMatcher` with hard gates, 1-to-N clock/reset broadcast, Hub/Crossbar topology bias, Dry-Run preview confirmation modal, and PBE online rule mining.
+
+- **✂️ Slice, Invert & Quick-Fix** — Supports `srcSlice`/`dstSlice` bit-slicing (including multi-IRQ vector aggregation), `invert` (`~`) polarity negation with canvas bubble indicator, custom `netName`, and one-click `Invert` / `Slice` / `Splice` remediation from the Errors panel.
 
 - **🔀 Bus Connection Visualization** — Drag a group header from one instance to another to bulk-connect all ports. Interactive waypoint routing with drag-to-continue and right-click-to-delete.
 
-- **📦 Wrapper / Sub-Module Creation** — Select instances and wrap them into a hierarchical sub-module. Wrappers are rendered as collapsible containers with port passthrough.
+- **📦 Wrapper / Sub-Module Creation** — Select instances and wrap them into a hierarchical sub-module. Wrappers support black-box collapse, custom boundary port renaming (`portRenames`), and per-wrapper parameters.
 
-- **🧩 User-Defined Modules** — Create custom modules with arbitrary ports on the fly. Drop ports onto existing connections to splice modules inline.
+- **🔎 Global Quick Find (`Ctrl+F`) & Wire Visibility Filter** — Jump to any instance port, top port, or custom net with `Ctrl+F`; filter canvas wires by `All` / `Hide Clk/Rst` / `Selected Only`.
 
-- **📤 Multi-Format Export** — Export to a single Verilog file or ZIP package (per-module `.v` files). Configurable top-level port naming (instance-based, hierarchical, or custom prefix).
+- **🔝 Top Ports Manager & Tee-to-Top** — Manage all top-level ports in one table (shared inputs, bulk rename, jump-to-pin) and expose already-wired outputs to top (`assign top_out = wire;`).
+
+- **🧩 User-Defined Modules** — Create custom modules with arbitrary ports on the fly (including `AND`/`OR`/`MUX`/`Concat` templates). Drop ports onto existing connections to splice modules inline.
+
+- **📤 Multi-Format & Parameterized Export** — Export to a single Verilog/SystemVerilog file or ZIP package with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, and unpacked/interface array slicing.
 
 - **🎨 Dark & Light Themes** — Full light/dark theme support with persistent configuration. Syntax highlighting (One Dark / One Light) for RTL source viewing.
 
@@ -40,7 +46,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🔍 Source RTL Viewer** — Click any module to view its original RTL source with syntax highlighting (Prism.js, SystemVerilog/Verilog grammar). Full-text search across loaded files.
 
-- **⚙️ Configurable** — Tune grouping thresholds (tight/loose/noise), channel-aware splitting, density & layout ratio, custom protocol definitions.
+- **⚙️ Configurable** — Configure compile defines, custom protocol definitions, density & layout ratio, top-level naming, and themes.
 
 - **📋 Tie Values** — Set unconnected input ports to `0`, `1`, top-level, or user-defined values.
 
@@ -50,13 +56,33 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 ## 🚀 Quick Start
 
-1. **Open `MICA.html`** in any modern browser (Chrome, Firefox, Edge, Safari).
+1. **Open `dist/MICA.html`** in any modern browser (Chrome, Firefox, Edge, Safari).
 2. **Click `+ RTL Files`** to load your Verilog/SystemVerilog source files.
 3. **Drag modules** from the sidebar onto the canvas.
 4. **Auto-group & auto-connect** or manually wire ports.
 5. **Export** to Verilog.
 
-That's it. No `npm install`, no server, no build step.
+The published HTML is self-contained and needs no server or runtime installation.
+
+## 🛠️ Development
+
+Application source lives under `src/`. CSS and JavaScript are separate files while developing:
+
+```bash
+npm run dev      # Serve src/MICA.html at http://127.0.0.1:4173/MICA.html
+npm run build    # Inline all CSS/JS into dist/MICA.html
+npm run build:release  # Also replace the root MICA.html
+npm test         # Build, then run Playwright desktop/mobile smoke tests
+```
+
+| Path | Purpose |
+| --- | --- |
+| `src/MICA.html` | Development HTML shell |
+| `src/styles/mica.css` | Application CSS |
+| `src/js/` | Application modules split by responsibility |
+| `src/js/vendor/` | Unmodified third-party browser libraries |
+| `scripts/build.mjs` | Zero-dependency single-file bundler |
+| `dist/MICA.html` | Generated standalone release |
 
 ## 📸 Screenshots
 
@@ -68,13 +94,16 @@ That's it. No `npm install`, no server, no build step.
 
 ## 🏗️ Architecture
 
-| Component       | Description                                                              |
-| --------------- | ------------------------------------------------------------------------ |
-| `VerilogParser` | Parses Verilog/SV files, extracts module definitions, ports, parameters  |
-| `PortGrouper`   | Protocol-aware + heuristic port grouping via label propagation & Louvain |
-| `GridRouter`    | WebCola-powered edge routing with obstacle avoidance                     |
-| `Instance`      | Canvas object: port groups, connections, position, wrapper hierarchy     |
-| `Connection`    | Wire between two ports, supports waypoints and bus aggregation           |
+| Component           | Description                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| `VerilogParser`     | Parses Verilog/SV files, line-based blocks, `X_INTERFACE_INFO` pragmas & body co-occur |
+| `PortMeta IR`       | Unified morphological IR (`port-ir.js` + `corpus.js`): CamelCase/Chisel, diff-pairs    |
+| `PortGrouper`       | Deterministic protocol recognition (`sigMap`) + 4-axis non-protocol factorization      |
+| `ConnectionMatcher` | Hard gates, Hub topology bias, 1-to-N broadcast, Top-K sparse scaling & 2-round BP     |
+| `Instance`          | Canvas object: locked/auto port groups, connections, position, wrapper hierarchy       |
+| `Connection`        | Wire between ports with waypoints, bus aggregation, `srcSlice`/`dstSlice` & `invert`   |
+
+The build order is declared explicitly in `src/MICA.html`. Each script remains a classic browser script, preserving the current global API without introducing a framework or module loader.
 
 ## 🧪 Supported Constructs
 

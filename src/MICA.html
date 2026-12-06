@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<!-- DEVELOPMENT SOURCE: edit files under src/. Build a single file with `npm run build`. -->
+<!--
+MICA — Module Instantiate & Connect Assistant
+Copyright © 2026 NullDEATH☆ <luyuhang1577@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>🪨</text></svg>" />
+<title>MICA — Module Instantiate &amp; Connect Assistant</title>
+<link rel="stylesheet" href="./styles/mica.css">
+</head>
+<body>
+<div id="toolbar">
+  <button id="btn-undo" data-tip="Undo (Ctrl+Z)" style="opacity:0.4" onclick="undo()">↩ Undo</button>
+  <button id="btn-redo" data-tip="Redo (Ctrl+Y)" style="opacity:0.4" onclick="redo()">↪ Redo</button>
+  <span class="sep"></span>
+<button id="btn-auto-group" data-tip="Auto-group ports — prefix/suffix heuristic (Ctrl+G)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🔀 Auto Group</button>
+  <button id="btn-auto-connect" data-tip="Auto-connect selected instances by name inference (Ctrl+Shift+C)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🧲 Auto Connect</button>
+  <button id="btn-toggle-all-groups" data-tip="Toggle all groups" style="width:145px;text-align:center">📘 Collapse All Group</button>
+  <span class="sep"></span>
+  <button id="btn-add-wrapper" data-tip="Wrap selected instances into a new module">📦 Add Wrap</button>
+  <button id="btn-user-module" data-tip="Add a custom user-defined module">🎨 Add User</button>
+  <button id="btn-duplicate" data-tip="Duplicate selected instance (Ctrl+D)">📋 Duplicate</button>
+  <span class="sep"></span>
+  <span class="btn-group">
+  <span style="display:flex;align-items:center;padding:0 6px;font-size:11px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-right:none;border-radius:4px 0 0 4px;cursor:default" data-tip="Zoom">🔍</span>
+  <button id="btn-zoom-in" data-tip="Zoom In" onclick="zoom=Math.min(4,zoom*1.2);applyTransform();renderAllConnectionsRaf()">➕</button>
+  <button id="btn-zoom-out" data-tip="Zoom Out" onclick="zoom=Math.max(0.2,zoom/1.2);applyTransform();renderAllConnectionsRaf()">➖</button>
+  <button id="btn-fit" data-tip="Fit to view">✨</button>
+  </span>
+  <span class="btn-group" id="mode-toggle-group">
+  <button id="btn-mode-drag" data-tip="Drag mode" onclick="setCanvasMode('drag')" style="min-width:80px">✋ Drag</button>
+  <button id="btn-mode-select" data-tip="Select mode" onclick="setCanvasMode('select')" style="min-width:80px">🟦 Select</button>
+  </span>
+  <button id="btn-auto-layout" data-tip="Auto-arrange instances">🪄 Layout</button>
+  <select id="sel-wire-filter" data-tip="Wire visibility" onchange="setWireFilter(this.value)" style="font-size:11px;padding:3px 6px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer">
+    <option value="all">👁 Wires: All</option>
+    <option value="no_clkrst">👁 Hide Clk/Rst</option>
+    <option value="selected">👁 Selected Only</option>
+  </select>
+  <span class="sep"></span>
+  <button id="btn-save-state" data-tip="Save workspace to JSON">💾 Save</button>
+  <button id="btn-load-state" data-tip="Load workspace from JSON">♻️ Load</button>
+  <button id="btn-conf" data-tip="Configuration" onclick="showConfDialog()">⚙️ Conf</button>
+  <button id="btn-export" data-tip="Export all to Verilog file" class="success" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">⏬ Export</button>
+  <span class="sep"></span>
+  <span class="tb-brand" id="status-info" style="cursor:pointer" onclick="showAbout()" data-tip="About MICA"><span class="mica-logo">🪨</span><span>MICA</span> <span style="font-size:10px;color:#555;font-weight:400">Module Instantiate &amp; Connect Assistant</span> <span style="font-size:10px;color:#666">© Null</span></span>
+</div>
+<div id="main" style="height:calc(100% - 42px)">
+  <div id="left-panel">
+    <div class="panel-header">📁 Files <button onclick="this.nextElementSibling.click()" style="font-size:10px;margin-left:6px;background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:4px;cursor:pointer;padding:2px 8px;font-weight:500" onmouseover="this.style.background='rgba(97,175,239,.12)'" onmouseout="this.style.background='transparent'">🧩 + RTL Files</button><input type="file" id="file-input" multiple accept=".v,.sv,.vh,.svh" style="display:none" onchange="loadFiles(this.files);this.value=''"></div>
+    <div id="file-list"></div>
+    <div class="panel-header" style="border-top:1px solid var(--border)">💠 Modules <span style="font-size:10px;color:#666">(drag→instantiate)</span></div>
+    <div style="position:relative;margin:4px 6px">
+  <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:11px;color:#555;pointer-events:none;z-index:1">🔭</span>
+  <input type="text" id="module-search" placeholder="Modules filter..." style="width:100%;padding:5px 10px 5px 28px;font-size:11px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:12px;outline:none;box-sizing:border-box;transition:border-color .15s,background .15s" oninput="filterModuleList()" onfocus="this.style.borderColor='var(--accent)';this.style.background='rgba(255,255,255,.1)'" onblur="this.style.borderColor='var(--border)';this.style.background='rgba(255,255,255,.06)'">
+</div>
+    <div id="module-tree"></div>
+  </div>
+  <div id="canvas-area">
+    <div id="canvas-wrap">
+      <div id="canvas-container">
+        <div id="canvas-bg"></div>
+        <div id="instances-layer"></div>
+      </div>
+      <div id="selected-overlay"></div>
+      <svg id="conn-svg">
+        <defs id="conn-defs"></defs>
+      </svg>
+      <svg id="selected-conn-svg"><defs></defs></svg>
+      <div id="minimap"><span id="minimap-toggle" tabindex="-1" data-tip="Toggle minimap" style="position:absolute;top:2px;right:2px;z-index:52;font-size:9px;border:none;border-radius:2px;color:var(--text);cursor:pointer;padding:1px 4px;line-height:1" onmouseover="this.style.color='#fff';this.style.background='var(--danger)'" onmouseout="this.style.color='var(--text)';this.style.background='var(--bg2)'">✕</span><canvas id="minimap-canvas"></canvas></div>
+    </div>
+    <div id="bottom-panel">
+      <div id="bottom-resizer"></div>
+      <div id="bottom-tabs">
+<div class="btab active" data-tab="log">🪵 Log</div>
+<div class="btab" data-tab="source">📄 Source RTL</div>
+<div class="btab" data-tab="output">⏬ Output RTL</div>
+<div class="btab" data-tab="outline">📑 Outline</div>
+        <div class="btab" data-tab="topports">🔝 Top Ports</div>
+        <div class="btab" data-tab="errors">🛑 Errors</div>
+      </div>
+      <div id="bottom-content">
+        <pre id="bottom-source" style="display:none"><code class="language-verilog"><span class="no-content">No RTL files loaded. Click <b style="color:var(--accent)">+ RTL Files</b> to import.</span></code></pre>
+        <pre id="bottom-output" style="display:none"><code class="language-verilog"><span class="no-content">Generated Verilog will appear here after Export or Add Wrapper.</span></code></pre>
+<div id="bottom-outline" style="display:none;padding:8px;overflow-y:auto;font-size:11px"></div>
+        <div id="bottom-topports" style="display:none;padding:8px;overflow-y:auto;font-size:11px"><span class="no-content">No top-level ports configured.</span></div>
+        <pre id="bottom-log"><span class="no-content">Operation log.</span></pre>
+        <div id="bottom-errors" style="display:none;padding:8px;overflow-y:auto;font-size:11px"><span class="no-content">No errors detected.</span></div>
+      </div>
+      <div id="bottom-tips" style="padding:2px 8px;font-size:10px;color:var(--text);border-top:1px solid var(--border);cursor:pointer;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" onclick="nextTip()" data-tip="Click for next tip">💡 <span id="tip-text"></span></div>
+    </div>
+  </div>
+  <div id="right-panel">
+    <div class="panel-header" id="props-header">⚙ Instance Properties</div>
+    <div class="panel-body" id="props-body">
+      <div style="color:#666;text-align:center;padding:40px 0">Select an instance<br>to view properties</div>
+    </div>
+  </div>
+</div>
+<input type="file" id="load-state-input" accept=".json" style="display:none">
+<div id="toast"></div>
+<script src="./js/protocols.js"></script>
+<script src="./js/vendor/webcola.min.js"></script>
+<script src="./js/vendor/fflate.js"></script>
+<script src="./js/utils.js"></script>
+<script src="./js/port-ir.js"></script>
+<script src="./js/corpus.js"></script>
+<script src="./js/parser.js"></script>
+<script src="./js/grouper.js"></script>
+<script src="./js/matcher.js"></script>
+<script src="./js/state.js"></script>
+<script src="./js/instance.js"></script>
+<script src="./js/canvas.js"></script>
+<script src="./js/selection.js"></script>
+<script src="./js/instances.js"></script>
+<script src="./js/connections.js"></script>
+<script src="./js/render.js"></script>
+<script src="./js/validation.js"></script>
+<script src="./js/auto-connect.js"></script>
+<script src="./js/wrapper.js"></script>
+<script src="./js/persistence.js"></script>
+<script src="./js/export.js"></script>
+<script src="./js/layout.js"></script>
+<script src="./js/events.js"></script>
+<script src="./js/ui.js"></script>
+<script src="./js/vendor/prism.min.js"></script>
+<script src="./js/vendor/prism-verilog.js"></script>
+
+</body>
+</html>

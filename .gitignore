@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Test & Playwright outputs
+playwright-report/
+test-results/
+blob-report/
+.playwright-deps/
+coverage/
+
+# OS & WSL metadata
+*:Zone.Identifier
+.DS_Store
+Thumbs.db
+
+# Logs & caches
+*.log
+npm-debug.log*
+.cache/
+
+# Editor & environment
+.vscode/
+.idea/
+*.swp
+*~
+.env
+.env.*
