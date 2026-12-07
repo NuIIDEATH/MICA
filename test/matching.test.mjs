@@ -1785,12 +1785,10 @@ test('M4-08: A6 import axi_pkg::* propagates to soc_top header and triggers Syst
     ({
       parsedImports: m.imports,
       hasHeaderImport: /module\\s+soc_top\\s+import\\s+axi_pkg::\\*;/m.test(verilog),
-      isSV: _exportUsesSystemVerilog(verilog),
     });
   `);
   assert.deepEqual(res.parsedImports, ['axi_pkg::*']);
   assert.equal(res.hasHeaderImport, true);
-  assert.equal(res.isSV, true);
 });
 
 // M4-09: 4.2 Auto Connect category tagging (clkrst / protocol / heuristic / ungrouped)
@@ -2275,12 +2273,8 @@ test('M6-02: P0 #2 multi-srcSlice from same source into same wrapper keeps full 
   assert.equal(res.topPassesFull, true);
 });
 
-// M6-03 (P0 #3 & P0 #4): _exportUsesSystemVerilog detects '{ and assignToWrapper skips collapsed wrappers
-test('M6-03: P0 #3 detects SV assignment pattern and P0 #4 assignToWrapper preserves collapsed wrappers', () => {
-  const ctx = createEngineContext();
-  loadExportAndValidation(ctx);
-  const svDetected = runEval(ctx, `_exportUsesSystemVerilog("assign x = '{a, b};")`);
-  assert.equal(svDetected, true);
+// M6-03 (P0 #4): assignToWrapper skips collapsed wrappers
+test('M6-03: P0 #4 assignToWrapper preserves collapsed wrappers', () => {
   const stateSrc = fs.readFileSync(path.join(root, 'src/js/state.js'), 'utf8');
   assert.match(stateSrc, /if\(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper\(inst\.id\)\)return;/);
   assert.match(stateSrc, /for\(const w2 of wrappers\)\{if\(!w2\.collapsed\)w2\.instances\.delete\(inst\.id\);\}/);
@@ -2567,19 +2561,907 @@ test('M7-04: P2 #5 3-level nested srcSlice slices at middle wrapper and modport-
     const outer = blocks.find(b => /^\\s*module\\s+outer_w\\b/.test(b)) || '';
     const inner = blocks.find(b => /^\\s*module\\s+inner_w\\b/.test(b)) || '';
 
-    // Modport-less interface instance SV detection
-    const ifMod = parser.getModule('m7_04.sv::bare_if');
-    instances = { if0: { id: 'if0', moduleKey: ifMod.key, moduleName: 'bare_if', instanceName: 'u_bare', isInterface: true, params: {}, ports: [], _ties: {} } };
-    const bareIsSV = _exportUsesSystemVerilog('module soc_top (); bare_if u_bare (); endmodule');
     ({
       outerFullIn: /input\\s+\\[31:0\\]\\s+w_u_src_data\\b/.test(outer),
       outerSlicesInner: /inner_w\\s+u_in[\\s\\S]*?\\.w_u_src_data\\(w_u_src_data\\[31:16\\]\\)/.test(outer),
       innerNarrowIn: /input\\s+\\[15:0\\]\\s+w_u_src_data\\b/.test(inner),
-      bareIsSV,
     });
   `);
   assert.equal(res.outerFullIn, true);
   assert.equal(res.outerSlicesInner, true);
   assert.equal(res.innerNarrowIn, true);
-  assert.equal(res.bareIsSV, true);
+});
+
+// ============================================================
+// MICA v3.1 Acceptance Tests (mica_v3_1.md: V31-01 .. V31-08)
+// ============================================================
+
+// V31-01 (1.1 + mica3 #2): Clicking/double-clicking selected connection uses timestamp double-click and only shiftDelete deletes
+test('V31-01: clicking selected connection keeps it alive, detects double-click via timestamp, and only shiftDelete deletes', () => {
+  const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
+  assert.match(connSrc, /function selectConnection\(cid,shiftDelete\)\{\s*if\(shiftDelete\)\{/);
+  assert.match(connSrc, /cid===_lastConnClickId&&now-_lastConnClickTs<350/);
+  assert.match(connSrc, /function _onConnDblClick\(cid\)/);
+  assert.doesNotMatch(connSrc, /addEventListener\('dblclick'/);
+});
+
+// V31-02 (1.2): Autosave payload, beforeunload guard, and restore round-trip for v3.1 fields
+test('V31-02: autosave key, beforeunload guard, and persistence round-trip for packages/_dstDefaultFill/_constSlices', () => {
+  const persSrc = fs.readFileSync(path.join(root, 'src/js/persistence.js'), 'utf8');
+  const stateSrc = fs.readFileSync(path.join(root, 'src/js/state.js'), 'utf8');
+  assert.match(persSrc, /mica_autosave_v1/);
+  assert.match(persSrc, /beforeunload/);
+  assert.match(persSrc, /Restore previous unsaved session\?/);
+  assert.match(persSrc, /_dstDefaultFill/);
+  assert.match(persSrc, /_constSlices/);
+  assert.match(persSrc, /parserPackages/);
+  assert.match(stateSrc, /let _isDirty=false;/);
+  assert.match(stateSrc, /_scheduleAutoSave/);
+});
+
+// V31-03 (1.3): Preview RTL renders without downloading; Export pre-flight catches Multi-Driver blocking error
+test('V31-03: previewExportRtl previews without download and _getExportBlockingErrors catches Multi-Driver', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var document = { getElementById: () => ({ innerHTML: '' }) };
+    var window = {};
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    var previewed = null;
+    function rebuildWrapperHierarchy() {}
+    function showInOutputTab(k, v) { previewed = v; }
+    function logMsg() {}
+    function toast() {}
+    function escHtml(s) { return String(s); }
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 1; }
+    parser.parseFile('v31_03.sv', \`
+      module s1 (output logic a); endmodule
+      module d1 (input  logic b); endmodule
+    \`);
+    const u1 = makeInst('v31_03.sv::s1', 'u_s1');
+    const u2 = makeInst('v31_03.sv::s1', 'u_s2');
+    const d  = makeInst('v31_03.sv::d1', 'u_d1');
+    instances = { [u1.id]: u1, [u2.id]: u2, [d.id]: d };
+    connections = [
+      { id: 'c0', srcInst: u1.id, srcPort: 'a', dstInst: d.id, dstPort: 'b' },
+      { id: 'c1', srcInst: u2.id, srcPort: 'a', dstInst: d.id, dstPort: 'b' },
+    ];
+    const v = previewExportRtl();
+    const blocking = _getExportBlockingErrors();
+    ({
+      previewOk: typeof v === 'string' && v.includes('module soc_top') && previewed === v,
+      blockingCount: blocking.length,
+      hasMultidrv: blocking.some(e => e.type === 'multidrv'),
+    });
+  `);
+  assert.equal(res.previewOk, true);
+  assert.ok(res.blockingCount >= 1);
+  assert.equal(res.hasMultidrv, true);
+});
+
+// V31-04 (1.4): OS file drop handler on #left-panel & sameNetConnIds fanout highlight in connections.js
+test('V31-04: OS file drag-drop import and same-net fanout highlighting are wired', () => {
+  const utilsSrc = fs.readFileSync(path.join(root, 'src/js/utils.js'), 'utf8');
+  const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
+  assert.match(utilsSrc, /_initOsFileDrop/);
+  assert.match(utilsSrc, /drop-highlight/);
+  assert.match(utilsSrc, /loadWorkspaceFromFile/);
+  assert.match(connSrc, /sameNetConnIds/);
+  assert.match(connSrc, /drop-shadow\(0 0 3px var\(--accent\)\)/);
+});
+
+// V31-05 (2.1): CSV 8-row IRQ import runs in 1 snapshot and exportNetlistCsv round-trips identically
+test('V31-05: CSV batch import creates 8 IRQ connections in 1 snapshot and exports identical CSV', () => {
+  const ctx = createEngineContext();
+  const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
+  const mParse = uiSrc.match(/function parseNetlistCsv\([\s\S]*?\n\}/);
+  const mApply = uiSrc.match(/function applyNetlistCsv\([\s\S]*?\n\}/);
+  const mExp = uiSrc.match(/function exportNetlistCsv\([\s\S]*?\n\}/);
+  assert.ok(mParse && mApply && mExp);
+  vm.runInContext(mParse[0] + '\n' + mApply[0] + '\n' + mExp[0], ctx, { filename: 'csv_netlist.js' });
+  const res = runEval(ctx, `
+    var instances = {}, connections = [], snapshots = 0, cid = 0;
+    function saveSnapshot() { snapshots++; }
+    function addConnection(si, sp, di, dp, opts = {}) {
+      connections.push({ id: 'c' + (cid++), srcInst: si, srcPort: sp, dstInst: di, dstPort: dp, srcSlice: opts.srcSlice || null, dstSlice: opts.dstSlice || null, invert: !!opts.invert, netName: opts.netName || null });
+    }
+    parser.parseFile('v31_05.sv', \`
+      module periph (output logic irq_o); endmodule
+      module gic    (input  logic [7:0] irq_i); endmodule
+    \`);
+    const gic = makeInst('v31_05.sv::gic', 'u_gic');
+    instances[gic.id] = gic;
+    const rows = ['srcInst,srcPort,srcSlice,dstInst,dstPort,dstSlice,invert,netName'];
+    for (let i = 0; i < 8; i++) {
+      const p = makeInst('v31_05.sv::periph', 'u_p' + i);
+      instances[p.id] = p;
+      rows.push(\`u_p\${i},irq_o,,u_gic,irq_i,[\${i}],0,w_irq_\${i}\`);
+    }
+    const inputCsv = rows.join('\\n');
+    const r = applyNetlistCsv(inputCsv);
+    const outCsv = exportNetlistCsv(',');
+    ({ applied: r.applied, skipped: r.skipped, snapshots, connCount: connections.length, exactMatch: outCsv === inputCsv });
+  `);
+  assert.equal(res.applied, 8);
+  assert.equal(res.skipped, 0);
+  assert.equal(res.snapshots, 1);
+  assert.equal(res.connCount, 8);
+  assert.equal(res.exactMatch, true);
+});
+
+// V31-06 (2.2): SV package parameter parsing, cross-file soc_pkg::W lookup, and 64-bit tie 0 export
+test('V31-06: SV package localparam W=64 resolves via soc_pkg::W and import soc_pkg::* to 64b and 64\'b0', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mResolve = renderSrc.match(/function _resolveExpr\([\s\S]*?\n\}/);
+  const mRange = renderSrc.match(/function _rangeBits\([\s\S]*?\n\}/);
+  const mPwb = renderSrc.match(/function portWidthBits\([\s\S]*?\n\}/);
+  assert.ok(mResolve && mRange && mPwb);
+  vm.runInContext(mResolve[0] + '\n' + mRange[0] + '\n' + mPwb[0], ctx, { filename: 'expr_pkg.js' });
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    parser.parseFile('soc_pkg.sv', \`
+      package soc_pkg;
+        localparam int W = 64;
+        parameter ADDR_W = 32;
+      endpackage
+    \`);
+    parser.parseFile('ep.sv', \`
+      module ep import soc_pkg::*; (
+        input logic [soc_pkg::W-1:0] data_i,
+        input logic [ADDR_W-1:0]     addr_i
+      ); endmodule
+    \`);
+    const u = makeInst('ep.sv::ep', 'u_ep');
+    // Mimic real Instance.getEvalParams() merging mod.imports from parser.packages
+    const mod = parser.getModule(u.moduleKey);
+    const evalP = Object.assign({}, parser.packages.soc_pkg, u.params);
+    u.getEvalParams = () => evalP;
+    instances = { [u.id]: u };
+    const dataBits = portWidthBits(u.getPort('data_i'), u.getEvalParams());
+    const addrBits = portWidthBits(u.getPort('addr_i'), u.getEvalParams());
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      pkgW: parser.packages.soc_pkg?.W,
+      dataBits,
+      addrBits,
+      tieData64: /\\.data_i\\(64'b0\\)/.test(verilog),
+      tieAddr32: /\\.addr_i\\(32'b0\\)/.test(verilog),
+    });
+  `);
+  assert.equal(res.pkgW, '64');
+  assert.equal(res.dataBits, 64);
+  assert.equal(res.addrBits, 32);
+  assert.equal(res.tieData64, true);
+  assert.equal(res.tieAddr32, true);
+});
+
+// V31-07 (2.3): Multi-select Batch Properties aligns, updates common DATA_W, and regex-ties scan_en to 0 in 1 snapshot each
+test('V31-07: Batch Properties align, common param update, and regex tie operate across 4 selected instances', () => {
+  const ctx = createEngineContext();
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mBatch = renderSrc.match(/function _renderBatchPropsHTML\([\s\S]*?return cnt;\n\}/);
+  assert.ok(mBatch);
+  vm.runInContext(mBatch[0], ctx, { filename: 'batch_props.js' });
+  const res = runEval(ctx, `
+    var instances = {}, connections = [], snapshots = 0;
+    function escHtml(s) { return String(s); }
+    function saveSnapshot() { snapshots++; }
+    function setTieValNoUpdate(inst, p, v) { inst._ties[p.name] = v; inst._tiesKind[p.name] = v; }
+    function _topName(inst, p) { return inst.instanceName + '_' + p.name; }
+    parser.parseFile('v31_07.sv', \`
+      module periph #(parameter DATA_W = 32) (input logic scan_en, input logic [DATA_W-1:0] din); endmodule
+    \`);
+    const list = [0, 1, 2, 3].map(i => makeInst('v31_07.sv::periph', 'u_p' + i, 100 + i * 75, 50 + i * 40));
+    for (const u of list) instances[u.id] = u;
+    function getSelectedIds() { return new Set(list.map(u => u.id)); }
+
+    const html = _renderBatchPropsHTML(list);
+    batchAlign('left');
+    const alignedX = list.every(u => u.x === 100);
+    batchChangeParam('DATA_W', '64');
+    const updatedW = list.every(u => u.params.DATA_W === '64');
+    const tiedCnt = batchRegexTie('0', 'scan_en');
+    const allScanTied = list.every(u => u._ties.scan_en === '0');
+    ({
+      hasCommonParam: html.includes('Common Parameters') && html.includes('DATA_W'),
+      alignedX,
+      updatedW,
+      tiedCnt,
+      allScanTied,
+      snapshots,
+    });
+  `);
+  assert.equal(res.hasCommonParam, true);
+  assert.equal(res.alignedX, true);
+  assert.equal(res.updatedW, true);
+  assert.equal(res.tiedCnt, 4);
+  assert.equal(res.allScanTied, true);
+  assert.equal(res.snapshots, 3);
+});
+
+// V31-08 (2.4): dstSlice default fill 1 + constSlice [3:2] = 2'b10 exports cleanly & detects overlap
+test('V31-08: dstSlice fill=1 and constSlice [3:2]=2\'b10 export [1]=1\'b1 with 0 errors and catch overlap', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var document = { getElementById: () => ({ innerHTML: '' }) };
+    var window = {};
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function escHtml(s) { return String(s); }
+    function _resolveExpr(expr) { const m = String(expr || '').trim().match(/^-?\\d+$/); return m ? parseInt(m[0], 10) : null; }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits(p) { const m = String(p?.width || '').match(/\\[\\s*(-?\\d+)\\s*:\\s*(-?\\d+)\\s*\\]/); return m ? Math.abs(+m[1] - +m[2]) + 1 : 1; }
+    parser.parseFile('v31_08.sv', \`
+      module src1 (output logic irq0); endmodule
+      module gic4 (input  logic [3:0] n_irq); endmodule
+    \`);
+    const s = makeInst('v31_08.sv::src1', 'u_src');
+    const g = makeInst('v31_08.sv::gic4', 'u_gic');
+    g._dstDefaultFill = { n_irq: '1' };
+    g._constSlices = { n_irq: [{ slice: '[3:2]', value: "2'b10" }] };
+    instances = { [s.id]: s, [g.id]: g };
+    connections = [{ id: 'c0', srcInst: s.id, srcPort: 'irq0', dstInst: g.id, dstPort: 'n_irq', srcSlice: null, dstSlice: '[0]' }];
+    const okErrs = collectErrors().filter(e => e.type === 'multidrv').length;
+    const verilog = _genExportVerilog('soc_top');
+
+    // Overlapping const slice [0] must trigger Multi-driver
+    g._constSlices.n_irq.push({ slice: '[0]', value: "1'b1" });
+    const ovErrs = collectErrors().filter(e => e.type === 'multidrv').length;
+    ({
+      okErrs,
+      ovErrs,
+      hasWire0: /assign\\s+w_u_gic_n_irq\\[0\\]\\s*=\\s*w_u_src_irq0;/.test(verilog),
+      hasConst32: /assign\\s+w_u_gic_n_irq\\[3:2\\]\\s*=\\s*2'b10;/.test(verilog),
+      hasFill1: /assign\\s+w_u_gic_n_irq\\[1\\]\\s*=\\s*1'b1;/.test(verilog),
+    });
+  `);
+  assert.equal(res.okErrs, 0);
+  assert.equal(res.ovErrs, 1);
+  assert.equal(res.hasWire0, true);
+  assert.equal(res.hasConst32, true);
+  assert.equal(res.hasFill1, true);
+});
+
+// ============================================================
+// MICA v3.1 Closure Regression Tests (mica3.md: V31-09 .. V31-13)
+// ============================================================
+
+// V31-09 (#1 & #5): persistence package rebuild uses _stripCommentsPreserve(_preprocess) and package reload resets old params
+test('V31-09: persistence uses _stripCommentsPreserve(_preprocess) and package reload clears removed params', () => {
+  const persSrc = fs.readFileSync(path.join(root, 'src/js/persistence.js'), 'utf8');
+  assert.doesNotMatch(persSrc, /_stripComments\(/);
+  assert.match(persSrc, /_stripCommentsPreserve\(parser\._preprocess\(/);
+  const ctx = createEngineContext();
+  const res = runEval(ctx, `
+    parser.parseFile('p.sv', 'package my_pkg; localparam A = 8; localparam OLD = 16; endpackage');
+    const before = Object.keys(parser.packages.my_pkg).sort();
+    parser.parseFile('p.sv', 'package my_pkg; localparam A = 16; endpackage');
+    const after = Object.keys(parser.packages.my_pkg).sort();
+    ({ before, after, aVal: parser.packages.my_pkg.A });
+  `);
+  assert.deepEqual(res.before, ['A', 'OLD']);
+  assert.deepEqual(res.after, ['A']);
+  assert.equal(res.aVal, '16');
+});
+
+// V31-10 (#2): addConnection swaps srcSlice and dstSlice when orienting input -> output to output -> input
+test('V31-10: addConnection swaps srcSlice and dstSlice when auto-orienting input -> output', () => {
+  const ctx = createEngineContext();
+  const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
+  const mAdd = connSrc.match(/function addConnection\([\s\S]*?\n\}/);
+  assert.ok(mAdd);
+  vm.runInContext(mAdd[0], ctx, { filename: 'add_conn.js' });
+  const res = runEval(ctx, `
+    var instances = {}, connections = [], connIdCounter = 0;
+    function saveSnapshot() {}
+    function refreshConnectionWarnings() {}
+    function netHasOutput() { return true; }
+    function toast() {}
+    function logMsg() {}
+    parser.parseFile('v31_10.sv', \`
+      module src_m (output logic [31:0] data_o); endmodule
+      module dst_m (input  logic [7:0]  byte_i [0:3]); endmodule
+    \`);
+    const s = makeInst('v31_10.sv::src_m', 'u_src');
+    const d = makeInst('v31_10.sv::dst_m', 'u_dst');
+    instances = { [s.id]: s, [d.id]: d };
+    // Deliberately pass input first, output second (e.g. reversed CSV row)
+    const c = addConnection(d.id, 'byte_i', s.id, 'data_o', { skipSnapshot: true, srcSlice: '[2]', dstSlice: '[7:0]' });
+    ({ srcPort: c.srcPort, dstPort: c.dstPort, srcSlice: c.srcSlice, dstSlice: c.dstSlice });
+  `);
+  assert.equal(res.srcPort, 'data_o');
+  assert.equal(res.dstPort, 'byte_i');
+  assert.equal(res.srcSlice, '[7:0]');
+  assert.equal(res.dstSlice, '[2]');
+});
+
+// V31-11 (#3): Bidirectional SV interface array reuses merged array & preserves non-default params; range slice blocked
+test('V31-11: SV interface array preserves non-default params, reuses array on both ends, and rejects range slice', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr(expr) { const m = String(expr || '').trim().match(/^-?\\d+$/); return m ? parseInt(m[0], 10) : null; }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits() { return 1; }
+    parser.parseFile('v31_11.sv', \`
+      interface axi_if #(parameter AW = 32);
+        logic valid;
+        modport master(output valid);
+        modport slave(input valid);
+      endinterface
+      module a_mst (axi_if.master m_axi [0:1]); endmodule
+      module b_slv (axi_if.slave  s_axi [0:1]); endmodule
+    \`);
+    const ifMod = parser.getModule('v31_11.sv::axi_if');
+    const mkIf = (id, name) => ({
+      id, moduleKey: ifMod.key, moduleName: 'axi_if', instanceName: name, isInterface: true,
+      params: { AW: '48' }, ports: [
+        { name: 'master', direction: 'interface', ifType: 'axi_if', ifModport: 'master', dimensions: [] },
+        { name: 'slave',  direction: 'interface', ifType: 'axi_if', ifModport: 'slave',  dimensions: [] },
+      ],
+      _ties: {}, getPort(n) { return this.ports.find(p => p.name === n); }, getEvalParams: () => ({ AW: '48' }), getConnectedPorts: () => new Set(['master', 'slave']),
+    });
+    const if0 = mkIf('if0', 'u_if0');
+    const if1 = mkIf('if1', 'u_if1');
+    const mst = makeInst('v31_11.sv::a_mst', 'u_a_mst');
+    const slv = makeInst('v31_11.sv::b_slv', 'u_b_slv');
+    instances = { [if0.id]: if0, [if1.id]: if1, [mst.id]: mst, [slv.id]: slv };
+    connections = [
+      { id: 'c0', srcInst: mst.id, srcPort: 'm_axi', dstInst: if0.id, dstPort: 'master', srcSlice: '[0]', dstSlice: null },
+      { id: 'c1', srcInst: mst.id, srcPort: 'm_axi', dstInst: if1.id, dstPort: 'master', srcSlice: '[1]', dstSlice: null },
+      { id: 'c2', srcInst: if0.id, srcPort: 'slave', dstInst: slv.id, dstPort: 's_axi',  srcSlice: null,  dstSlice: '[0]' },
+      { id: 'c3', srcInst: if1.id, srcPort: 'slave', dstInst: slv.id, dstPort: 's_axi',  srcSlice: null,  dstSlice: '[1]' },
+    ];
+    const verilog = _genExportVerilog('soc_top');
+
+    // Range slice [1:0] must NOT merge into illegal arr[1:0]
+    connections = [{ id: 'c4', srcInst: mst.id, srcPort: 'm_axi', dstInst: if0.id, dstPort: 'master', srcSlice: '[1:0]', dstSlice: null }];
+    const rangeV = _genExportVerilog('soc_top');
+    ({
+      hasParamArr: /axi_if\\s+#\\([\\s\\S]*?\\.AW\\(48\\)[\\s\\S]*?\\)\\s+u_u_a_mst_m_axi_arr\\s+\\[0:1\\]\\s*\\(\\);/.test(verilog),
+      mstBound: /a_mst\\s+u_a_mst[\\s\\S]*?\\.m_axi\\(u_u_a_mst_m_axi_arr\\)/.test(verilog),
+      slvReused: /b_slv\\s+u_b_slv[\\s\\S]*?\\.s_axi\\(u_u_a_mst_m_axi_arr\\)/.test(verilog),
+      noManualWarn: !verilog.includes('Manual bridge required'),
+      rangeBlocked: rangeV.includes('Manual bridge required'),
+    });
+  `);
+  assert.equal(res.hasParamArr, true);
+  assert.equal(res.mstBound, true);
+  assert.equal(res.slvReused, true);
+  assert.equal(res.noManualWarn, true);
+  assert.equal(res.rangeBlocked, true);
+});
+
+// V31-12 (#4): batchRegexTie Clear clears tied ports and Float skips inputs
+test('V31-12: batchRegexTie Clear clears previously tied ports and Float skips input ports', () => {
+  const ctx = createEngineContext();
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mBatch = renderSrc.match(/function _renderBatchPropsHTML\([\s\S]*?return cnt;\n\}/);
+  assert.ok(mBatch);
+  vm.runInContext(mBatch[0], ctx, { filename: 'batch_clear.js' });
+  const res = runEval(ctx, `
+    var instances = {}, connections = [], snapshots = 0;
+    function escHtml(s) { return String(s); }
+    function saveSnapshot() { snapshots++; }
+    function setTieValNoUpdate(inst, p, v) { inst._ties[p.name] = v; inst._tiesKind[p.name] = v; }
+    function _topName(inst, p) { return inst.instanceName + '_' + p.name; }
+    parser.parseFile('v31_12.sv', \`
+      module blk (input logic scan_en, output logic dbg_o); endmodule
+    \`);
+    const list = [0, 1, 2].map(i => {
+      const u = makeInst('v31_12.sv::blk', 'u_b' + i);
+      // Simulate real Instance.getConnectedPorts() which ALSO includes _ties
+      u.getConnectedPorts = function() { return new Set(Object.keys(this._ties)); };
+      return u;
+    });
+    for (const u of list) instances[u.id] = u;
+    function getSelectedIds() { return new Set(list.map(u => u.id)); }
+
+    const tied = batchRegexTie('0', 'scan_en');
+    const cleared = batchRegexTie('clear', 'scan_en');
+    const floatedIn = batchRegexTie('float', 'scan_en');
+    const floatedOut = batchRegexTie('float', 'dbg_o');
+    ({
+      tied, cleared, floatedIn, floatedOut,
+      scanEmpty: list.every(u => u._ties.scan_en === undefined),
+      dbgFloat: list.every(u => u._ties.dbg_o === 'float'),
+    });
+  `);
+  assert.equal(res.tied, 3);
+  assert.equal(res.cleared, 3);
+  assert.equal(res.floatedIn, 0);
+  assert.equal(res.floatedOut, 3);
+  assert.equal(res.scanEmpty, true);
+  assert.equal(res.dbgFloat, true);
+});
+
+// V31-13 (#6): _constSlices out-of-bounds reports width error & pure const-slice input skips unconn-in
+test('V31-13: _constSlices validates bounds and satisfies Step 5 unconnected input check', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var document = { getElementById: () => ({ innerHTML: '' }) };
+    var window = {};
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function escHtml(s) { return String(s); }
+    function _resolveExpr(expr) { const m = String(expr || '').trim().match(/^-?\\d+$/); return m ? parseInt(m[0], 10) : null; }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits(p) { const m = String(p?.width || '').match(/\\[\\s*(-?\\d+)\\s*:\\s*(-?\\d+)\\s*\\]/); return m ? Math.abs(+m[1] - +m[2]) + 1 : 1; }
+    parser.parseFile('v31_13.sv', \`
+      module cfg (input logic [7:0] boot_cfg); endmodule
+    \`);
+    const u = makeInst('v31_13.sv::cfg', 'u_cfg');
+    u._constSlices = { boot_cfg: [{ slice: '[7:0]', value: "8'hA5" }] };
+    instances = { [u.id]: u };
+    const eOk = collectErrors();
+    const unconnOk = eOk.filter(e => e.type === 'unconn-in').length;
+    const widthOk = eOk.filter(e => e.type === 'width').length;
+
+    u._constSlices.boot_cfg.push({ slice: '[15:8]', value: "8'h00" });
+    const eOob = collectErrors();
+    const oobErrs = eOob.filter(e => e.type === 'width' && e.msg.includes('Out-of-bounds constSlice')).length;
+    ({ unconnOk, widthOk, oobErrs });
+  `);
+  assert.equal(res.unconnOk, 0);
+  assert.equal(res.widthOk, 0);
+  assert.equal(res.oobErrs, 1);
+});
+
+// ============================================================
+// MICA v3.1 RTL Export & JS Linkage Tests (micartl.md: E-01 .. E-06)
+// ============================================================
+
+// E-01 (#1): Unified .sv export (no _exportUsesSystemVerilog guessing)
+test('E-01: export uniformly uses .sv extension and removes _exportUsesSystemVerilog', () => {
+  const expSrc = fs.readFileSync(path.join(root, 'src/js/export.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
+  assert.doesNotMatch(expSrc, /function _exportUsesSystemVerilog/);
+  assert.match(expSrc, /const ext='sv';/);
+  assert.match(uiSrc, /Auto \(Single→\.sv \/ Multi→ZIP\)/);
+});
+
+// E-02 (#2 & #9): 4-input MUX template uses continuous ternary chain; always_comb user module emits output logic & imports
+test('E-02: MUX template emits continuous ternary assign; always_comb user module emits output logic and package imports', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mTpl = renderSrc.match(/function _applyUserModTemplate\([\s\S]*?\n\}/);
+  assert.ok(mTpl);
+  vm.runInContext(mTpl[0], ctx, { filename: 'tpl.js' });
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [], selectedId = 'um0';
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function updateProps() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 8; }
+    function saveUserModuleContent(body) { instances[selectedId]._userContent = body; }
+    parser.parseFile('e02_pkg.sv', \`
+      module peer_ip import axi_pkg::*; (output req_t req_o); endmodule
+    \`);
+    const peer = makeInst('e02_pkg.sv::peer_ip', 'u_peer');
+    const um = {
+      id: 'um0', moduleKey: '__user__::my_mux', moduleName: 'my_mux', instanceName: 'u_mux',
+      params: {}, _ties: {}, _tiesKind: {},
+      ports: [
+        { name: 'sel', direction: 'input', width: '[1:0]', dimensions: [] },
+        { name: 'd0', direction: 'input', width: '[7:0]', dimensions: [] },
+        { name: 'd1', direction: 'input', width: '[7:0]', dimensions: [] },
+        { name: 'd2', direction: 'input', width: '[7:0]', dimensions: [] },
+        { name: 'd3', direction: 'input', width: '[7:0]', dimensions: [] },
+        { name: 'y',  direction: 'output', width: '[7:0]', dimensions: [] },
+      ],
+      getPort(n) { return this.ports.find(p => p.name === n); }, getEvalParams: () => ({}), getConnectedPorts: () => new Set(),
+    };
+    instances = { [um.id]: um, [peer.id]: peer };
+    _applyUserModTemplate('MUX');
+    const muxBody = um._userContent;
+
+    // Now test hand-written always_comb + custom type import passthrough
+    um._userContent = '    always_comb y = d0;';
+    um.ports.push({ name: 'req_i', direction: 'input', type: 'req_t', width: '', dimensions: [] });
+    connections = [{ id: 'c0', srcInst: peer.id, srcPort: 'req_o', dstInst: um.id, dstPort: 'req_i' }];
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      muxContinuous: /assign y = \\(sel == 0\\) \\? d0 : \\(sel == 1\\) \\? d1 : \\(sel == 2\\) \\? d2 : d3;/.test(muxBody),
+      hasOutputLogic: /output\\s+logic\\s+\\[7:0\\]\\s+y\\b/.test(verilog),
+      hasUmImport: /module\\s+my_mux\\s+import\\s+axi_pkg::\\*;/m.test(verilog),
+    });
+  `);
+  assert.equal(res.muxContinuous, true);
+  assert.equal(res.hasOutputLogic, true);
+  assert.equal(res.hasUmImport, true);
+});
+
+// E-03 (#3): Top DATA_W=64; child A keeps default 32 -> [31:0]; child B binds DW=DATA_W -> [DATA_W-1:0] + .DW(DATA_W)
+test('E-03: selective parameterized export expands default child A to [31:0] and preserves child B DW=DATA_W', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top';
+    var confTopParams = [{ name: 'DATA_W', default: '64' }];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr(expr, params) {
+      let s = String(expr || '').trim();
+      if (params) for (const [k, v] of Object.entries(params)) s = s.replace(new RegExp('\\\\b' + k + '\\\\b', 'g'), '(' + v + ')');
+      if (/^[0-9+\\-*/()\\s]+$/.test(s)) return Function('"use strict";return (' + s + ')')();
+      return null;
+    }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits(p) { const m = String(p?.width || '').match(/\\[\\s*(-?\\d+)\\s*:\\s*(-?\\d+)\\s*\\]/); return m ? Math.abs(+m[1] - +m[2]) + 1 : 1; }
+    parser.parseFile('e03.sv', \`
+      module mod_a #(parameter DATA_W = 32) (input logic [DATA_W-1:0] a_i); endmodule
+      module mod_b #(parameter DW = 16)     (input logic [DW-1:0]     b_i); endmodule
+    \`);
+    const ua = makeInst('e03.sv::mod_a', 'u_a');
+    const ub = makeInst('e03.sv::mod_b', 'u_b');
+    ub.params.DW = 'DATA_W';
+    ua._ties = { a_i: 'top:a_i' };
+    ub._ties = { b_i: 'top:b_i' };
+    instances = { [ua.id]: ua, [ub.id]: ub };
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      aExpanded32: /input\\s+\\[31:0\\]\\s+a_i\\b/.test(verilog),
+      bPreservedDataW: /input\\s+\\[DATA_W-1:0\\]\\s+b_i\\b/.test(verilog),
+      bPassesDW: /\\.DW\\(DATA_W\\)/.test(verilog),
+      noLeakedDW: !/\\[DW-1:0\\]/.test(verilog),
+    });
+  `);
+  assert.equal(res.aExpanded32, true);
+  assert.equal(res.bPreservedDataW, true);
+  assert.equal(res.bPassesDW, true);
+  assert.equal(res.noLeakedDW, true);
+});
+
+// E-04 (#4, #5, #13.1): 1D unresolved packed vector ties to '0/'1; 1-bit tie 1 -> 1'b1; inout skipped by bulkTie0
+test('E-04: 1D symbolic vector ties to \'0/\'1, 1-bit tie 1 emits 1\'b1, and inout is never tied to 0/1', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    function _resolveExpr() { return null; }
+    function portWidthBits(p) { return p?.width === '' ? 1 : null; }
+    ({
+      sym0: _svTieVal('0', '[W-1:0]', 'input', {}, { width: '[W-1:0]', dimensions: [] }),
+      sym1: _svTieVal('1', '[W-1:0]', 'input', {}, { width: '[W-1:0]', dimensions: [] }),
+      bit1: _svTieVal('1', '', 'input', {}, { width: '', dimensions: [] }),
+      arr0: _svTieVal('0', '[7:0]', 'input', {}, { width: '[7:0]', dimensions: ['0:3'] }),
+    });
+  `);
+  assert.equal(res.sym0, "'0");
+  assert.equal(res.sym1, "'1");
+  assert.equal(res.bit1, "1'b1");
+  assert.equal(res.arr0, "'{default: '0}");
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  assert.match(renderSrc, /function bulkTie0\(\)\{if\(!selectedId\)return;const inst=instances\[selectedId\];saveSnapshot\(\);for\(const p of inst\.ports\)\{if\(p\.direction==='input'/);
+});
+
+// E-05 (#6 & #7): Unpacked array srcSlice [0] into wrapper preserves [7:0]; child top:sys_clk rename keeps sys_clk on top
+test('E-05: unpacked array srcSlice [0] preserves [7:0] on wrapper boundary and child top rename does not pollute top', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr(expr) { const m = String(expr || '').trim().match(/^-?\\d+$/); return m ? parseInt(m[0], 10) : null; }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits(p) { const m = String(p?.width || '').match(/\\[\\s*(-?\\d+)\\s*:\\s*(-?\\d+)\\s*\\]/); return m ? Math.abs(+m[1] - +m[2]) + 1 : 1; }
+    parser.parseFile('e05.sv', \`
+      module arr_src (output logic [7:0] ch [0:3]); endmodule
+      module sub_dst (input logic clk_i, input logic [7:0] din); endmodule
+    \`);
+    const s = makeInst('e05.sv::arr_src', 'u_src');
+    const d = makeInst('e05.sv::sub_dst', 'u_dst');
+    d._ties = { clk_i: 'top:sys_clk' };
+    instances = { [s.id]: s, [d.id]: d };
+    wrappers = [{
+      id: 'w0', name: 'sub_w', instanceName: 'u_sub', parent: null,
+      instances: new Set([d.id]), portRenames: { sys_clk: 'local_clk_i' }, params: [],
+    }];
+    connections = [{ id: 'c0', srcInst: s.id, srcPort: 'ch', dstInst: d.id, dstPort: 'din', srcSlice: '[0]', dstSlice: null }];
+    const verilog = _genExportVerilog('soc_top');
+    const blocks = verilog.split(/(?=(?:^|\\n)\\s*module\\s+\\w+\\b)/m).filter(b => b.trim());
+    const sub = blocks.find(b => /^\\s*module\\s+sub_w\\b/.test(b)) || '';
+    const top = blocks.find(b => /^\\s*module\\s+soc_top\\b/.test(b)) || '';
+    ({
+      subHas8bPort: /input\\s+\\[7:0\\]\\s+w_u_src_ch\\b/.test(sub),
+      subHasLocalClk: /input\\s+local_clk_i\\b/.test(sub),
+      topKeepsSysClk: /input\\s+sys_clk\\b/.test(top),
+      topBindsLocalToSys: /\\.local_clk_i\\(sys_clk\\)/.test(top),
+    });
+  `);
+  assert.equal(res.subHas8bPort, true);
+  assert.equal(res.subHasLocalClk, true);
+  assert.equal(res.topKeepsSysClk, true);
+  assert.equal(res.topBindsLocalToSys, true);
+});
+
+// E-06 (#11 & #12): _focusScanError jumps to instId when e.conn is absent & Delete/clear dstSlice cleans orphan constSlices
+test('E-06: _focusScanError handles constSlice width error without conn and Delete cleans orphan constSlices', () => {
+  const valSrc = fs.readFileSync(path.join(root, 'src/js/validation.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
+  const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  assert.match(valSrc, /if\(\(e\.type==='conn'\|\|e\.type==='width'\|\|e\.type==='type'\|\|e\.type==='polarity'\)&&e\.conn\)/);
+  assert.match(uiSrc, /if\(typeof _deleteSelectedConn==='function'\)_deleteSelectedConn\(\);/);
+  assert.match(connSrc, /_cleanupOrphanConstSlices/);
+  assert.match(renderSrc, /if\(field==='dstSlice'&&!clean&&typeof _cleanupOrphanConstSlices==='function'\)/);
+});
+
+// ============================================================
+// MICA v3.1 Final Closure Tests (mica8.md: E-07 .. E-09)
+// ============================================================
+
+// E-07 (P0 #1): setTieKindSel on inout port selecting idx=1 ('top:i2c_sda') sets _tiesKind='T' and exports inout top port
+test('E-07: setTieKindSel on inout port selecting top sets _tiesKind=T and exports inout top port', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mSel = renderSrc.match(/function setTieKindSel\([\s\S]*?\n\}/);
+  assert.ok(mSel);
+  vm.runInContext(mSel[0], ctx, { filename: 'tie_sel.js' });
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [], selectedId = null;
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function saveSnapshot() {}
+    function updateProps() {}
+    function renderAllInstances() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 1; }
+    parser.parseFile('e07.sv', \`
+      module i2c_blk (inout wire sda); endmodule
+    \`);
+    const u = makeInst('e07.sv::i2c_blk', 'u_i2c');
+    instances = { [u.id]: u };
+    selectedId = u.id;
+    // On inout, dropdown is: 0='--', 1='top:i2c_sda', 2='user'
+    setTieKindSel('sda', 1, 'top:i2c_sda');
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      tieVal: u._ties.sda,
+      tieKind: u._tiesKind.sda,
+      hasInoutTop: /inout\\s+i2c_sda\\b/.test(verilog),
+      bindsTop: /\\.sda\\(i2c_sda\\)/.test(verilog),
+    });
+  `);
+  assert.equal(res.tieVal, 'top:i2c_sda');
+  assert.equal(res.tieKind, 'T');
+  assert.equal(res.hasInoutTop, true);
+  assert.equal(res.bindsTop, true);
+});
+
+// E-08 (P1 #2 & #3): Self-ref DATA_W=DATA_W evaluates to confTopParams 64; internal wires preserve [DATA_W-1:0] vs [31:0]
+test('E-08: self-ref DATA_W=DATA_W resolves to top default 64 and internal wires respect instParams', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const instSrc = fs.readFileSync(path.join(root, 'src/js/instance.js'), 'utf8');
+  vm.runInContext(instSrc, ctx, { filename: 'src/js/instance.js' });
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [], nextId = 1, instHueCounter = 0;
+    var confTopName = 'soc_top';
+    var confTopParams = [{ name: 'DATA_W', default: '64' }];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr(expr, params) {
+      let s = String(expr || '').trim();
+      if (params) for (const [k, v] of Object.entries(params)) s = s.replace(new RegExp('\\\\b' + k + '\\\\b', 'g'), '(' + v + ')');
+      if (/^[0-9+\\-*/()\\s]+$/.test(s)) return Function('"use strict";return (' + s + ')')();
+      return null;
+    }
+    function _rangeBits(r) { const m = String(r || '').match(/^(-?\\d+)\\s*:\\s*(-?\\d+)$/); return m ? Math.abs(+m[1] - +m[2]) + 1 : null; }
+    function portWidthBits(p, params) {
+      const m = String(p?.width || '').match(/\\[\\s*([^:\\]]+)\\s*:\\s*([^\\]]+)\\s*\\]/);
+      if (!m) return 1;
+      const hi = _resolveExpr(m[1], params), lo = _resolveExpr(m[2], params);
+      return (hi !== null && lo !== null) ? Math.abs(hi - lo) + 1 : null;
+    }
+    parser.parseFile('e08.sv', \`
+      module src_p #(parameter DATA_W = 32) (output logic [DATA_W-1:0] q); endmodule
+      module dst_p #(parameter DATA_W = 32) (input  logic [DATA_W-1:0] d); endmodule
+    \`);
+    const sA = new Instance(parser.getModule('e08.sv::src_p'), 0, 0); sA.instanceName = 'u_sA'; sA.params.DATA_W = 'DATA_W';
+    const dA = new Instance(parser.getModule('e08.sv::dst_p'), 0, 0); dA.instanceName = 'u_dA'; dA.params.DATA_W = 'DATA_W';
+    const sB = new Instance(parser.getModule('e08.sv::src_p'), 0, 0); sB.instanceName = 'u_sB';
+    const dB = new Instance(parser.getModule('e08.sv::dst_p'), 0, 0); dB.instanceName = 'u_dB';
+    instances = { [sA.id]: sA, [dA.id]: dA, [sB.id]: sB, [dB.id]: dB };
+    connections = [
+      { id: 'c0', srcInst: sA.id, srcPort: 'q', dstInst: dA.id, dstPort: 'd' },
+      { id: 'c1', srcInst: sB.id, srcPort: 'q', dstInst: dB.id, dstPort: 'd' },
+    ];
+    const evalA = sA.getEvalParams().DATA_W;
+    const evalB = sB.getEvalParams().DATA_W;
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      evalA, evalB,
+      wireAPreserved: /wire\\s+\\[DATA_W-1:0\\]\\s+w_u_sA_q;/.test(verilog),
+      wireBExpanded32: /wire\\s+\\[31:0\\]\\s+w_u_sB_q;/.test(verilog),
+    });
+  `);
+  assert.equal(res.evalA, '64');
+  assert.equal(res.evalB, '32');
+  assert.equal(res.wireAPreserved, true);
+  assert.equal(res.wireBExpanded32, true);
+});
+
+// E-09 (P2 #4): always_comb user module with output logic does NOT pull in unrelated package imports
+test('E-09: always_comb user module upgrades output to logic without pulling in unrelated package imports', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 8; }
+    parser.parseFile('e09.sv', \`
+      module other_ip import unrelated_pkg::*; (input logic a); endmodule
+    \`);
+    const um = {
+      id: 'um0', moduleKey: '__user__::glue_mod', moduleName: 'glue_mod', instanceName: 'u_glue',
+      params: {}, _ties: {}, _tiesKind: {},
+      _userContent: '    always_comb y = a;',
+      ports: [
+        { name: 'a', direction: 'input', width: '[7:0]', dimensions: [] },
+        { name: 'y', direction: 'output', width: '[7:0]', dimensions: [] },
+      ],
+      getPort(n) { return this.ports.find(p => p.name === n); }, getEvalParams: () => ({}), getConnectedPorts: () => new Set(),
+    };
+    instances = { [um.id]: um };
+    const verilog = _genExportVerilog('soc_top');
+    const umBlock = verilog.split(/(?=(?:^|\\n)\\s*module\\s+\\w+\\b)/m).find(b => /^\\s*module\\s+glue_mod\\b/.test(b)) || '';
+    ({
+      hasOutputLogic: /output\\s+logic\\s+\\[7:0\\]\\s+y\\b/.test(umBlock),
+      noSpuriousImport: !umBlock.includes('import unrelated_pkg'),
+    });
+  `);
+  assert.equal(res.hasOutputLogic, true);
+  assert.equal(res.noSpuriousImport, true);
+});
+
+// E-10 (P0 #1 & #2): Cascaded input port preserves srcSlice+invert; _exposeTop output without internal wire binds directly to top
+test('E-10: cascaded input keeps srcSlice+invert from iD and _exposeTop without internal wire binds directly', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 1; }
+    parser.parseFile('e10.sv', \`
+      module src_m (output logic [3:0] y, output logic out_p); endmodule
+      module dst_m (input logic in_p); endmodule
+    \`);
+    const uSrc = makeInst('e10.sv::src_m', 'u_src');
+    const uA = makeInst('e10.sv::dst_m', 'u_a');
+    const uB = makeInst('e10.sv::dst_m', 'u_b');
+    uSrc._exposeTop = { out_p: 'out_p_top' };
+    instances = { [uSrc.id]: uSrc, [uA.id]: uA, [uB.id]: uB };
+    connections = [
+      { id: 'c1', srcInst: uA.id, srcPort: 'in_p', dstInst: uB.id, dstPort: 'in_p' },
+      { id: 'c0', srcInst: uSrc.id, srcPort: 'y', dstInst: uA.id, dstPort: 'in_p', srcSlice: '[0]', invert: true },
+    ];
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      uAHasSliceInvert: /u_a\\s*\\([\\s\\S]*?\\.in_p\\(~w_u_src_y\\[0\\]\\)/.test(verilog),
+      uSrcDrivesExposeTop: /u_src\\s*\\([\\s\\S]*?\\.out_p\\(out_p_top\\)/.test(verilog),
+      hasTopOutDecl: /output\\s+out_p_top\\b/.test(verilog),
+    });
+  `);
+  assert.equal(res.uAHasSliceInvert, true);
+  assert.equal(res.uSrcDrivesExposeTop, true);
+  assert.equal(res.hasTopOutDecl, true);
+});
+
+// E-11 (P1 #3 & #4): Parametric tie emits '0/'1, typedef/packed multi-dim emits '0/'1, unpacked array emits '{default: '0}
+test('E-11: parametric width, typedef, and packed multi-dim ties emit fill literals while unpacked arrays emit assignment pattern', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top';
+    var confTopParams = [{ name: 'DATA_W', value: '64', exposed: true }];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 64; }
+    parser.parseFile('e11.sv', \`
+      module sub_m #(parameter int DATA_W = 64) (
+        input logic [DATA_W-1:0] din_p,
+        input logic [DATA_W-1:0] din_unc,
+        input byte_t din_td,
+        input logic [3:0][7:0] din_md,
+        input logic [7:0] din_arr [0:3]
+      ); endmodule
+    \`);
+    const uSub = makeInst('e11.sv::sub_m', 'u_sub');
+    uSub.params.DATA_W = 'DATA_W';
+    uSub._ties = { din_p: "64'b0", din_td: "'{default: '0}", din_md: "'{default: '1}", din_arr: "'{default: '0}" };
+    uSub._tiesKind = { din_p: '0', din_td: '0', din_md: '1', din_arr: '0' };
+    instances = { [uSub.id]: uSub };
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      dinPFill0: /\\.din_p\\('0\\)/.test(verilog),
+      dinUncFill0: /\\.din_unc\\('0\\)/.test(verilog),
+      dinTdFill0: /\\.din_td\\('0\\)/.test(verilog),
+      dinMdFill1: /\\.din_md\\('1\\)/.test(verilog),
+      dinArrPattern: /\\.din_arr\\('\\{default: '0\\}\\)/.test(verilog),
+    });
+  `);
+  assert.equal(res.dinPFill0, true);
+  assert.equal(res.dinUncFill0, true);
+  assert.equal(res.dinTdFill0, true);
+  assert.equal(res.dinMdFill1, true);
+  assert.equal(res.dinArrPattern, true);
+});
+
+// E-12 (P2 #5): WireRegistry pre-registers instance names so custom netName does not collide with instance name
+test('E-12: WireRegistry avoids collision between custom netName and instance name', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits() { return 1; }
+    parser.parseFile('e12.sv', \`
+      module src_m (output logic q); endmodule
+      module dst_m (input logic d); endmodule
+    \`);
+    const uSrc = makeInst('e12.sv::src_m', 'u_sub');
+    const uDst = makeInst('e12.sv::dst_m', 'u_dst');
+    instances = { [uSrc.id]: uSrc, [uDst.id]: uDst };
+    connections = [{ id: 'c0', srcInst: uSrc.id, srcPort: 'q', dstInst: uDst.id, dstPort: 'd', netName: 'u_sub' }];
+    const verilog = _genExportVerilog('soc_top');
+    ({
+      noExactCollision: !/wire\\s+u_sub\\s*;/.test(verilog),
+      disambiguatedWire: /wire\\s+u_sub_\\d+\\s*;/.test(verilog),
+    });
+  `);
+  assert.equal(res.noExactCollision, true);
+  assert.equal(res.disambiguatedWire, true);
 });

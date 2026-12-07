@@ -17,9 +17,9 @@
 }
 .light-theme #toolbar button,.light-theme .group-card .group-header,
 .light-theme .user-port-row input,.light-theme .user-port-row select,
-.light-theme .modal .modal-actions button{background:#edf2f7; color:#4a5568}
-.light-theme .modal .modal-actions button:hover{background:#e2e8f0}
-.light-theme .modal .modal-actions button.primary,.light-theme .modal .modal-actions button.accent{color:#fff}
+.light-theme .modal .modal-actions button:not(.mica-btn){background:#edf2f7; color:#4a5568}
+.light-theme .modal .modal-actions button:not(.mica-btn):hover{background:#e2e8f0}
+.light-theme .modal .modal-actions button:not(.mica-btn).primary,.light-theme .modal .modal-actions button:not(.mica-btn).accent{color:#fff}
 .light-theme .group-card .group-header .group-role{background:#e2e8f0;color:#64748b}
 .light-theme .add-port-list label[data-signal]{background:var(--bg)!important;color:var(--text)!important}
 .light-theme .add-port-list label[data-signal]:hover{background:var(--hover)!important}
@@ -27,9 +27,6 @@
 .modal input[type=range]{-webkit-appearance:none;appearance:none;height:4px;background:var(--bg2);border-radius:2px;outline:none;cursor:pointer}
 .modal input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:var(--accent);border:none;cursor:pointer}
 .modal input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--accent);border:none;cursor:pointer}
-:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list) input[type=checkbox]{appearance:none;-webkit-appearance:none;width:14px;height:14px;background:var(--bg1);border:1.5px solid var(--border);border-radius:3px;cursor:pointer;position:relative;vertical-align:middle;flex-shrink:0;margin:0}
-:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list) input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
-:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list) input[type=checkbox]:checked::after{content:'✓';position:absolute;top:-2px;left:1px;color:#fff;font-size:10px;font-weight:700}
 .gp-conn-list input[type=checkbox]:disabled{opacity:.3;cursor:default}
 .conf-section{border-top:1px solid var(--border);padding:10px 0}
 .conf-section:first-of-type{border-top:none;padding-top:0}
@@ -216,17 +213,11 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 .modal h3{color:var(--accent2);margin-bottom:12px}
 .modal textarea{width:100%;height:300px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:8px;font-family:Consolas,monospace;font-size:12px;resize:vertical;line-height:1.5}
 .modal .modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
-.modal .modal-actions button{padding:6px 16px;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:12px;background:var(--bg2);color:var(--text)}
-.modal .modal-actions button.primary,.modal .modal-actions button.accent{background:var(--accent);color:#1a1d23;border-color:var(--accent)}
-.modal .modal-actions button.ghost{background:transparent}
-.modal .modal-actions button:hover{background:var(--hv);color:var(--text-bright)}
-.modal .modal-actions button.primary:hover,.modal .modal-actions button.accent:hover{filter:brightness(1.1)}
-/* [mica4 A2] Collapsed Wrapper Black-Box Card */
-.wrapper-box.wrapper-collapsed{background:var(--panel-bg);border:2px solid var(--accent);border-radius:6px;height:auto!important;min-height:48px;box-shadow:var(--shadow)}
-.wrapper-bbox-body{padding:4px 0;font-size:10px}
-.wrap-port-row{display:flex;justify-content:space-between;align-items:center;padding:2px 6px;gap:8px}
-.wrap-port-l,.wrap-port-r{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wrap-dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.modal .modal-actions button:not(.mica-btn){padding:6px 16px;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:12px;background:var(--bg2);color:var(--text)}
+.modal .modal-actions button:not(.mica-btn).primary,.modal .modal-actions button:not(.mica-btn).accent{background:var(--accent);color:#1a1d23;border-color:var(--accent)}
+.modal .modal-actions button:not(.mica-btn).ghost{background:transparent}
+.modal .modal-actions button:not(.mica-btn):hover{background:var(--hv);color:var(--text-bright)}
+.modal .modal-actions button:not(.mica-btn).primary:hover,.modal .modal-actions button:not(.mica-btn).accent:hover{filter:brightness(1.1)}
 /* Toast */
 #toast{position:fixed;bottom:20px;right:20px;padding:8px 16px;border-radius:6px;font-size:13px;z-index:2000;opacity:0;transition:opacity .3s;pointer-events:none}
 #toast.show{opacity:1}
@@ -286,6 +277,57 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 .light-theme .waypoint-tooltip .wt-dir.out{background:#40a02b;color:#eff1f5}
 .light-theme .waypoint-tooltip .wt-dir.in{background:#df8e1d;color:#eff1f5}
 .light-theme .waypoint-tooltip .wt-dir.iface{background:#8839ef;color:#eff1f5}
+
+/* ============== Unified MICA Controls (v3 UI Alignment) ============== */
+.mica-btn{padding:3px 8px;border:1px solid var(--border);border-radius:3px;background:var(--bg2);color:var(--text);cursor:pointer;font-size:10px;line-height:1.4;transition:.15s;white-space:nowrap}
+.mica-btn:hover{background:var(--hv);color:var(--text-bright)}
+.mica-btn.sm{padding:1px 6px;font-size:9px}
+.mica-btn.accent{background:var(--accent);color:#fff;border-color:var(--accent)}
+.mica-btn.accent:hover{filter:brightness(1.08)}
+.mica-btn.danger{color:var(--danger)}
+.mica-btn.danger:hover{background:rgba(224,108,117,.16);border-color:var(--danger)}
+.mica-btn.danger-solid{background:var(--danger);color:#fff;border-color:var(--danger)}
+.mica-btn.danger-solid:hover{filter:brightness(1.08);color:#fff}
+.mica-btn.ghost{background:transparent;border-color:transparent;color:#888}
+.mica-btn.ghost:hover{background:var(--hover);color:var(--text-bright)}
+
+/* Toolbar select aligned with #toolbar button */
+#toolbar button{height:28px;display:inline-flex;align-items:center;justify-content:center}
+#toolbar select{height:28px;padding:0 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg2);color:var(--text);font-size:12px;cursor:pointer;outline:none;transition:.15s}
+#toolbar select:hover{background:var(--hv);color:var(--text-bright)}
+.light-theme #toolbar select{background:#edf2f7;color:#4a5568}
+.light-theme #toolbar select:hover{background:#e2e8f0}
+
+/* Extend custom checkbox styling to #right-panel */
+:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list,#right-panel) input[type=checkbox]{appearance:none;-webkit-appearance:none;width:14px;height:14px;background:var(--bg1);border:1.5px solid var(--border);border-radius:3px;cursor:pointer;position:relative;vertical-align:middle;flex-shrink:0;margin:0}
+:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list,#right-panel) input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+:is(.modal,.add-port-list,.gp-conn-list,.gp-ac-list,#right-panel) input[type=checkbox]:checked::after{content:'✓';position:absolute;top:-2px;left:1px;color:#fff;font-size:10px;font-weight:700}
+
+/* Top Ports table in bottom panel */
+.mica-table{width:100%;border-collapse:collapse;font-size:11px}
+.mica-table th{position:sticky;top:0;background:var(--panel-bg);border-bottom:1px solid var(--border);text-align:left;color:#888;font-weight:600;padding:4px 8px;font-size:10px;z-index:1}
+.mica-table td{padding:3px 8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.mica-table tbody tr:hover{background:var(--hover)}
+.mica-table input[type=text]{padding:2px 6px;border:1px solid var(--border);border-radius:3px;background:var(--bg1);color:var(--text);font-size:10px;font-family:Consolas,monospace;outline:none}
+.mica-table input[type=text]:focus{border-color:var(--accent)}
+
+/* Quick Find (Ctrl+F) floating bar */
+#quick-find-bar{position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:1500;width:440px;max-width:92vw;background:var(--panel-bg);border:1px solid var(--accent);border-radius:6px;box-shadow:0 8px 28px rgba(0,0,0,.45);padding:8px}
+#quick-find-bar .qf-row{padding:5px 8px;border-radius:4px;cursor:pointer;display:flex;gap:8px;align-items:center;color:var(--text)}
+#quick-find-bar .qf-row:hover{background:var(--hover)}
+#quick-find-bar .qf-row.active{background:var(--accent);color:#fff}
+#quick-find-bar .qf-badge{font-size:9px;padding:1px 5px;border-radius:3px;background:var(--bg2);color:var(--accent2);flex-shrink:0}
+#quick-find-bar .qf-row.active .qf-badge{background:rgba(255,255,255,.2);color:#fff}
+
+/* Collapsed Wrapper Black-Box Card alignment with .instance */
+.wrapper-box.wrapper-collapsed{background:var(--panel-bg);border:2px solid var(--accent2);border-radius:var(--radius);height:auto!important;min-height:48px;box-shadow:var(--shadow)}
+.wrapper-collapse{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:3px;cursor:pointer;margin-right:4px;font-size:10px;color:var(--text);transition:.15s}
+.wrapper-collapse:hover{background:var(--hv);color:var(--text-bright)}
+.wrapper-bbox-body{padding:4px 0;font-size:11px}
+.wrap-port-row{display:flex;justify-content:space-between;align-items:center;padding:2px 8px;min-height:20px;gap:10px}
+.wrap-port-l,.wrap-port-r{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wrap-dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+#left-panel.drop-highlight{outline:2px dashed var(--accent);outline-offset:-4px;background:rgba(97,175,239,.08)}
 
 /* Override prism to match MICA */
 pre[class*="language-"]{background:transparent!important;margin:0;padding:0}

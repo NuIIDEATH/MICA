@@ -84,18 +84,18 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
       const wSrc = c.srcBits != null ? `${c.srcBits}b` : '?';
       const wDst = c.dstBits != null ? `${c.dstBits}b` : '?';
       const widthBadge = wSrc === wDst
-        ? `<span style="color:#98c379;font-size:10px">${wSrc}</span>`
-        : `<span style="color:#e5c07b;font-size:10px">${wSrc}→${wDst}</span>`;
+        ? `<span style="color:var(--success);font-size:10px">${wSrc}</span>`
+        : `<span style="color:var(--warning);font-size:10px">${wSrc}→${wDst}</span>`;
       const reasonTags = (c.reasons || []).slice(0, 3).map(r =>
         `<span style="background:rgba(97,175,239,.15);color:var(--accent);padding:1px 4px;border-radius:3px;font-size:9px">${escHtml(r)}</span>`
       ).join(' ');
       const warnTags = (c.warnings || []).map(w =>
-        `<span style="background:rgba(224,108,117,.18);color:#e06c75;padding:1px 4px;border-radius:3px;font-size:9px">⚠ ${escHtml(w)}</span>`
+        `<span style="background:rgba(224,108,117,.18);color:var(--danger);padding:1px 4px;border-radius:3px;font-size:9px">⚠ ${escHtml(w)}</span>`
       ).join(' ');
       const cat = c.category || 'ungrouped';
       return `<label class="ac-cand-row" data-cat="${escHtml(cat)}" style="display:flex;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid var(--border);font-size:11px;cursor:pointer">
         <input type="checkbox" class="ac-cand-cb" data-idx="${idx}" data-cat="${escHtml(cat)}" data-high="${isHigh ? '1' : '0'}" ${isHigh ? 'checked' : ''} style="margin:0;cursor:pointer">
-        <span style="min-width:30px;text-align:center;font-weight:600;color:${isHigh ? '#98c379' : '#e5c07b'};font-size:10px">${c.score}</span>
+        <span style="min-width:30px;text-align:center;font-weight:600;color:${isHigh ? 'var(--success)' : 'var(--warning)'};font-size:10px">${c.score}</span>
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           <b>${escHtml(c.srcInstName)}</b>.${escHtml(c.srcPort)}
           <span style="color:var(--accent)">→</span>
@@ -131,8 +131,8 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;color:#888;flex-wrap:wrap;gap:4px">
       <span>High (≥80) pre-checked; Medium (50–79) unchecked. Confirm commits in 1 undo step.</span>
       <span style="display:flex;gap:4px">
-        <button type="button" onclick="document.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);document.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true)" style="font-size:10px;padding:2px 6px">All</button>
-        <button type="button" onclick="document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=false)" style="font-size:10px;padding:2px 6px">None</button>
+        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);document.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true)">All</button>
+        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=false)">None</button>
       </span>
     </div>
     ${catFiltersHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${catFiltersHtml}</div>` : ''}

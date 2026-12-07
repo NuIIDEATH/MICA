@@ -12,7 +12,9 @@ function deleteInstance(id,opts={}){
   document.querySelectorAll('.waypoint-dot').forEach(d=>{
     if(d._busSrc===id){if(d._guideLine)d._guideLine.remove();d.remove();}
   });
-  connections=connections.filter(c=>{if(c.srcInst===id||c.dstInst===id){logMsg(`Removed connection: ${c.srcPort} → ${c.dstPort}`);return false;}return true;});
+  const removedConns=[];
+  connections=connections.filter(c=>{if(c.srcInst===id||c.dstInst===id){removedConns.push(c);logMsg(`Removed connection: ${c.srcPort} → ${c.dstPort}`);return false;}return true;});
+  for(const rc of removedConns){if(rc.dstSlice&&rc.dstInst!==id&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);}
   refreshConnectionWarnings();
   for(const w of wrappers)w.instances.delete(id);
   delete instances[id];multiSelected.delete(id);
@@ -34,6 +36,8 @@ function duplicateInstance(id){
       inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
       inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
+      inst._dstDefaultFill={...(src._dstDefaultFill||{})};
+      inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
       inst._userContent=src._userContent;
       inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
       inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
@@ -76,6 +80,8 @@ function duplicateInstance(id){
   inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];
   inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
+  inst._dstDefaultFill={...(src._dstDefaultFill||{})};
+  inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
   inst._userContent=src._userContent;
   inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
   inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;

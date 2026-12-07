@@ -6,13 +6,16 @@ function _isTypingTarget(target=document.activeElement){
 document.addEventListener('keydown',e=>{
   if(e.key==='Delete'&&!_isTypingTarget()){
     if(selectedConnId){
-      saveSnapshot();
-      connections=connections.filter(c=>c.id!==selectedConnId);
-      refreshConnectionWarnings();
-      selectedConnId=null;
-      renderAllInstances();
-      renderAllConnectionsRaf();
-      updateProps();
+      if(typeof _deleteSelectedConn==='function')_deleteSelectedConn();
+      else{
+        saveSnapshot();
+        connections=connections.filter(c=>c.id!==selectedConnId);
+        refreshConnectionWarnings();
+        selectedConnId=null;
+        renderAllInstances();
+        renderAllConnectionsRaf();
+        updateProps();
+      }
       logMsg('Connection deleted via Delete key');
     }
     else if(selectedId){
@@ -323,16 +326,156 @@ function _parseTopParamsText(text){
 function _formatTopParamsText(list){
   return (list||[]).map(p=>`${p.name}=${p.default}`).join('\n');
 }
+// [v3.1 2.1] CSV/TSV Batch Wiring Table Import & Export
+function parseNetlistCsv(text){
+  const lines=String(text||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')&&!l.startsWith('//'));
+  if(!lines.length)return {valid:[],invalid:[]};
+  const delim=lines[0].includes('\t')?'\t':',';
+  let startIdx=0;
+  let cols=['srcInst','srcPort','srcSlice','dstInst','dstPort','dstSlice','invert','netName'];
+  const firstCells=lines[0].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
+  if(/^src_?inst$/i.test(firstCells[0])||/^source$/i.test(firstCells[0])){
+    startIdx=1;
+    const normMap={srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
+    cols=firstCells.map(c=>normMap[c.toLowerCase().replace(/\s+/g,'')]||c);
+  }
+  const byName=new Map();
+  for(const inst of Object.values(instances)){
+    byName.set(inst.instanceName,inst);
+    byName.set(inst.id,inst);
+  }
+  const sliceRe=/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/;
+  const valid=[],invalid=[];
+  for(let i=startIdx;i<lines.length;i++){
+    const cells=lines[i].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
+    const row={lineNo:i+1};
+    cols.forEach((k,idx)=>{row[k]=cells[idx]||'';});
+    const reasons=[];
+    const sInst=byName.get(row.srcInst);
+    const dInst=byName.get(row.dstInst);
+    if(!sInst)reasons.push(`Unknown srcInst "${row.srcInst}"`);
+    else if(!sInst.getPort(row.srcPort))reasons.push(`Unknown srcPort "${row.srcPort}"`);
+    if(!dInst)reasons.push(`Unknown dstInst "${row.dstInst}"`);
+    else if(!dInst.getPort(row.dstPort))reasons.push(`Unknown dstPort "${row.dstPort}"`);
+    if(row.srcSlice&&!sliceRe.test(row.srcSlice))reasons.push(`Invalid srcSlice "${row.srcSlice}"`);
+    if(row.dstSlice&&!sliceRe.test(row.dstSlice))reasons.push(`Invalid dstSlice "${row.dstSlice}"`);
+    const invVal=/^(1|true|yes|~)$/i.test(row.invert||'');
+    if(reasons.length>0){
+      invalid.push({...row,reason:reasons.join('; ')});
+    }else{
+      valid.push({
+        lineNo:row.lineNo,
+        srcInstId:sInst.id,srcInstName:sInst.instanceName,srcPort:row.srcPort,srcSlice:row.srcSlice||null,
+        dstInstId:dInst.id,dstInstName:dInst.instanceName,dstPort:row.dstPort,dstSlice:row.dstSlice||null,
+        invert:invVal,netName:row.netName||null,
+      });
+    }
+  }
+  return {valid,invalid};
+}
+function applyNetlistCsv(text){
+  const {valid,invalid}=parseNetlistCsv(text);
+  if(valid.length===0)return {applied:0,skipped:invalid.length};
+  saveSnapshot();
+  let applied=0;
+  for(const r of valid){
+    addConnection(r.srcInstId,r.srcPort,r.dstInstId,r.dstPort,{
+      skipSnapshot:true,srcSlice:r.srcSlice,dstSlice:r.dstSlice,invert:r.invert,netName:r.netName,
+    });
+    applied++;
+  }
+  if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+  if(typeof renderAllInstances==='function')renderAllInstances();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  if(typeof updateProps==='function')updateProps();
+  if(typeof scanErrors==='function')scanErrors();
+  return {applied,skipped:invalid.length};
+}
+function exportNetlistCsv(delim=','){
+  const header=['srcInst','srcPort','srcSlice','dstInst','dstPort','dstSlice','invert','netName'].join(delim);
+  const rows=connections.map(c=>{
+    const si=instances[c.srcInst]?.instanceName||c.srcInst;
+    const di=instances[c.dstInst]?.instanceName||c.dstInst;
+    return [si,c.srcPort,c.srcSlice||'',di,c.dstPort,c.dstSlice||'',c.invert?'1':'0',c.netName||''].join(delim);
+  });
+  return [header,...rows].join('\n');
+}
+function openCsvNetlistModal(){
+  if(typeof showModal!=='function')return;
+  const csvOut=exportNetlistCsv(',');
+  const body=`
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <button type="button" class="mica-btn accent" id="csv-tab-imp">📥 Import CSV/TSV</button>
+      <button type="button" class="mica-btn" id="csv-tab-exp">📤 Export Connection Table (${connections.length})</button>
+    </div>
+    <div id="csv-pane-imp">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:10px;color:#888">
+        <span>Columns: <code>srcInst,srcPort,srcSlice,dstInst,dstPort,dstSlice,invert,netName</code> (comma or tab)</span>
+        <label class="mica-btn sm" style="margin:0;cursor:pointer">📂 Load .csv/.tsv<input type="file" id="csv-file-inp" accept=".csv,.tsv,.txt" style="display:none"></label>
+      </div>
+      <textarea id="csv-import-text" style="height:130px" placeholder="srcInst,srcPort,srcSlice,dstInst,dstPort,dstSlice,invert,netName&#10;u_uart0,irq_o,,u_gic,irq_i,[0],0,w_irq_uart0"></textarea>
+      <div id="csv-preview-summary" style="font-size:11px;margin:6px 0"></div>
+      <div id="csv-preview-table" style="max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:4px"></div>
+    </div>
+    <div id="csv-pane-exp" style="display:none">
+      <textarea id="csv-export-text" readonly style="height:220px">${escHtml(csvOut)}</textarea>
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <button type="button" class="mica-btn" id="csv-copy-tsv">📋 Copy TSV for Excel</button>
+        <button type="button" class="mica-btn accent" id="csv-dl-btn">💾 Download .csv</button>
+      </div>
+    </div>`;
+  const actions=`<button type="button" class="mica-btn" onclick="this.closest('.modal-overlay').remove()">Close</button>
+    <button type="button" class="mica-btn accent" id="csv-apply-btn">Apply</button>`;
+  showModal('📋 Batch Wiring Table (CSV / TSV)',body,actions);
+  const tabImp=document.getElementById('csv-tab-imp'),tabExp=document.getElementById('csv-tab-exp');
+  const paneImp=document.getElementById('csv-pane-imp'),paneExp=document.getElementById('csv-pane-exp');
+  const applyBtn=document.getElementById('csv-apply-btn');
+  const ta=document.getElementById('csv-import-text');
+  const sumEl=document.getElementById('csv-preview-summary'),tblEl=document.getElementById('csv-preview-table');
+  const refreshPreview=()=>{
+    const {valid,invalid}=parseNetlistCsv(ta.value);
+    sumEl.innerHTML=`<span style="color:var(--success)">✅ Valid: ${valid.length}</span> &nbsp;|&nbsp; <span style="color:${invalid.length?'var(--danger)':'#888'}">⚠ Skipped (errors): ${invalid.length}</span>`;
+    const rows=[
+      ...valid.slice(0,50).map(r=>`<tr><td style="color:var(--success)">OK</td><td>${escHtml(r.srcInstName)}.${escHtml(r.srcPort)}${escHtml(r.srcSlice||'')}</td><td>${escHtml(r.dstInstName)}.${escHtml(r.dstPort)}${escHtml(r.dstSlice||'')}</td><td>${r.invert?'~':''} ${escHtml(r.netName||'')}</td></tr>`),
+      ...invalid.slice(0,50).map(r=>`<tr style="background:rgba(224,108,117,.14)"><td style="color:var(--danger)">ERR L${r.lineNo}</td><td colspan="3" style="color:var(--danger)">${escHtml(r.reason)}</td></tr>`),
+    ].join('');
+    tblEl.innerHTML=rows?`<table class="mica-table"><thead><tr><th>Status</th><th>Source</th><th>Destination</th><th>Opt</th></tr></thead><tbody>${rows}</tbody></table>`:'<div style="padding:10px;color:#888;font-size:10px;text-align:center">Paste CSV/TSV rows above to preview</div>';
+  };
+  ta.addEventListener('input',refreshPreview);
+  document.getElementById('csv-file-inp')?.addEventListener('change',e=>{
+    const f=e.target.files?.[0];if(!f)return;
+    const r=new FileReader();r.onload=()=>{ta.value=String(r.result||'');refreshPreview();};r.readAsText(f);
+  });
+  tabImp.addEventListener('click',()=>{paneImp.style.display='block';paneExp.style.display='none';applyBtn.style.display='';tabImp.classList.add('accent');tabExp.classList.remove('accent');});
+  tabExp.addEventListener('click',()=>{paneImp.style.display='none';paneExp.style.display='block';applyBtn.style.display='none';tabExp.classList.add('accent');tabImp.classList.remove('accent');});
+  applyBtn.addEventListener('click',()=>{
+    const res=applyNetlistCsv(ta.value);
+    if(res.applied===0){toast('No valid connections to apply','error');return;}
+    applyBtn.closest('.modal-overlay')?.remove();
+    toast(`Applied ${res.applied} connection(s)${res.skipped?` (${res.skipped} skipped)`:''}`,'success');
+    logMsg(`CSV import: ${res.applied} applied, ${res.skipped} skipped`);
+  });
+  document.getElementById('csv-copy-tsv')?.addEventListener('click',()=>{
+    const tsv=exportNetlistCsv('\t');
+    navigator.clipboard?.writeText(tsv).then(()=>toast('TSV copied for Excel','success')).catch(()=>toast('Copy failed','error'));
+  });
+  document.getElementById('csv-dl-btn')?.addEventListener('click',()=>{
+    const b=new Blob([exportNetlistCsv(',')],{type:'text/csv'});
+    const u=URL.createObjectURL(b);const a=document.createElement('a');
+    a.href=u;a.download=(confTopName||'soc_top')+'_connections.csv';a.click();URL.revokeObjectURL(u);
+    toast('CSV downloaded','success');
+  });
+  refreshPreview();
+}
 function openQuickFind(){
   let bar=document.getElementById('quick-find-bar');
   if(bar){bar.querySelector('input')?.focus();return;}
   bar=document.createElement('div');
   bar.id='quick-find-bar';
-  bar.style.cssText='position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:1500;width:420px;max-width:92vw;background:var(--panel-bg);border:1px solid var(--accent);border-radius:6px;box-shadow:0 8px 28px rgba(0,0,0,.5);padding:6px';
   bar.innerHTML=`<div style="display:flex;align-items:center;gap:6px">
       <span>🔎</span>
       <input type="text" id="quick-find-input" placeholder="Search ports, top ports, or custom nets..." style="flex:1;padding:4px 8px;font-size:12px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;outline:none">
-      <button type="button" id="quick-find-close" style="font-size:11px;padding:2px 6px">✕</button>
+      <button type="button" id="quick-find-close" class="mica-btn sm ghost">✕</button>
     </div>
     <div id="quick-find-results" style="max-height:240px;overflow-y:auto;margin-top:4px;font-size:11px"></div>`;
   document.body.appendChild(bar);
@@ -375,8 +518,8 @@ function openQuickFind(){
     const q=inp.value.trim().toLowerCase();
     curItems=(q?allItems.filter(it=>it.label.toLowerCase().includes(q)||it.sub.toLowerCase().includes(q)):allItems).slice(0,30);
     if(curIdx>=curItems.length)curIdx=0;
-    resEl.innerHTML=curItems.map((it,i)=>`<div data-qf-i="${i}" style="padding:4px 6px;border-radius:3px;cursor:pointer;display:flex;gap:6px;align-items:center;${i===curIdx?'background:var(--accent);color:#1a1d23':''}">
-      <span style="font-size:9px;padding:1px 4px;border-radius:2px;background:rgba(128,128,128,.2)">${it.kind}</span>
+    resEl.innerHTML=curItems.map((it,i)=>`<div data-qf-i="${i}" class="qf-row ${i===curIdx?'active':''}">
+      <span class="qf-badge">${it.kind}</span>
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${escHtml(it.label)}</b></span>
       <span style="font-size:10px;opacity:.75">${escHtml(it.sub)}</span>
     </div>`).join('')||'<div style="padding:6px;color:#888">No matches</div>';
@@ -512,14 +655,14 @@ function _commitConfDialog(btn){
   if(before.confDefines!==confDefines&&Object.keys(parser.sourceFiles).length>0){
     const sources={...parser.sourceFiles};
     for(const key of Object.keys(parser.modules))if(!key.startsWith('__user__::'))delete parser.modules[key];
-    parser.defines={};parser.sourceFiles={};
+    parser.defines={};parser.sourceFiles={};parser.packages={};
     for(const [name,text] of Object.entries(sources))parser.parseFile(name,text);
     if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
     refreshModuleList();updateBottomSource();
   }
   const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
   const current={confCustomProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines};
-  if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto){
+  if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto||JSON.stringify(before.confTopParams||[])!==JSON.stringify(confTopParams||[])){
     for(const inst of Object.values(instances))inst.invalidateMeta?.();
   }
   if(groupingKeys.some(key=>before[key]!==current[key])){
@@ -545,8 +688,8 @@ function showConfDialog(){
       <textarea id="conf-top-params" placeholder="DATA_W=64\nADDR_W=32" style="width:100%;height:44px;font-size:9px;font-family:Consolas,monospace;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:4px;resize:vertical;outline:none">${escHtml(_formatTopParamsText(confTopParams))}</textarea>
       <div style="font-size:10px;color:var(--text);margin:4px 0 2px">Export mode</div>
       <select id="conf-export-mode" onchange="confExportMode=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
-        <option value="auto" ${confExportMode==='auto'?'selected':''}>Auto (Single→.v / Multi→ZIP)</option>
-        <option value="single" ${confExportMode==='single'?'selected':''}>Single Verilog file</option>
+        <option value="auto" ${confExportMode==='auto'?'selected':''}>Auto (Single→.sv / Multi→ZIP)</option>
+        <option value="single" ${confExportMode==='single'?'selected':''}>Single SystemVerilog (.sv) file</option>
         <option value="zip" ${confExportMode==='zip'?'selected':''}>ZIP package (per module)</option>
       </select>
     </div>
@@ -652,6 +795,7 @@ let selRect=null,selStartX=0,selStartY=0;
 applyTransform();refreshModuleList();renderMinimap();
 logMsg('MICA initialized');
 showTip();
+if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
 (function tbResize(){
   const toolbar=document.getElementById('toolbar');
   const brand=document.getElementById('status-info');

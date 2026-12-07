@@ -37,7 +37,8 @@ THE SOFTWARE.
   <span class="sep"></span>
 <button id="btn-auto-group" data-tip="Auto-group ports — prefix/suffix heuristic (Ctrl+G)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🔀 Auto Group</button>
   <button id="btn-auto-connect" data-tip="Auto-connect selected instances by name inference (Ctrl+Shift+C)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🧲 Auto Connect</button>
-  <button id="btn-toggle-all-groups" data-tip="Toggle all groups" style="width:145px;text-align:center">📘 Collapse All Group</button>
+  <button id="btn-csv-netlist" data-tip="Batch import/export connections via CSV/TSV" onclick="openCsvNetlistModal()">📊 CSV</button>
+  <button id="btn-toggle-all-groups" data-tip="Toggle all groups" style="min-width:84px;text-align:center">📘 Collapse</button>
   <span class="sep"></span>
   <button id="btn-add-wrapper" data-tip="Wrap selected instances into a new module">📦 Add Wrap</button>
   <button id="btn-user-module" data-tip="Add a custom user-defined module">🎨 Add User</button>
@@ -50,20 +51,21 @@ THE SOFTWARE.
   <button id="btn-fit" data-tip="Fit to view">✨</button>
   </span>
   <span class="btn-group" id="mode-toggle-group">
-  <button id="btn-mode-drag" data-tip="Drag mode" onclick="setCanvasMode('drag')" style="min-width:80px">✋ Drag</button>
-  <button id="btn-mode-select" data-tip="Select mode" onclick="setCanvasMode('select')" style="min-width:80px">🟦 Select</button>
+  <button id="btn-mode-drag" data-tip="Drag mode" onclick="setCanvasMode('drag')">✋ Drag</button>
+  <button id="btn-mode-select" data-tip="Select mode" onclick="setCanvasMode('select')">🟦 Select</button>
   </span>
   <button id="btn-auto-layout" data-tip="Auto-arrange instances">🪄 Layout</button>
-  <select id="sel-wire-filter" data-tip="Wire visibility" onchange="setWireFilter(this.value)" style="font-size:11px;padding:3px 6px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer">
-    <option value="all">👁 Wires: All</option>
-    <option value="no_clkrst">👁 Hide Clk/Rst</option>
-    <option value="selected">👁 Selected Only</option>
+  <select id="sel-wire-filter" data-tip="Wire visibility" onchange="setWireFilter(this.value)">
+    <option value="all">👁 All</option>
+    <option value="no_clkrst">👁 No Clk/Rst</option>
+    <option value="selected">👁 Selected</option>
   </select>
   <span class="sep"></span>
   <button id="btn-save-state" data-tip="Save workspace to JSON">💾 Save</button>
   <button id="btn-load-state" data-tip="Load workspace from JSON">♻️ Load</button>
   <button id="btn-conf" data-tip="Configuration" onclick="showConfDialog()">⚙️ Conf</button>
-  <button id="btn-export" data-tip="Export all to Verilog file" class="success" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">⏬ Export</button>
+  <button id="btn-preview-rtl" data-tip="Preview generated SystemVerilog in Output RTL tab without downloading" onclick="previewExportRtl()">🔄 Preview</button>
+  <button id="btn-export" data-tip="Export all to SystemVerilog (.sv) file" class="success" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">⏬ Export</button>
   <span class="sep"></span>
   <span class="tb-brand" id="status-info" style="cursor:pointer" onclick="showAbout()" data-tip="About MICA"><span class="mica-logo">🪨</span><span>MICA</span> <span style="font-size:10px;color:#555;font-weight:400">Module Instantiate &amp; Connect Assistant</span> <span style="font-size:10px;color:#666">© Null</span></span>
 </div>

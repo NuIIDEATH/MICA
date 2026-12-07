@@ -39,7 +39,7 @@ const _TIPS=[
   'Tip: Drag the corner handles of a wrapper to resize it',
   'Tip: Click the minimap to quickly navigate to any area of the canvas',
   'Tip: Custom protocols can be defined in Configuration → Custom Protocol',
-  'Tip: Export modes: Auto picks .v or ZIP based on module count',
+  'Tip: Export modes: Auto picks .sv or ZIP based on module count',
   'Tip: Channel-aware splitting separates AXI write (WR) and read (RD) channels',
   'Tip: Click Auto Layout in the toolbar to arrange instances',
   'Tip: Drag a port onto a user module\'s drop area to auto-create and connect',
@@ -98,12 +98,17 @@ function loadFiles(files){
 let selModKeys=new Set(); // multi-selected modules (Ctrl+click)
 function refreshModuleList(){
   const tree=document.getElementById('module-tree'),fl=document.getElementById('file-list');
-  const mods=parser.getModules();  const files=new Set(mods.map(m=>m.filename).filter(f=>f!=='__user__'));
+  const mods=parser.getModules();
+  const files=new Set([
+    ...Object.keys(parser.sourceFiles||{}).filter(f=>f!=='__user__'),
+    ...mods.map(m=>m.filename).filter(f=>f&&f!=='__user__'),
+  ]);
   fl.innerHTML='';
   let flHTML='';
   for(const f of files){
     const fm=mods.filter(m=>m.filename===f);
-    flHTML+=`<div class="file-item" onclick="showSourceFile('${escHtml(f)}')" data-tip="Click to view source">📄 ${escHtml(f)} <span style="font-size:10px;color:#666">${fm.length}m</span><span class="del-btn" onclick="event.stopPropagation();removeFile('${escHtml(f)}')">&times;</span></div>`;
+    const badge=fm.length>0?`${fm.length}m`:'pkg';
+    flHTML+=`<div class="file-item" onclick="showSourceFile('${escHtml(f)}')" data-tip="Click to view source">📄 ${escHtml(f)} <span style="font-size:10px;color:#666">${badge}</span><span class="del-btn" onclick="event.stopPropagation();removeFile('${escHtml(f)}')">&times;</span></div>`;
   }
   fl.innerHTML=flHTML;
   tree.innerHTML='';mods.sort((a,b)=>a.name.localeCompare(b.name));
@@ -151,6 +156,13 @@ function removeFile(fn){
   const affectedKeys=new Set(ks);
   for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true});
   for(const k of ks){delete parser.modules[k];if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);}delete parser.sourceFiles[fn];
+  parser.packages={};
+  if(typeof parser._parsePackages==='function'){
+    for(const code of Object.values(parser.sourceFiles||{})){
+      parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
+    }
+  }
+  for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();
   toast(`Removed ${fn}${affected.length?` and ${affected.length} instance(s)`:''}`,'info');
   logMsg(`Removed file: ${fn}${affected.length?`, deleted ${affected.length} instance(s)`:''}`);
@@ -234,3 +246,35 @@ function updateBottomSource(){
     code.dataset.needsHighlight='1';
   }
 }
+// [v3.1 1.4] OS File Drag-and-Drop Import (.v/.sv/.vh/.svh RTL & .json Workspace)
+(function _initOsFileDrop(){
+  const hasFiles=e=>Array.from(e.dataTransfer?.types||[]).includes('Files');
+  window.addEventListener('dragover',e=>{if(hasFiles(e))e.preventDefault();});
+  window.addEventListener('drop',e=>{if(hasFiles(e))e.preventDefault();});
+  const lp=document.getElementById('left-panel');
+  if(!lp)return;
+  let dragDepth=0;
+  lp.addEventListener('dragenter',e=>{
+    if(!hasFiles(e))return;
+    e.preventDefault();dragDepth++;lp.classList.add('drop-highlight');
+  });
+  lp.addEventListener('dragover',e=>{
+    if(!hasFiles(e))return;
+    e.preventDefault();e.dataTransfer.dropEffect='copy';lp.classList.add('drop-highlight');
+  });
+  lp.addEventListener('dragleave',e=>{
+    if(!hasFiles(e))return;
+    dragDepth=Math.max(0,dragDepth-1);
+    if(dragDepth===0)lp.classList.remove('drop-highlight');
+  });
+  lp.addEventListener('drop',e=>{
+    if(!hasFiles(e))return;
+    e.preventDefault();e.stopPropagation();dragDepth=0;lp.classList.remove('drop-highlight');
+    const all=[...(e.dataTransfer?.files||[])];
+    const jsonFile=all.find(f=>/\.json$/i.test(f.name));
+    const rtlFiles=all.filter(f=>/\.(v|sv|vh|svh)$/i.test(f.name));
+    if(jsonFile&&typeof loadWorkspaceFromFile==='function')loadWorkspaceFromFile(jsonFile);
+    if(rtlFiles.length>0)loadFiles(rtlFiles);
+    if(!jsonFile&&rtlFiles.length===0)toast('Drop .v/.sv/.vh/.svh or .json files','info');
+  });
+})();

@@ -355,6 +355,7 @@ function captureState(opts={}){
     snap.parserModules=JSON.parse(JSON.stringify(parser.modules));
     snap.sourceFiles=JSON.parse(JSON.stringify(parser.sourceFiles));
     snap.parserDefines=JSON.parse(JSON.stringify(parser.defines));
+    snap.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
   }
   // [D8] Strip derived memory-only caches (_meta, _diffPair) from snapshots/exports
   const stripPortDerived=p=>{const c={...p};delete c._meta;delete c._diffPair;return c;};
@@ -367,6 +368,8 @@ function captureState(opts={}){
       clocks:[...inst.clocks], resets:[...inst.resets],
       ungroupedPorts:[...inst.ungroupedPorts], _ties:{...inst._ties}, _tiesKind:inst._tiesKind?{...inst._tiesKind}:null,
       _exposeTop:{...(inst._exposeTop||{})},
+      _dstDefaultFill:{...(inst._dstDefaultFill||{})},
+      _constSlices:JSON.parse(JSON.stringify(inst._constSlices||{})),
       clockGroups:inst.clockGroups?inst.clockGroups.map(stripGrpDerived):null,
       resetGroups:inst.resetGroups?inst.resetGroups.map(stripGrpDerived):null,
       _clkOpen:inst._clkOpen,_rstOpen:inst._rstOpen,_clkCollapsed:inst._clkCollapsed,_rstCollapsed:inst._rstCollapsed,
@@ -377,10 +380,13 @@ function captureState(opts={}){
   }
   return snap;
 }
+let _isDirty=false;
 function saveSnapshot(opts={}){
   const snap=captureState(opts);
   undoStack.push(snap);redoStack=[];
   if(undoStack.length>MAX_UNDO)undoStack.shift();
+  _isDirty=true;
+  if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();
 }
 function undo(){
@@ -388,6 +394,7 @@ function undo(){
   const nextSnap=undoStack.pop();
   redoStack.push(captureState({includeParser:!!nextSnap?.parserModules}));
   _restoreSnapshot(nextSnap);
+  _isDirty=true;if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();toast('Undo','info',1200);
 }
 function redo(){
@@ -395,6 +402,7 @@ function redo(){
   const nextSnap=redoStack.pop();
   undoStack.push(captureState({includeParser:!!nextSnap?.parserModules}));
   _restoreSnapshot(nextSnap);
+  _isDirty=true;if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();toast('Redo','info',1200);
 }
 function _restoreSnapshot(snap){
@@ -426,6 +434,7 @@ function _restoreSnapshot(snap){
     parser.modules=JSON.parse(JSON.stringify(snap.parserModules));
     parser.sourceFiles=JSON.parse(JSON.stringify(snap.sourceFiles||{}));
     parser.defines=JSON.parse(JSON.stringify(snap.parserDefines||{}));
+    parser.packages=JSON.parse(JSON.stringify(snap.parserPackages||{}));
     if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
   }
   if(typeof matcher!=='undefined'&&matcher)matcher.restoreRules(snap.pbeRules||null);
@@ -441,6 +450,8 @@ function _restoreSnapshot(snap){
     inst.clocks=[...idata.clocks];inst.resets=[...idata.resets];
     inst.ungroupedPorts=[...idata.ungroupedPorts];inst._ties={...idata._ties};inst._tiesKind=idata._tiesKind?{...idata._tiesKind}:undefined;
     inst._exposeTop={...(idata._exposeTop||{})};
+    inst._dstDefaultFill={...(idata._dstDefaultFill||{})};
+    inst._constSlices=JSON.parse(JSON.stringify(idata._constSlices||{}));
     inst.clockGroups=idata.clockGroups?JSON.parse(JSON.stringify(idata.clockGroups)):null;
     inst.resetGroups=idata.resetGroups?JSON.parse(JSON.stringify(idata.resetGroups)):null;
     inst._clkOpen=idata._clkOpen;inst._rstOpen=idata._rstOpen;inst._clkCollapsed=idata._clkCollapsed;inst._rstCollapsed=idata._rstCollapsed;

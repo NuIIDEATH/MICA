@@ -4,7 +4,14 @@
 // ============================================================
 function updateProps(){
   const b=document.getElementById('props-body');
-  const ids=getSelectedIds();const id=selectedId||[...ids][0];
+  const ids=getSelectedIds();
+  const selInsts=[...ids].map(i=>instances[i]).filter(Boolean);
+  if(selInsts.length>1){
+    document.getElementById('props-header').textContent=`📦 Batch Properties (${selInsts.length} instances)`;
+    b.innerHTML=_renderBatchPropsHTML(selInsts);
+    return;
+  }
+  const id=selectedId||[...ids][0];
   if(!id||!instances[id]){
     if(selectedWrapper){
       document.getElementById('props-header').textContent='📦 Wrapper Properties';
@@ -19,15 +26,15 @@ function updateProps(){
       const wParamsHtml=wParams.map((p,idx)=>`<div style="display:flex;gap:3px;margin:2px 0;align-items:center">
         <input type="text" value="${escHtml(p.name)}" placeholder="NAME" style="flex:1;font-size:10px;padding:1px 4px" onchange="_editWrapperParam('${w.id}',${idx},'name',this.value)">
         <input type="text" value="${escHtml(p.default)}" placeholder="VAL" style="width:65px;font-size:10px;padding:1px 4px" onchange="_editWrapperParam('${w.id}',${idx},'default',this.value)">
-        <button style="font-size:10px;padding:0 4px" onclick="_delWrapperParam('${w.id}',${idx})">✕</button>
+        <button class="mica-btn sm ghost danger" onclick="_delWrapperParam('${w.id}',${idx})">✕</button>
       </div>`).join('');
       b.innerHTML=`<label>Wrapper</label>
         <label>Instance Name</label><input type="text" id="prop-inst-name" value="${escHtml(w.instanceName)}" onchange="renameWrapperInstance(this.value)" oninput="checkNameConflict()">
         <label>Module Type</label><input type="text" id="prop-mod-type" value="${escHtml(w.name)}" onchange="renameWrapperType(this.value)" oninput="checkModuleConflict()">
-        <button style="margin-top:6px;width:100%;font-size:11px;padding:4px" onclick="toggleWrapperCollapse('${w.id}')">${w.collapsed?'▶ Expand Black-Box':'▼ Collapse to Black-Box'}</button>
+        <button class="mica-btn" style="margin-top:6px;width:100%;font-size:11px;padding:5px" onclick="toggleWrapperCollapse('${w.id}')">${w.collapsed?'▶ Expand Black-Box':'▼ Collapse to Black-Box'}</button>
         <label style="margin-top:8px">Boundary Ports (${bPorts.length})</label>
         <div style="max-height:150px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;padding:4px;background:var(--bg1)">${bPortsHtml}</div>
-        <label style="margin-top:8px;display:flex;justify-content:space-between;align-items:center"><span>Parameters (${wParams.length})</span><button style="font-size:9px;padding:1px 5px" onclick="_addWrapperParam('${w.id}')">+ Add Param</button></label>
+        <label style="margin-top:8px;display:flex;justify-content:space-between;align-items:center"><span>Parameters (${wParams.length})</span><button class="mica-btn sm" onclick="_addWrapperParam('${w.id}')">+ Add Param</button></label>
         <div>${wParamsHtml}</div>
         <label style="margin-top:8px">Contains</label>
         <div style="font-size:11px">${wrapperTotalInsts(w)} instance(s)</div>
@@ -35,7 +42,7 @@ function updateProps(){
           const i=instances[id];
           return i?`<div style="font-size:10px;padding:2px 0">📦 ${escHtml(i.instanceName)} (${escHtml(i.moduleName)})</div>`:'';
         }).join('')}
-        <button style="margin-top:8px;width:100%;background:var(--danger);color:#fff;border-color:var(--danger)" onclick="deleteWrapper(selectedWrapper);selectedWrapper=null;updateProps();">🗑 Delete Wrapper</button>`;
+        <button class="mica-btn danger-solid" style="margin-top:8px;width:100%" onclick="deleteWrapper(selectedWrapper);selectedWrapper=null;updateProps();">🗑 Delete Wrapper</button>`;
       return;
     }
     if(selectedConnId){
@@ -171,10 +178,12 @@ function updateProps(){
           ${g.protocol?`<select onchange="setGRole('${escHtml(g.name)}',this.value)" style="font-size:10px">
             <option value="">Role:auto</option><option value="master" ${g.role==='master'?'selected':''}>Master</option><option value="slave" ${g.role==='slave'?'selected':''}>Slave</option><option value="monitor" ${g.role==='monitor'?'selected':''}>Monitor</option></select>`:''}
         </div>
-        <button style="font-size:10px;margin-top:3px;color:var(--accent);background:none;border:none;cursor:pointer" onclick="promoteGroupToTop('${inst.id}','${escHtml(g.name)}')">🔝 Top</button>
-        <button style="font-size:10px;margin-top:3px;color:var(--text);background:none;border:none;cursor:pointer;margin-left:4px" onclick="tieGroupZero('${inst.id}','${escHtml(g.name)}')">0️⃣ Tie 0</button>
-        <button style="font-size:10px;margin-top:3px;color:#888;background:none;border:none;cursor:pointer;margin-left:4px" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" onclick="delGrp('${escHtml(g.name)}')">🗑️ Delete Group</button>
-        <button style="font-size:10px;margin-top:2px;color:#888;background:none;border:none;cursor:pointer;margin-left:6px" onmouseover="this.style.color='var(--accent2)'" onmouseout="this.style.color='#888'" onclick="clearGroupConns('${escHtml(g.name)}')">⛓️‍💥 Clear Connections</button>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;padding-top:4px;border-top:1px solid var(--border)">
+          <button class="mica-btn sm" onclick="promoteGroupToTop('${inst.id}','${escHtml(g.name)}')">🔝 Top</button>
+          <button class="mica-btn sm" onclick="tieGroupZero('${inst.id}','${escHtml(g.name)}')">0️⃣ Tie 0</button>
+          <button class="mica-btn sm danger" onclick="delGrp('${escHtml(g.name)}')">🗑️ Delete Group</button>
+          <button class="mica-btn sm danger" onclick="clearGroupConns('${escHtml(g.name)}')">⛓️‍💥 Clear Connections</button>
+        </div>
       </div></div>`;
   }
   // Ungrouped signals — compact inline or expanded card
@@ -238,23 +247,25 @@ function updateProps(){
       const hasDims=(p.dimensions||[]).length>0;
       const hasType=!!p.type;
       const isMultiDim=w&&w.includes('][');
-      if(hasDims||hasType||isMultiDim){
+      if(hasDims){
         tie0=`'{default: '0}`;tie1=`'{default: '1}`;
+      }else if(hasType||isMultiDim){
+        tie0="'0";tie1="'1";
       }else if(w){
         // Try parameter-aware width resolution first
         const n=_rangeBits(w.replace(/^\[|\]$/g,''),inst.getEvalParams());
         if(n!==null&&n>0){
-          tie0=`${n}'b0`;tie1=`{${n}{1'b1}}`;
+          tie0=`${n}'b0`;tie1=n===1?"1'b1":`{${n}{1'b1}}`;
         }else{
         // Fallback to regex-based heuristics
         const raw=w.replace(/^\[|\]$/g,'');
         const m=raw.match(/^(\w[\w+\-*\/\s]*?)-?\s*:\s*(\w[\w+\-*\/\s]*)$/);
         if(m){
           const msb=m[1].trim(),lsb=m[2].trim();
-      if(lsb==='0'&&/^\d+$/.test(msb)){const n=parseInt(msb)+1;tie0=`${n}'b0`;tie1=`{${n}{1'b1}}`;}
+      if(lsb==='0'&&/^\d+$/.test(msb)){const n=parseInt(msb)+1;tie0=`${n}'b0`;tie1=n===1?"1'b1":`{${n}{1'b1}}`;}
           else if(lsb==='0'&&msb.endsWith('-1')){const pname=msb.slice(0,-2).trim();tie0=`{${pname}{1'b0}}`;tie1=`{${pname}{1'b1}}`;}
-          else{tie0=`{${raw}{1'b0}}`;tie1=`{${raw}{1'b1}}`;}
-        }
+          else{tie0="'0";tie1="'1";}
+        }else{tie0="'0";tie1="'1";}
         }
       }
       // Generate default top name (globally unique)
@@ -297,7 +308,7 @@ function updateProps(){
       else if(grp)tag=`<br><span style="color:#666;font-size:9px">${getProtoIcon(grp)[0]} ${escHtml(grp.name)}</span>`;
       h+=`<div class="tie-row" data-signal="${escHtml(p.name)}"><span style="flex:1;font-size:10px">${escHtml(p.name)}${w?' '+w:''}${(p.dimensions||[]).map(d=>'['+escHtml(d)+']').join('')}${tag}</span>
         <select style="width:20px;font-size:10px" onchange="setTieKindSel('${escHtml(p.name)}',this.selectedIndex,this.value);updateProps();">
-          <option value="">--</option>${p.direction!=='interface'?`<option value="${escHtml(tie0)}" ${tv===tie0?'selected':''}>0</option><option value="${escHtml(tie1)}" ${tv===tie1?'selected':''}>1</option>`:''}
+          <option value="">--</option>${p.direction==='input'?`<option value="${escHtml(tie0)}" ${tv===tie0?'selected':''}>0</option><option value="${escHtml(tie1)}" ${tv===tie1?'selected':''}>1</option>`:''}
           <option value="top:${escHtml(topName)}" ${isTop?'selected':''}>top</option>
           <option value="user" ${inst._tiesKind&&inst._tiesKind[p.name]==='U'?'selected':''}>user</option></select>
         ${p.direction==='interface'?'':(()=>{const isUserTie=inst._tiesKind&&inst._tiesKind[p.name]==='U';const val=isTop?tv.slice(4):tv;return isUserTie||tv?`<input type="text" ${isTop&&p.direction==='input'?'list="mica-top-inputs"':''} value="${escHtml(val)}" style="width:120px;font-size:10px" onchange="setTieVal('${escHtml(p.name)}',${isTop?"'top:'+":''}this.value);updateProps();">`:'';})()}`;
@@ -390,10 +401,10 @@ function updateProps(){
     h+=`<label style="margin-top:8px;display:flex;align-items:center;gap:4px;flex-wrap:wrap"><span>Content</span>
       <span style="font-size:9px;color:#666;cursor:pointer" onclick="resetUserModuleContent()" title="Reset to auto-generated">↺ reset</span>
       <span style="margin-left:auto;display:flex;gap:3px">
-        <button style="font-size:9px;padding:1px 4px" onclick="_applyUserModTemplate('AND')">AND</button>
-        <button style="font-size:9px;padding:1px 4px" onclick="_applyUserModTemplate('OR')">OR</button>
-        <button style="font-size:9px;padding:1px 4px" onclick="_applyUserModTemplate('MUX')">MUX</button>
-        <button style="font-size:9px;padding:1px 4px" onclick="_applyUserModTemplate('Concat')">Concat</button>
+        <button class="mica-btn sm" onclick="_applyUserModTemplate('AND')">AND</button>
+        <button class="mica-btn sm" onclick="_applyUserModTemplate('OR')">OR</button>
+        <button class="mica-btn sm" onclick="_applyUserModTemplate('MUX')">MUX</button>
+        <button class="mica-btn sm" onclick="_applyUserModTemplate('Concat')">Concat</button>
       </span></label>`;
     h+=`<textarea style="width:100%;height:120px;font-size:10px;font-family:Consolas,monospace;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:4px;resize:vertical;outline:none" onchange="saveUserModuleContent(this.value)" placeholder="Verilog code for module body">${escHtml(content)}</textarea>`;
   }
@@ -496,29 +507,50 @@ function _renderConnectionPropsHTML(c){
   const db=dp&&!isIf?portWidthBits(dp,di.getEvalParams()):null;
   let quickBtns='';
   if(!isIf){
-    quickBtns=`<button style="flex:1;font-size:10px;padding:3px 6px" onclick="_quickFixInvert('${c.id}')">${c.invert?'✓ Inverted (~)':'⚡ Invert (~)'}</button>`;
+    quickBtns=`<button class="mica-btn${c.invert?' accent':''}" style="flex:1" onclick="_quickFixInvert('${c.id}')">${c.invert?'✓ Inverted (~)':'⚡ Invert (~)'}</button>`;
     if(sb!=null&&db!=null&&sb>db&&db>0){
       const sl=db===1?'[0]':`[${db-1}:0]`;
-      quickBtns+=`<button style="flex:1;font-size:10px;padding:3px 6px" onclick="_quickFixSlice('${c.id}','${sl}')">✂️ Slice ${sl}</button>`;
+      quickBtns+=`<button class="mica-btn" style="flex:1" onclick="_quickFixSlice('${c.id}','${sl}')">✂️ Slice ${sl}</button>`;
     }else if(sb!=null&&db!=null&&sb<db&&!c.dstSlice){
       const nextSl=_suggestNextDstSlice(c);
-      if(nextSl)quickBtns+=`<button style="flex:1;font-size:10px;padding:3px 6px" onclick="_quickFixDstSlice('${c.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
+      if(nextSl)quickBtns+=`<button class="mica-btn" style="flex:1" onclick="_quickFixDstSlice('${c.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
     }
     if(sb!=null&&db!=null&&sb!==db){
-      quickBtns+=`<button style="flex:1;font-size:10px;padding:3px 6px" onclick="_quickFixSplice('${c.id}')">🎨 Splice</button>`;
+      quickBtns+=`<button class="mica-btn" style="flex:1" onclick="_quickFixSplice('${c.id}')">🎨 Splice</button>`;
     }
   }
+  const curFill=di?._dstDefaultFill?.[c.dstPort]==='1'?'1':'0';
+  const constSlices=di?._constSlices?.[c.dstPort]||[];
+  const dstFillAndConstHtml=(!isIf&&c.dstSlice)?`
+    <div style="margin-top:6px;padding:5px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg1)">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px">
+        <span style="color:var(--text)">Unassigned Bits Fill</span>
+        <select style="width:95px;font-size:10px;padding:1px 4px" onchange="_setDstDefaultFill('${c.dstInst}','${escHtml(c.dstPort)}',this.value)">
+          <option value="0" ${curFill==='0'?'selected':''}>0 (default)</option>
+          <option value="1" ${curFill==='1'?'selected':''}>1 (active-low)</option>
+        </select>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;font-size:10px;color:#888">
+        <span>Const Slices (${constSlices.length})</span>
+        <button class="mica-btn sm" onclick="_addConstSlice('${c.dstInst}','${escHtml(c.dstPort)}')">+ Const Slice</button>
+      </div>
+      ${constSlices.map((cs,idx)=>`<div style="display:flex;gap:3px;margin-top:3px;align-items:center">
+        <input type="text" value="${escHtml(cs.slice||'')}" placeholder="[31:24]" style="width:72px;font-size:10px;padding:1px 4px" onchange="_editConstSlice('${c.dstInst}','${escHtml(c.dstPort)}',${idx},'slice',this.value)">
+        <input type="text" value="${escHtml(cs.value||'')}" placeholder="8'hA5" style="flex:1;font-size:10px;padding:1px 4px" onchange="_editConstSlice('${c.dstInst}','${escHtml(c.dstPort)}',${idx},'value',this.value)">
+        <button class="mica-btn sm ghost danger" onclick="_delConstSlice('${c.dstInst}','${escHtml(c.dstPort)}',${idx})">✕</button>
+      </div>`).join('')}
+    </div>`:'';
   const sliceAndFixHtml=(!isIf||hasIfDims)?`
     <div style="display:flex;gap:4px;margin-top:4px">
-      <div style="flex:1"><label>Src Slice</label><input type="text" placeholder="[15:0]" value="${escHtml(c.srcSlice||'')}" onchange="_updateConnField('${c.id}','srcSlice',this.value)"></div>
-      <div style="flex:1"><label>Dst Slice</label><input type="text" placeholder="[0]" value="${escHtml(c.dstSlice||'')}" onchange="_updateConnField('${c.id}','dstSlice',this.value)"></div>
+      <div style="flex:1"><label>Src Slice</label><input type="text" data-conn-field="srcSlice" placeholder="[15:0]" value="${escHtml(c.srcSlice||'')}" onchange="_updateConnField('${c.id}','srcSlice',this.value)"></div>
+      <div style="flex:1"><label>Dst Slice</label><input type="text" data-conn-field="dstSlice" placeholder="[0]" value="${escHtml(c.dstSlice||'')}" onchange="_updateConnField('${c.id}','dstSlice',this.value)"></div>
     </div>
-    ${quickBtns?`<div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">${quickBtns}</div>`:''}`:'';
+    ${quickBtns?`<div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">${quickBtns}</div>`:''}${dstFillAndConstHtml}`:'';
   const curExpose=si?._exposeTop?.[c.srcPort]||'';
   const exposeHtml=(sp?.direction==='output'&&!isIf)?`
     <div style="margin-top:6px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg1)">
-      <label style="display:flex;align-items:center;gap:4px;margin:0;cursor:pointer;font-size:10px">
-        <input type="checkbox" ${curExpose?'checked':''} onchange="_setExposeTop('${c.srcInst}','${escHtml(c.srcPort)}',this.checked?'${escHtml(c.srcPort)}_top':'')" style="margin:0">
+      <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:10px;color:var(--text)">
+        <input type="checkbox" ${curExpose?'checked':''} onchange="_setExposeTop('${c.srcInst}','${escHtml(c.srcPort)}',this.checked?'${escHtml(c.srcPort)}_top':'')">
         <span>↗️ Expose <b>${escHtml(c.srcPort)}</b> to Top (Tee)</span>
       </label>
       ${curExpose?`<input type="text" value="${escHtml(curExpose)}" style="width:100%;margin-top:3px;font-size:10px" onchange="_setExposeTop('${c.srcInst}','${escHtml(c.srcPort)}',this.value)">`:''}
@@ -526,12 +558,205 @@ function _renderConnectionPropsHTML(c){
   return `<label>Connection</label>
     <div style="font-size:12px;padding:4px 0"><b>${escHtml(c.srcPort)}</b> (${escHtml(si?.instanceName||'?')}) → <b>${escHtml(c.dstPort)}</b> (${escHtml(di?.instanceName||'?')})</div>
     <div style="display:flex;gap:4px;margin-top:6px">
-      <button style="flex:1;font-size:10px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:3px;cursor:pointer;padding:3px 6px" onclick="selectInstanceQuiet('${c.srcInst}');focusSourceQuiet('${c.srcInst}');flashPort('${c.srcInst}','${escHtml(c.srcPort)}');centerOnInstance('${c.srcInst}');updateProps()">🛫 Source</button>
-      <button style="flex:1;font-size:10px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:3px;cursor:pointer;padding:3px 6px" onclick="selectInstanceQuiet('${c.dstInst}');focusSourceQuiet('${c.dstInst}');flashPort('${c.dstInst}','${escHtml(c.dstPort)}');centerOnInstance('${c.dstInst}');updateProps()">🛬 Destination</button>
+      <button class="mica-btn" style="flex:1" onclick="selectInstanceQuiet('${c.srcInst}');focusSourceQuiet('${c.srcInst}');flashPort('${c.srcInst}','${escHtml(c.srcPort)}');centerOnInstance('${c.srcInst}');updateProps()">🛫 Source</button>
+      <button class="mica-btn" style="flex:1" onclick="selectInstanceQuiet('${c.dstInst}');focusSourceQuiet('${c.dstInst}');flashPort('${c.dstInst}','${escHtml(c.dstPort)}');centerOnInstance('${c.dstInst}');updateProps()">🛬 Destination</button>
     </div>
     <label style="margin-top:8px">Custom Net Name</label>
-    <input type="text" placeholder="(auto)" value="${escHtml(c.netName||'')}" onchange="_updateConnField('${c.id}','netName',this.value)">${sliceAndFixHtml}${exposeHtml}
-    <button style="width:100%;margin-top:8px;background:var(--danger);color:#fff;border-color:var(--danger)" onclick="saveSnapshot();connections=connections.filter(x=>x.id!==selectedConnId);refreshConnectionWarnings();selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();">🗑 Delete Connection</button>`;
+    <input type="text" data-conn-field="netName" placeholder="(auto)" value="${escHtml(c.netName||'')}" onchange="_updateConnField('${c.id}','netName',this.value)">${sliceAndFixHtml}${exposeHtml}
+    <button class="mica-btn danger-solid" style="width:100%;margin-top:8px" onclick="_deleteSelectedConn()">🗑 Delete Connection</button>`;
+}
+function _cleanupOrphanConstSlices(dstInstId,dstPortName){
+  const di=instances[dstInstId];if(!di)return;
+  const hasOtherDstSlice=connections.some(c=>c.dstInst===dstInstId&&c.dstPort===dstPortName&&c.dstSlice);
+  if(!hasOtherDstSlice){
+    if(di._constSlices)delete di._constSlices[dstPortName];
+    if(di._dstDefaultFill)delete di._dstDefaultFill[dstPortName];
+  }
+}
+function _deleteSelectedConn(){
+  const c=connections.find(x=>x.id===selectedConnId);if(!c)return;
+  saveSnapshot();
+  connections=connections.filter(x=>x.id!==c.id);
+  if(c.dstSlice)_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
+  refreshConnectionWarnings();
+  selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();
+}
+function _setDstDefaultFill(instId,portName,val){
+  const inst=instances[instId];if(!inst)return;
+  saveSnapshot();
+  if(!inst._dstDefaultFill)inst._dstDefaultFill={};
+  if(val==='1')inst._dstDefaultFill[portName]='1';
+  else delete inst._dstDefaultFill[portName];
+  updateProps();
+}
+function _addConstSlice(instId,portName){
+  const inst=instances[instId];if(!inst)return;
+  saveSnapshot();
+  if(!inst._constSlices)inst._constSlices={};
+  if(!Array.isArray(inst._constSlices[portName]))inst._constSlices[portName]=[];
+  inst._constSlices[portName].push({slice:'[0]',value:"1'b0"});
+  if(typeof scanErrors==='function')scanErrors();
+  updateProps();
+}
+function _editConstSlice(instId,portName,idx,field,val){
+  const inst=instances[instId];if(!inst||!inst._constSlices?.[portName]?.[idx])return;
+  const clean=String(val||'').trim();
+  if(field==='slice'&&clean&&!/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(clean)){
+    toast('Invalid slice format','error');updateProps();return;
+  }
+  saveSnapshot();
+  inst._constSlices[portName][idx][field]=clean;
+  if(typeof scanErrors==='function')scanErrors();
+  updateProps();
+}
+function _delConstSlice(instId,portName,idx){
+  const inst=instances[instId];if(!inst||!inst._constSlices?.[portName])return;
+  saveSnapshot();
+  inst._constSlices[portName].splice(idx,1);
+  if(inst._constSlices[portName].length===0)delete inst._constSlices[portName];
+  if(typeof scanErrors==='function')scanErrors();
+  updateProps();
+}
+// [v3.1 2.3] Multi-Select Batch Properties Panel
+function _renderBatchPropsHTML(selInsts){
+  const namesHtml=selInsts.map(i=>`<span style="font-size:10px;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg1)">${escHtml(i.instanceName)}</span>`).join(' ');
+  // Common parameters across all selected non-user instances
+  const nonUser=selInsts.filter(i=>!i.moduleKey.startsWith('__user__::'));
+  let commonKeys=[];
+  if(nonUser.length===selInsts.length&&nonUser.length>0){
+    commonKeys=Object.keys(nonUser[0].params||{});
+    for(let i=1;i<nonUser.length;i++){
+      const ks=new Set(Object.keys(nonUser[i].params||{}));
+      commonKeys=commonKeys.filter(k=>ks.has(k));
+    }
+  }
+  const paramsHtml=commonKeys.length?`<label style="margin-top:8px">Common Parameters (${commonKeys.length})</label>`+commonKeys.map(k=>{
+    const vals=new Set(selInsts.map(i=>String(i.params[k]??'')));
+    const unified=vals.size===1?[...vals][0]:'';
+    const ph=vals.size===1?'':'<mixed>';
+    return `<div class="param-row"><span class="param-name">${escHtml(k)}</span><input type="text" value="${escHtml(unified)}" placeholder="${escHtml(ph)}" onchange="batchChangeParam('${escHtml(k)}',this.value)"></div>`;
+  }).join(''):'';
+  return `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:6px">${namesHtml}</div>
+    <label>Align &amp; Distribute</label>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">
+      <button class="mica-btn sm" onclick="batchAlign('left')">⬅ Left</button>
+      <button class="mica-btn sm" onclick="batchAlign('right')">➡ Right</button>
+      <button class="mica-btn sm" onclick="batchAlign('top')">⬆ Top</button>
+      <button class="mica-btn sm" onclick="batchAlign('bottom')">⬇ Bottom</button>
+      <button class="mica-btn sm" onclick="batchAlign('hdist')">⬌ H-Dist</button>
+      <button class="mica-btn sm" onclick="batchAlign('vdist')">⬍ V-Dist</button>
+    </div>
+    ${paramsHtml}
+    <label style="margin-top:8px">Batch RegExp Tie (Unconnected Ports)</label>
+    <input type="text" id="batch-tie-regex" placeholder="e.g. scan_en|test_mode" style="width:100%;margin-bottom:4px">
+    <div style="display:flex;gap:4px;flex-wrap:wrap">
+      <button class="mica-btn sm" onclick="batchRegexTie('0')">0️⃣ Tie 0</button>
+      <button class="mica-btn sm" onclick="batchRegexTie('1')">1️⃣ Tie 1</button>
+      <button class="mica-btn sm" onclick="batchRegexTie('top')">🔝 Top</button>
+      <button class="mica-btn sm" onclick="batchRegexTie('float')">💤 Float</button>
+      <button class="mica-btn sm danger" onclick="batchRegexTie('clear')">🧹 Clear</button>
+    </div>`;
+}
+function batchAlign(mode){
+  const selInsts=[...getSelectedIds()].map(i=>instances[i]).filter(Boolean);
+  if(selInsts.length<2)return;
+  saveSnapshot();
+  const getBox=inst=>{
+    const dom=typeof document!=='undefined'?document.getElementById('inst-'+inst.id):null;
+    const z=typeof zoom==='number'&&zoom>0?zoom:1;
+    const w=dom?dom.getBoundingClientRect().width/z:220;
+    const h=dom?dom.getBoundingClientRect().height/z:80;
+    return {inst,w,h};
+  };
+  const boxes=selInsts.map(getBox);
+  if(mode==='left'){
+    const minX=Math.min(...boxes.map(b=>b.inst.x));
+    for(const b of boxes)b.inst.x=minX;
+  }else if(mode==='right'){
+    const maxR=Math.max(...boxes.map(b=>b.inst.x+b.w));
+    for(const b of boxes)b.inst.x=maxR-b.w;
+  }else if(mode==='top'){
+    const minY=Math.min(...boxes.map(b=>b.inst.y));
+    for(const b of boxes)b.inst.y=minY;
+  }else if(mode==='bottom'){
+    const maxB=Math.max(...boxes.map(b=>b.inst.y+b.h));
+    for(const b of boxes)b.inst.y=maxB-b.h;
+  }else if(mode==='hdist'&&boxes.length>=3){
+    boxes.sort((a,b)=>a.inst.x-b.inst.x);
+    const first=boxes[0].inst.x,last=boxes[boxes.length-1].inst.x;
+    const step=(last-first)/(boxes.length-1);
+    for(let i=1;i<boxes.length-1;i++)boxes[i].inst.x=first+step*i;
+  }else if(mode==='vdist'&&boxes.length>=3){
+    boxes.sort((a,b)=>a.inst.y-b.inst.y);
+    const first=boxes[0].inst.y,last=boxes[boxes.length-1].inst.y;
+    const step=(last-first)/(boxes.length-1);
+    for(let i=1;i<boxes.length-1;i++)boxes[i].inst.y=first+step*i;
+  }
+  for(const b of boxes){
+    const dom=typeof document!=='undefined'?document.getElementById('inst-'+b.inst.id):null;
+    if(dom){dom.style.left=b.inst.x+'px';dom.style.top=b.inst.y+'px';}
+    if(typeof assignToWrapper==='function')assignToWrapper(b.inst);
+  }
+  if(typeof renderWrappers==='function')renderWrappers();
+  if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  if(typeof toast==='function')toast(`Aligned ${selInsts.length} instance(s)`,'success');
+}
+function batchChangeParam(key,val){
+  const selInsts=[...getSelectedIds()].map(i=>instances[i]).filter(Boolean);
+  if(!selInsts.length)return;
+  saveSnapshot();
+  for(const inst of selInsts){
+    if(inst.params&&Object.prototype.hasOwnProperty.call(inst.params,key)){
+      inst.params[key]=String(val).trim();
+      inst.invalidateMeta?.();
+    }
+  }
+  if(typeof renderAllInstances==='function')renderAllInstances();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  if(typeof scanErrors==='function')scanErrors();
+  if(typeof updateProps==='function')updateProps();
+  if(typeof toast==='function')toast(`Updated ${key} on ${selInsts.length} instance(s)`,'success');
+}
+function batchRegexTie(mode,patternOverride){
+  const selInsts=[...getSelectedIds()].map(i=>instances[i]).filter(Boolean);
+  if(!selInsts.length)return 0;
+  const rawPat=patternOverride!==undefined?patternOverride:(document.getElementById('batch-tie-regex')?.value||'');
+  const patStr=String(rawPat).trim();
+  if(!patStr){if(typeof toast==='function')toast('Enter a regex pattern first','error');return 0;}
+  let re;
+  try{re=new RegExp(patStr,'i');}catch(e){if(typeof toast==='function')toast('Invalid regex: '+e.message,'error');return 0;}
+  saveSnapshot();
+  let cnt=0;
+  for(const inst of selInsts){
+    const wired=new Set();
+    for(const c of connections){
+      if(c.srcInst===inst.id)wired.add(c.srcPort);
+      if(c.dstInst===inst.id)wired.add(c.dstPort);
+    }
+    if(!inst._ties)inst._ties={};
+    if(!inst._tiesKind)inst._tiesKind={};
+    for(const p of inst.ports){
+      if(wired.has(p.name)||p.direction==='interface'||!re.test(p.name))continue;
+      if(mode==='clear'){
+        if(inst._ties[p.name]!==undefined){delete inst._ties[p.name];delete inst._tiesKind[p.name];cnt++;}
+      }else if(mode==='0'||mode==='1'){
+        if(p.direction!=='input')continue;
+        setTieValNoUpdate(inst,p,mode);cnt++;
+      }else if(mode==='float'){
+        if(p.direction!=='output')continue;
+        inst._ties[p.name]='float';inst._tiesKind[p.name]='F';cnt++;
+      }else if(mode==='top'){
+        inst._ties[p.name]='top:'+_topName(inst,p);inst._tiesKind[p.name]='T';cnt++;
+      }
+    }
+  }
+  if(cnt===0&&typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
+  if(typeof renderAllInstances==='function')renderAllInstances();
+  if(typeof updateProps==='function')updateProps();
+  if(typeof renderTopPorts==='function')renderTopPorts();
+  if(typeof toast==='function')toast(cnt>0?`Batch applied "${mode}" to ${cnt} port(s)`:'No matching unconnected ports',cnt>0?'success':'info');
+  return cnt;
 }
 function _updateConnField(cid,field,val){
   const c=connections.find(x=>x.id===cid);if(!c)return;
@@ -543,6 +768,7 @@ function _updateConnField(cid,field,val){
   }
   saveSnapshot();
   c[field]=clean||null;
+  if(field==='dstSlice'&&!clean&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
   refreshConnectionWarnings();
   if(typeof scanErrors==='function')scanErrors();
   renderAllConnectionsRaf();updateProps();
@@ -597,18 +823,21 @@ function _addWrapperParam(wid){
   saveSnapshot();
   if(!w.params)w.params=[];
   w.params.push({name:'PARAM_'+(w.params.length+1),default:'32'});
+  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
   updateProps();
 }
 function _editWrapperParam(wid,idx,field,val){
   const w=wrappers.find(x=>x.id===wid);if(!w||!w.params?.[idx])return;
   saveSnapshot();
   w.params[idx][field]=String(val||'').trim();
+  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
   updateProps();
 }
 function _delWrapperParam(wid,idx){
   const w=wrappers.find(x=>x.id===wid);if(!w||!w.params)return;
   saveSnapshot();
   w.params.splice(idx,1);
+  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
   updateProps();
 }
 function _applyUserModTemplate(kind){
@@ -633,8 +862,10 @@ function _applyUserModTemplate(kind){
     }else if(dataIns.length===2){
       body=`    assign ${out} = ${sel} ? ${dataIns[1]} : ${dataIns[0]};`;
     }else{
-      const cases=dataIns.map((d,i)=>`            ${i}: ${out} = ${d};`).join('\n');
-      body=`    always_comb begin\n        case (${sel})\n${cases}\n            default: ${out} = ${dataIns[0]};\n        endcase\n    end`;
+      // [micartl #2.1] Continuous-assignment nested ternary chain (valid on wire outputs)
+      let expr=dataIns[dataIns.length-1];
+      for(let i=dataIns.length-2;i>=0;i--)expr=`(${sel} == ${i}) ? ${dataIns[i]} : ${expr}`;
+      body=`    assign ${out} = ${expr};`;
     }
   }
   saveUserModuleContent(body);
@@ -762,6 +993,8 @@ function toggleModuleLock(){
     const newTies={};for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}inst._ties=newTies;
     inst._tiesKind=Object.fromEntries(Object.entries(inst._tiesKind||{}).filter(([k])=>newPorts.has(k)));
     inst._exposeTop=Object.fromEntries(Object.entries(inst._exposeTop||{}).filter(([k])=>newPorts.has(k)));
+    inst._dstDefaultFill=Object.fromEntries(Object.entries(inst._dstDefaultFill||{}).filter(([k])=>newPorts.has(k)));
+    inst._constSlices=Object.fromEntries(Object.entries(inst._constSlices||{}).filter(([k])=>newPorts.has(k)));
     // Connection migration: skip for interface (handled separately)
     if(!mod.isInterface){
       for(const c of connections.filter(c=>c.srcInst===selectedId||c.dstInst===selectedId)){const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];const srcOk=srcInst?(c.srcInst===selectedId?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;const dstOk=dstInst?(c.dstInst===selectedId?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;if(!srcOk||!dstOk)connections=connections.filter(x=>x.id!==c.id);}
@@ -995,6 +1228,8 @@ function removeUserPort(pname){
     delete peer._ties[pname];
     if(peer._tiesKind)delete peer._tiesKind[pname];
     if(peer._exposeTop)delete peer._exposeTop[pname];
+    if(peer._dstDefaultFill)delete peer._dstDefaultFill[pname];
+    if(peer._constSlices)delete peer._constSlices[pname];
   }
   const mod=parser.modules[inst.moduleKey];if(mod)mod.ports=mod.ports.filter(p=>p.name!==pname);
   syncUserModuleInstances(inst);
@@ -1046,6 +1281,14 @@ function editUserPort(oldName,field,value,opts={}){
       if(peer._exposeTop&&Object.prototype.hasOwnProperty.call(peer._exposeTop,oldName)){
         peer._exposeTop[newName]=peer._exposeTop[oldName];
         delete peer._exposeTop[oldName];
+      }
+      if(peer._dstDefaultFill&&Object.prototype.hasOwnProperty.call(peer._dstDefaultFill,oldName)){
+        peer._dstDefaultFill[newName]=peer._dstDefaultFill[oldName];
+        delete peer._dstDefaultFill[oldName];
+      }
+      if(peer._constSlices&&Object.prototype.hasOwnProperty.call(peer._constSlices,oldName)){
+        peer._constSlices[newName]=peer._constSlices[oldName];
+        delete peer._constSlices[oldName];
       }
       const peerPort=peer.getPort(oldName);
       if(peerPort)peerPort.name=newName;
@@ -1333,11 +1576,13 @@ function clearSectionConns(instId,dir){
   const portSet=new Set(ports);
   if(portSet.size===0)return;
   saveSnapshot();
+  const removedSec=[];
   connections=connections.filter(c=>{
-    if(c.srcInst===instId&&portSet.has(c.srcPort))return false;
-    if(c.dstInst===instId&&portSet.has(c.dstPort))return false;
+    if(c.srcInst===instId&&portSet.has(c.srcPort)){removedSec.push(c);return false;}
+    if(c.dstInst===instId&&portSet.has(c.dstPort)){removedSec.push(c);return false;}
     return true;
   });
+  for(const rc of removedSec)if(rc.dstSlice)_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);
   refreshConnectionWarnings();
   renderAllInstances();renderAllConnections();updateProps();
 }
@@ -1348,11 +1593,13 @@ function clearGroupConns(gn){
   const ports=new Set(g.portNames);
   const before=connections.length;
   saveSnapshot();
+  const removedGrp=[];
   connections=connections.filter(c=>{
-    if(c.srcInst===selectedId&&ports.has(c.srcPort))return false;
-    if(c.dstInst===selectedId&&ports.has(c.dstPort))return false;
+    if(c.srcInst===selectedId&&ports.has(c.srcPort)){removedGrp.push(c);return false;}
+    if(c.dstInst===selectedId&&ports.has(c.dstPort)){removedGrp.push(c);return false;}
     return true;
   });
+  for(const rc of removedGrp)if(rc.dstSlice)_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);
   refreshConnectionWarnings();
   const removed=before-connections.length;
   renderAllInstances();renderAllConnectionsRaf();updateProps();
@@ -1489,8 +1736,8 @@ function setTieVal(pn,v){
     if(!inst._tiesKind)inst._tiesKind={};
     if(v==='float')inst._tiesKind[pn]='F';
     else if(v.startsWith('top:'))inst._tiesKind[pn]='T';
-    else if(v.includes("'b0")||v.includes("'0}"))inst._tiesKind[pn]='0';
-    else if(v.includes("'b1")||v.includes("'1}"))inst._tiesKind[pn]='1';
+    else if(v==="'0"||v.includes("'b0")||v.includes("'0}"))inst._tiesKind[pn]='0';
+    else if(v==="'1"||v.includes("'b1")||v.includes("'1}"))inst._tiesKind[pn]='1';
     else if(inst._tiesKind[pn]==='U'){} // keep user
     else inst._tiesKind[pn]='?';
   }
@@ -1529,11 +1776,12 @@ function setTieKindSel(pn,idx,v){
   const inst=instances[selectedId];
   saveSnapshot();
   if(!inst._tiesKind)inst._tiesKind={};
+  const pDir=inst.ports.find(p=>p.name===pn)?.direction;
   if(idx===0||!v){delete inst._ties[pn];delete inst._tiesKind[pn];}
   else if(v==='user'){inst._ties[pn]='';inst._tiesKind[pn]='U';}
-  else if(idx===1&&inst.ports.find(p=>p.name===pn)?.direction!=='interface'){inst._ties[pn]=v;inst._tiesKind[pn]='0';}
-  else if(idx===2&&inst.ports.find(p=>p.name===pn)?.direction!=='interface'){inst._ties[pn]=v;inst._tiesKind[pn]='1';}
-  else if(v&&v.startsWith('top:')){inst._ties[pn]=v;inst._tiesKind[pn]='T';}
+  else if(v.startsWith('top:')){inst._ties[pn]=v;inst._tiesKind[pn]='T';}
+  else if(idx===1&&pDir==='input'){inst._ties[pn]=v;inst._tiesKind[pn]='0';}
+  else if(idx===2&&pDir==='input'){inst._ties[pn]=v;inst._tiesKind[pn]='1';}
   updateProps();renderAllInstances();
 }
 function setTopName(pn,v){
@@ -1573,8 +1821,8 @@ function _finishBulkTie(inst,kind,renderConnections=false){
   updateProps();renderAllInstances();
   if(renderConnections)renderAllConnections();
 }
-function bulkTie0(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction!=='output'&&p.direction!=='interface'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'0');}_finishBulkTie(inst,'in');}
-function bulkTie1(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction!=='output'&&p.direction!=='interface'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'1');}_finishBulkTie(inst,'in');}
+function bulkTie0(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'0');}_finishBulkTie(inst,'in');}
+function bulkTie1(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'1');}_finishBulkTie(inst,'in');}
 function bulkFloat(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction==='output'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'out')){inst._ties[p.name]='float';inst._tiesKind[p.name]='F';}}_finishBulkTie(inst,'out');}
 function bulkClearTies(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction!=='output'&&_tieFiltered(p.name,'in')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'in',true);}
 function bulkClearOut(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='output'&&_tieFiltered(p.name,'out')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'out');}
@@ -1587,21 +1835,23 @@ function setTieValNoUpdate(inst,p,val){
   const hasDims=(p.dimensions||[]).length>0;
   const hasType=!!p.type;
   const isMultiDim=w&&w.includes('][');
-  if(hasDims||hasType||isMultiDim){
+  if(hasDims){
     tie0=`'{default: '0}`;tie1=`'{default: '1}`;
+  }else if(hasType||isMultiDim){
+    tie0="'0";tie1="'1";
   }else if(w){
     const n=_rangeBits(w.replace(/^\[|\]$/g,''),inst.getEvalParams());
     if(n!==null&&n>0){
-      tie0=`${n}'b0`;tie1=`{${n}{1'b1}}`;
+      tie0=`${n}'b0`;tie1=n===1?"1'b1":`{${n}{1'b1}}`;
     }else{
     const raw=w.replace(/^\[|\]$/g,'');
     const m=raw.match(/^(\w[\w+\-*\/\s]*?)-?\s*:\s*(\w[\w+\-*\/\s]*)$/);
     if(m){
       const msb=m[1].trim(),lsb=m[2].trim();
-      if(lsb==='0'&&/^\d+$/.test(msb)){const n=parseInt(msb)+1;tie0=`${n}'b0`;tie1=`{${n}{1'b1}}`;}
+      if(lsb==='0'&&/^\d+$/.test(msb)){const n=parseInt(msb)+1;tie0=`${n}'b0`;tie1=n===1?"1'b1":`{${n}{1'b1}}`;}
       else if(lsb==='0'&&msb.endsWith('-1')){const pname=msb.slice(0,-2).trim();tie0=`{${pname}{1'b0}}`;tie1=`{${pname}{1'b1}}`;}
-      else{tie0=`{${raw}{1'b0}}`;tie1=`{${raw}{1'b1}}`;}
-    }
+      else{tie0="'0";tie1="'1";}
+    }else{tie0="'0";tie1="'1";}
     }
     }
   inst._ties[p.name]=val==='0'?tie0:tie1;
@@ -1653,14 +1903,14 @@ function renderTopPorts(){
     const dirLabel=outCnt>0&&inCnt===0?'output':(inCnt>0&&outCnt===0?'input':refs[0].dir);
     const w=refs[0].width||'1b';
     const refLinks=refs.map(r=>`<span style="cursor:pointer;color:var(--accent);margin-right:6px" onclick="selectInstanceQuiet('${r.instId}');centerOnInstance('${r.instId}');flashPort('${r.instId}','${escHtml(r.portName)}');updateProps()">${escHtml(r.instName)}.${escHtml(r.portName)}${r.isExpose?' (tee)':''}</span>`).join('');
-    rows+=`<tr style="border-bottom:1px solid var(--border);${conflict?'background:rgba(224,108,117,.14)':''}">
-      <td style="padding:3px 6px">${escHtml(dirLabel)}</td>
-      <td style="padding:3px 6px;color:#888">${escHtml(w)}</td>
-      <td style="padding:3px 6px"><input type="text" value="${escHtml(tn)}" style="font-size:10px;padding:1px 4px;width:150px;${conflict?'border-color:var(--danger)':''}" onchange="_renameTopPortGlobal('${escHtml(tn)}',this.value)"></td>
-      <td style="padding:3px 6px">${refLinks}${conflict?'<span style="color:var(--danger);font-size:9px">⚠ conflict</span>':''}</td>
+    rows+=`<tr${conflict?' style="background:rgba(224,108,117,.14)"':''}>
+      <td>${escHtml(dirLabel)}</td>
+      <td style="color:#888">${escHtml(w)}</td>
+      <td><input type="text" value="${escHtml(tn)}" style="width:150px;${conflict?'border-color:var(--danger)':''}" onchange="_renameTopPortGlobal('${escHtml(tn)}',this.value)"></td>
+      <td>${refLinks}${conflict?'<span style="color:var(--danger);font-size:9px">⚠ conflict</span>':''}</td>
     </tr>`;
   }
-  el.innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:10px"><thead><tr style="border-bottom:1px solid var(--border);text-align:left;color:#888"><th style="padding:3px 6px">Dir</th><th style="padding:3px 6px">Width</th><th style="padding:3px 6px">Top Port Name</th><th style="padding:3px 6px">Connected Instance.Port</th></tr></thead><tbody>${rows}</tbody></table>`;
+  el.innerHTML=`<table class="mica-table"><thead><tr><th>Dir</th><th>Width</th><th>Top Port Name</th><th>Connected Instance.Port</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function _renameTopPortGlobal(oldName,newName){
   const clean=String(newName||'').trim();
@@ -1773,7 +2023,7 @@ function _resolveExpr(expr,params){
       }
       const num=rest.match(/^\d[\d_]*(?:\.\d+)?/);
       if(num){pos+=num[0].length;return {type:'num',value:Number(num[0].replace(/_/g,''))};}
-      const id=rest.match(/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?/);
+      const id=rest.match(/^[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)?/);
       if(id){pos+=id[0].length;return {type:'id',value:id[0]};}
       for(const op of ['**','<<','>>','<=','>=','==','!=','&&','||']){
         if(rest.startsWith(op)){pos+=op.length;return {type:'op',value:op};}
@@ -1784,9 +2034,22 @@ function _resolveExpr(expr,params){
     let token=readToken();
     const take=value=>{if(token.type!=='op'||token.value!==value)fail();token=readToken();};
     const resolveId=(name)=>{
-      if(!Object.prototype.hasOwnProperty.call(values,name))fail();
       if(chain.includes(name)||chain.length>=20)fail();
-      return evaluate(String(values[name]),[...chain,name]);
+      if(Object.prototype.hasOwnProperty.call(values,name)){
+        return evaluate(String(values[name]),[...chain,name]);
+      }
+      // [v3.1 2.2] Cross-file SV package parameter lookup (e.g. soc_pkg::ADDR_W)
+      if(name.includes('::')&&typeof parser!=='undefined'&&parser?.packages){
+        const [pkgName,paramName]=name.split('::');
+        const pkg=parser.packages[pkgName];
+        if(pkg&&Object.prototype.hasOwnProperty.call(pkg,paramName)){
+          const prevVals=Object.assign({},values);
+          Object.assign(values,pkg);
+          try{return evaluate(String(pkg[paramName]),[...chain,name]);}
+          finally{Object.keys(values).forEach(k=>{if(!Object.prototype.hasOwnProperty.call(prevVals,k))delete values[k];});Object.assign(values,prevVals);}
+        }
+      }
+      fail();
     };
     let parseConditional,parseLogicalOr,parseLogicalAnd,parseBitOr,parseBitXor,parseBitAnd;
     let parseEquality,parseRelational,parseShift,parseAdd,parseMultiply,parseUnary,parsePower,parsePrimary;

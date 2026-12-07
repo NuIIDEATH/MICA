@@ -205,29 +205,94 @@ function computeWrapperBoundaryPorts(wrapper){
   }
   return [...byAuto.values()].sort((a,b)=>a.portName.localeCompare(b.portName));
 }
-function resolvePortForExport(port,params,exposedSet){
+// [micartl #3] Substitute local param bindings and preserve symbolic expr ONLY when bound to exposedSet
+function _tryPreserveExpr(expr,exposedSet,instParams){
+  if(!expr||!exposedSet||exposedSet.size===0)return null;
+  let sub=String(expr);
+  const ids=typeof _extractParamSymbols==='function'?_extractParamSymbols(sub,[]):(sub.match(/\b[A-Za-z_]\w*\b/g)||[]);
+  if(!ids.length)return null;
+  for(const id of [...new Set(ids)]){
+    if(instParams&&Object.prototype.hasOwnProperty.call(instParams,id)){
+      const bound=String(instParams[id]??'').trim();
+      if(!bound||/^\d+$/.test(bound))return null; // hardcoded numeric override -> must expand numerically
+      if(bound!==id){
+        const rep=/^[A-Za-z_]\w*$/.test(bound)?bound:`(${bound})`;
+        sub=sub.replace(new RegExp('\\b'+id+'\\b','g'),rep);
+      }
+    }else if(!exposedSet.has(id)){
+      return null;
+    }
+  }
+  return canPreserveExpr(sub,exposedSet)?sub:null;
+}
+// [micartl #6] Multi-dimensional slice shape derivation (unpacked dims first, then packed width)
+function _slicePortShape(port,sliceStr,params){
+  if(!port||!sliceStr)return {width:port?.width||'',dimensions:[...(port?.dimensions||[])]};
+  const segs=[];
+  const re=/\[([^\]]+)\]/g;let m;
+  while((m=re.exec(String(sliceStr)))!==null)segs.push(m[1].trim());
+  if(!segs.length)return {width:port.width||'',dimensions:[...(port.dimensions||[])]};
+  const unpacked=[...(port.dimensions||[])];
+  const packed=[];
+  if(port.width){const bre=/\[([^\]]+)\]/g;let bm;while((bm=bre.exec(port.width))!==null)packed.push(bm[1].trim());}
+  let si=0;
+  const remUnpacked=[];
+  for(let i=0;i<unpacked.length;i++){
+    if(si<segs.length){
+      const seg=segs[si++];
+      if(seg.includes(':')){
+        const sw=_sliceWidthSpec('['+seg+']',params);
+        remUnpacked.push(sw?sw.slice(1,-1):seg);
+      }
+      // Single index consumes this unpacked dimension
+    }else{
+      remUnpacked.push(unpacked[i]);
+    }
+  }
+  const remPacked=[];
+  for(let i=0;i<packed.length;i++){
+    if(si<segs.length){
+      const seg=segs[si++];
+      if(seg.includes(':')){
+        const sw=_sliceWidthSpec('['+seg+']',params);
+        if(sw)remPacked.push(sw);
+      }
+      // Single bit index consumes this packed dimension
+    }else{
+      remPacked.push('['+packed[i]+']');
+    }
+  }
+  return {width:remPacked.join(''),dimensions:remUnpacked};
+}
+function resolvePortForExport(port,params,exposedSet,instParams){
   if(!port)return port;
-  const w=(exposedSet&&canPreserveExpr(port.width,exposedSet))?port.width:resolveWidthExpr(port.width||'',params);
-  const dims=(port.dimensions||[]).map(d=>(exposedSet&&canPreserveExpr(d,exposedSet))?d:resolveDimensionExpr(d,params));
+  const preservedW=_tryPreserveExpr(port.width,exposedSet,instParams);
+  const w=preservedW!==null?preservedW:resolveWidthExpr(port.width||'',params);
+  const dims=(port.dimensions||[]).map(d=>{
+    const pd=_tryPreserveExpr(d,exposedSet,instParams);
+    return pd!==null?pd:resolveDimensionExpr(d,params);
+  });
   return {...port,width:w,dimensions:dims};
 }
-function _svTieVal(tie,w,dir,params,port){
-  const hasComplex=(port?.dimensions||[]).length>0||!!port?.type||/\]\s*\[/.test(w||'');
-  if(hasComplex&&(!tie||tie==='0'||tie==='1'))return tie==='1'?`'{default: '1}`:`'{default: '0}`;
+function _svTieVal(tie,w,dir,params,port,isParametric){
+  const hasUnpacked=(port?.dimensions||[]).length>0;
+  if(hasUnpacked&&(!tie||tie==='0'||tie==='1')){if(!tie&&dir!=='input')return'';return tie==='1'?`'{default: '1}`:`'{default: '0}`;}
+  const useFill=!!port?.type||/\]\s*\[/.test(w||'')||!!isParametric;
+  if(useFill&&(!tie||tie==='0'||tie==='1')){if(!tie&&dir!=='input')return'';return tie==='1'?"'1":"'0";}
   let bw=portWidthBits({width:w||'',dimensions:[]},params||{});
   if(bw===null||bw===undefined){
     const m=String(w||'').match(/^\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*$/);
     bw=m?Math.abs(parseInt(m[1])-parseInt(m[2]))+1:null;
   }
-  if(!tie||tie===''){if(dir!=='input')return'';return typeof bw==='number'?`${bw}'b0`:`'{default: '0}`;}
-  if(tie==='0')return typeof bw==='number'?`${bw}'b0`:`'{default: '0}`;
-  if(tie==='1')return typeof bw==='number'?`{${bw}{1'b1}}`:`'{default: '1}`;
+  if(!tie||tie===''){if(dir!=='input')return'';return typeof bw==='number'?`${bw}'b0`:"'0";}
+  if(tie==='0')return typeof bw==='number'?`${bw}'b0`:"'0";
+  if(tie==='1')return typeof bw==='number'?(bw===1?"1'b1":`{${bw}{1'b1}}`):"'1";
   if(tie==='float')return '';
   if(tie.startsWith('top:'))return tie.slice(4);
   return tie;
 }
 function _svPortDecl(p,exposedSet){
-  if(p._params)p=resolvePortForExport(p,p._params,exposedSet);
+  if(p._params)p=resolvePortForExport(p,p._params,exposedSet,p._instParams);
   if(p.direction==='interface'&&p.ifType){
     const m=p.ifModport?'.'+p.ifModport:'';
     const d=(p.dimensions||[]).map(x=>`[${x}]`).join('');
@@ -279,8 +344,9 @@ function _genExportVerilog(topName){
       _ifMoves.push({id,wrappers:[],origWrappers});
     }
   }
-  // Pre-register top signal names
+  // Pre-register instance names, top signal names, _exposeTop targets, and wrapper portRenames ([micartl #8])
   for(const [id,inst] of Object.entries(instances)){
+      if(inst.instanceName)_wireReg.used.add(inst.instanceName);
       for(const p of inst.ports){
         // For interface instances, skip modport ports
         if(p.direction==='interface'&&parser.modules[inst.moduleKey]?.isInterface)continue;
@@ -288,6 +354,14 @@ function _genExportVerilog(topName){
         const tieKind=(inst._tiesKind||{})[p.name];
         if(tieKind==='0'||tieKind==='1')tie=_svTieVal(tieKind,p.width,p.direction,_exportParams(inst),p);
       if(tie.startsWith('top:'))_wireReg.register(tie.slice(4),true);
+      const expTop=inst._exposeTop?.[p.name];
+      if(expTop)_wireReg.register(expTop,true);
+    }
+  }
+  for(const w of wrappers){
+    if(w.instanceName)_wireReg.used.add(w.instanceName);
+    for(const renamed of Object.values(w.portRenames||{})){
+      if(renamed)_wireReg.register(renamed,true);
     }
   }
   _exportNetNames=_buildExportNetNames();
@@ -379,7 +453,7 @@ function _genExportVerilog(topName){
         // Internal wire
         if(!internalWires.has(wn)){
           let sp=instances[c.srcInst]?.getPort(c.srcPort);
-          const rsp=resolvePortForExport(sp,_exportParams(instances[c.srcInst]),exposedSet);
+          const rsp=resolvePortForExport(sp,_exportParams(instances[c.srcInst]),exposedSet,instances[c.srcInst]?.params);
           internalWires.set(wn,{type:rsp?.type||'',width:rsp?.width||'',dims:rsp?.dimensions||[],isInterface:rsp?.direction==='interface'&&rsp?.ifType,ifType:rsp?.ifType||'',ifModport:rsp?.ifModport||''});
         }
         // Track fanout for direct-instance sources
@@ -389,50 +463,61 @@ function _genExportVerilog(topName){
           else{srcConsumers[srcKey].push(wn);}
         }
       }else{
-        // External port ([v3 #8 + mica3 #2 + mica6 P0 #2 + P1 #5])
+        // External port ([v3 #8 + mica3 #2 + mica6 P0 #2 + P1 #5 + micartl #6/#13])
         const srcIn=allWrapperInsts.has(c.srcInst);
         const inside=srcIn?c.srcInst:c.dstInst;
         const insidePort=srcIn?c.srcPort:c.dstPort;
-        let ip=instances[inside]?.getPort(insidePort);
-        const params=_exportParams(instances[inside]);
-        const rip=resolvePortForExport(ip,params,exposedSet);
+        const insideInst=instances[inside];
+        let ip=insideInst?.getPort(insidePort);
+        const params=_exportParams(insideInst);
+        const rip=resolvePortForExport(ip,params,exposedSet,insideInst?.params);
         let extPortBase=rip;
         let extWidth=rip?.width||'';
         let extDims=rip?.dimensions||[];
         let extType=rip?.type||'';
         let extParams=params;
+        let extInstParams=insideInst?.params;
         let narrowedSrcSlice=null;
         if(!srcIn){
           const srcInstObj=instances[c.srcInst];
           const srcPortObj=srcInstObj?.getPort(c.srcPort);
           const srcParams=_exportParams(srcInstObj);
-          const rsp=srcPortObj?resolvePortForExport(srcPortObj,srcParams,exposedSet):null;
+          const rsp=srcPortObj?resolvePortForExport(srcPortObj,srcParams,exposedSet,srcInstObj?.params):null;
           const incEdges=incomingByWn.get(wn)||[];
           const hasAnySrcSlice=incEdges.some(e=>!!e.srcSlice);
-          if(uniformSrcSliceByWn.has(wn)){
-            // All incoming edges share the exact same srcSlice -> narrow boundary port & slice once in parent
-            const sw=_sliceWidthSpec(c.srcSlice,srcParams);
-            if(sw!==null){extWidth=sw;extDims=[];}
+          if(uniformSrcSliceByWn.has(wn)&&rsp){
+            // [micartl #6] Multi-dim slice shape derivation (preserves packed width when slicing unpacked array)
+            const shape=_slicePortShape(rsp,c.srcSlice,srcParams);
+            extWidth=shape.width;
+            extDims=shape.dimensions;
+            extType=rsp.type||'';
+            extParams=srcParams;
+            extInstParams=srcInstObj?.params;
             narrowedSrcSlice=c.srcSlice;
           }else if(hasAnySrcSlice&&rsp){
-            // Mixed/multi srcSlice (or slice + full-width) -> keep full source width on boundary, slice per edge inside
             extPortBase=rsp;
             extWidth=rsp.width||'';
             extDims=rsp.dimensions||[];
             extType=rsp.type||'';
             extParams=srcParams;
+            extInstParams=srcInstObj?.params;
           }else if(c.dstSlice&&rsp){
-            // [mica6 P1 #5] dstSlice into unpacked array/vector -> boundary port inherits source port width/dims/type
             extPortBase=rsp;
             extWidth=rsp.width||'';
             extDims=rsp.dimensions||[];
             extType=rsp.type||'';
             extParams=srcParams;
+            extInstParams=srcInstObj?.params;
           }
         }
+        // [micartl #13.3] If any connection on wn has an output driver inside this wrapper, force direction='output'
+        const hasInternalOutDriver=srcIn&&(ip?.direction==='output')||allConns.some(oc=>_wName(oc,oc)===wn&&allWrapperInsts.has(oc.srcInst)&&instances[oc.srcInst]?.getPort(oc.srcPort)?.direction==='output');
+        const extDir=hasInternalOutDriver?'output':(ip?.direction||'input');
         const extPortName=wRenames[wn]||wn;
         if(!externalPorts[wn]){
-          externalPorts[wn]={...extPortBase,width:extWidth,dimensions:extDims,type:extType,name:extPortName,_autoName:wn,direction:ip?.direction||'input',_params:extParams,_narrowedSrcSlice:narrowedSrcSlice};
+          externalPorts[wn]={...extPortBase,width:extWidth,dimensions:extDims,type:extType,name:extPortName,_autoName:wn,direction:extDir,_params:extParams,_instParams:extInstParams,_narrowedSrcSlice:narrowedSrcSlice};
+        }else if(hasInternalOutDriver){
+          externalPorts[wn].direction='output';
         }
         if(idSet.has(c.srcInst)){
           const srcKey=c.srcInst+'::'+c.srcPort;
@@ -451,14 +536,14 @@ function _genExportVerilog(topName){
         if(tie.startsWith('top:')){
           const tn=tie.slice(4);
           const params=_exportParams(inst);
-          if(!externalPorts[tn])externalPorts[tn]={...resolvePortForExport(p,params,exposedSet),name:wRenames[tn]||tn,_autoName:tn,_params:params};
+          if(!externalPorts[tn])externalPorts[tn]={...resolvePortForExport(p,params,exposedSet,inst.params),name:wRenames[tn]||tn,_autoName:tn,_params:params,_instParams:inst.params};
         }
         const expTop=inst._exposeTop?.[p.name];
         if(expTop){
           const params=_exportParams(inst);
-          const rp=resolvePortForExport(p,params,exposedSet);
+          const rp=resolvePortForExport(p,params,exposedSet,inst.params);
           const portNm=wRenames[expTop]||expTop;
-          if(!externalPorts[expTop])externalPorts[expTop]={...rp,name:portNm,_autoName:expTop,direction:'output',_params:params};
+          if(!externalPorts[expTop])externalPorts[expTop]={...rp,name:portNm,_autoName:expTop,direction:'output',_params:params,_instParams:inst.params};
           const srcKey=id+'::'+p.name;
           const wireN=srcWireMap[srcKey]||(allConns.find(c=>c.srcInst===id&&c.srcPort===p.name)?_wName(allConns.find(c=>c.srcInst===id&&c.srcPort===p.name),null):null);
           if(wireN)exposeAssigns.push({portNm,wireN});
@@ -473,8 +558,8 @@ function _genExportVerilog(topName){
       for(const ep of childPorts){
         const keyN=ep._autoName||ep.name;
         if(internalWires.has(keyN)||internalWires.has(ep.name))continue;
-        if(!ext.some(e=>(e._autoName||e.name)===keyN||e.name===ep.name)){
-          ext.push({...ep,name:wRenames[keyN]||ep.name,_autoName:keyN});
+        if(!ext.some(e=>(e._autoName||e.name)===keyN||e.name===keyN)){
+          ext.push({...ep,name:wRenames[keyN]||keyN,_autoName:keyN});
         }
       }
     }
@@ -505,21 +590,32 @@ function _genExportVerilog(topName){
     }
     v+=` (\n`;
     v+=ext.map(e=>'    '+_svPortDecl(e,exposedSet)).join(',\n')+'\n);\n\n';
-    // [D9] Collect sliced destination vectors (e.g. multiple irq_o -> u_gic.irq_i[k]) before wire declarations
+    // [D9 + v3.1 2.4] Collect sliced destination vectors & ports with constSlices before wire declarations
     const slicedDstGroups=new Map(); // `${dstInst}::${dstPort}` -> { wireName, port, inst, conns: [] }
-    for(const c of allConns){
-      if(!c.dstSlice||!idSet.has(c.dstInst))continue;
-      const dKey=c.dstInst+'::'+c.dstPort;
+    const _ensureSlicedDstGroup=(dstInstId,dstPortName)=>{
+      const dKey=dstInstId+'::'+dstPortName;
       if(!slicedDstGroups.has(dKey)){
-        const dInst=instances[c.dstInst],dPort=dInst?.getPort(c.dstPort);
-        const rdp=resolvePortForExport(dPort,_exportParams(dInst),exposedSet);
-        const vecWire=_wireReg.register('w_'+_cleanWire(dInst?.instanceName||c.dstInst)+'_'+_cleanWire(c.dstPort));
+        const dInst=instances[dstInstId],dPort=dInst?.getPort(dstPortName);
+        if(!dInst||!dPort)return null;
+        const rdp=resolvePortForExport(dPort,_exportParams(dInst),exposedSet,dInst.params);
+        const vecWire=_wireReg.register('w_'+_cleanWire(dInst.instanceName||dstInstId)+'_'+_cleanWire(dstPortName));
         slicedDstGroups.set(dKey,{wireName:vecWire,port:rdp,inst:dInst,conns:[]});
         if(!internalWires.has(vecWire)){
           internalWires.set(vecWire,{type:rdp?.type||'',width:rdp?.width||'',dims:rdp?.dimensions||[],isInterface:false,ifType:'',ifModport:''});
         }
       }
-      slicedDstGroups.get(dKey).conns.push(c);
+      return slicedDstGroups.get(dKey);
+    };
+    for(const c of allConns){
+      if(!c.dstSlice||!idSet.has(c.dstInst))continue;
+      const grp=_ensureSlicedDstGroup(c.dstInst,c.dstPort);
+      if(grp)grp.conns.push(c);
+    }
+    for(const id of instIds){
+      const inst=instances[id];if(!inst||!inst._constSlices)continue;
+      for(const [pn,list] of Object.entries(inst._constSlices)){
+        if(Array.isArray(list)&&list.some(cs=>cs&&cs.slice&&cs.value))_ensureSlicedDstGroup(id,pn);
+      }
     }
     // Declare all wires (skip interface type connections entirely)
     const wireEntries=[...internalWires.entries()].filter(([wn,info])=>!info.isInterface&&!externalPorts[wn])
@@ -540,25 +636,37 @@ function _genExportVerilog(topName){
         }
       }
     }
-    // [D9 + v3 #17 + mica4 A4] Emit slice assignments for dstSlice vector/unpacked-array wires with zero-fill
+    // [D9 + v3 #17 + mica4 A4 + v3.1 2.4] Emit slice assignments, constSlices, and default 0/1 fill
     for(const grp of slicedDstGroups.values()){
       const coveredIntervals=[];
       const dstParams=_exportParams(grp.inst);
       const isUnpacked=(grp.port?.dimensions||[]).length>0;
+      const fillBit=grp.inst?._dstDefaultFill?.[grp.port.name]==='1'?'1':'0';
+      const _pushInterval=sliceStr=>{
+        const firstSeg=String(sliceStr||'').trim().match(/^\[\s*([^:\]]+?)(?:\s*:\s*([^\]]+))?\s*\]/);
+        if(firstSeg){
+          const a=_resolveExpr(firstSeg[1],dstParams),b=firstSeg[2]!=null?_resolveExpr(firstSeg[2],dstParams):a;
+          if(a!==null&&b!==null)coveredIntervals.push([Math.min(a,b),Math.max(a,b)]);
+        }
+      };
       for(const c of grp.conns){
         const rawWn=_wName(c,c);
         let srcExpr=_sigName(rawWn);
         if(c.srcSlice&&(allWrapperInsts.has(c.srcInst)||!uniformSrcSliceByWn.has(rawWn)))srcExpr+=c.srcSlice;
         if(c.invert)srcExpr='~'+srcExpr;
         v+=`    assign ${grp.wireName}${c.dstSlice} = ${srcExpr};\n`;
-        const firstSeg=String(c.dstSlice).trim().match(/^\[\s*([^:\]]+?)(?:\s*:\s*([^\]]+))?\s*\]/);
-        if(firstSeg){
-          const a=_resolveExpr(firstSeg[1],dstParams),b=firstSeg[2]!=null?_resolveExpr(firstSeg[2],dstParams):a;
-          if(a!==null&&b!==null)coveredIntervals.push([Math.min(a,b),Math.max(a,b)]);
-        }
+        _pushInterval(c.dstSlice);
       }
+      for(const cs of (grp.inst?._constSlices?.[grp.port.name]||[])){
+        if(!cs||!cs.slice||!cs.value)continue;
+        v+=`    assign ${grp.wireName}${cs.slice} = ${cs.value};\n`;
+        _pushInterval(cs.slice);
+      }
+      // [micartl #13.2] Warn on partial multi-dim dstSlice
+      const isMultiDimSlice=grp.conns.some(c=>(String(c.dstSlice||'').match(/\[/g)||[]).length>1)||/\]\s*\[/.test(grp.port?.width||'');
+      if(isMultiDimSlice)v+=`    // WARNING: partial multi-dim dstSlice on ${grp.wireName}; verify unassigned bits\n`;
       if(isUnpacked){
-        // Unpacked array element zero-fill (e.g. input [7:0] ch_data [0:3])
+        // Unpacked array element default fill (0 or 1)
         const dim0=grp.port.dimensions[0];
         const dm=String(dim0).match(/^\s*([^:\]]+)\s*:\s*([^\]]+)\s*$/);
         let uLo=0,uHi=-1;
@@ -570,11 +678,11 @@ function _genExportVerilog(topName){
           if(n!==null&&n>0){uLo=0;uHi=n-1;}
         }
         const elemBits=portWidthBits({width:grp.port.width||'',dimensions:grp.port.dimensions.slice(1)},dstParams);
-        const zeroLit=grp.port.type?"'{default: '0}":(typeof elemBits==='number'?`${elemBits}'b0`:"'0");
+        const fillLit=grp.port.type?`'{default: '${fillBit}}`:(typeof elemBits==='number'?(fillBit==='1'?`{${elemBits}{1'b1}}`:`${elemBits}'b0`):`'${fillBit}`);
         const coveredSet=new Set();
         for(const [lo,hi] of coveredIntervals)for(let k=lo;k<=hi;k++)coveredSet.add(k);
         for(let k=uLo;k<=uHi;k++){
-          if(!coveredSet.has(k))v+=`    assign ${grp.wireName}[${k}] = ${zeroLit};\n`;
+          if(!coveredSet.has(k))v+=`    assign ${grp.wireName}[${k}] = ${fillLit};\n`;
         }
       }else{
         const vecRange=_parsePortVectorRange(grp.port?.width,dstParams);
@@ -585,28 +693,33 @@ function _genExportVerilog(topName){
             if(!merged.length||iv[0]>merged[merged.length-1][1]+1)merged.push([...iv]);
             else merged[merged.length-1][1]=Math.max(merged[merged.length-1][1],iv[1]);
           }
+          const _vecFill=w=>(w===1?`1'b${fillBit}`:(fillBit==='1'?`{${w}{1'b1}}`:`${w}'b0`));
           let cursor=vecRange.lo;
           for(const [lo,hi] of merged){
             if(lo>cursor){
               const uLo=cursor,uHi=lo-1;
-              v+=uHi===uLo?`    assign ${grp.wireName}[${uLo}] = 1'b0;\n`:`    assign ${grp.wireName}[${uHi}:${uLo}] = ${uHi-uLo+1}'b0;\n`;
+              v+=uHi===uLo?`    assign ${grp.wireName}[${uLo}] = ${_vecFill(1)};\n`:`    assign ${grp.wireName}[${uHi}:${uLo}] = ${_vecFill(uHi-uLo+1)};\n`;
             }
             cursor=Math.max(cursor,hi+1);
           }
           if(cursor<=vecRange.hi){
             const uLo=cursor,uHi=vecRange.hi;
-            v+=uHi===uLo?`    assign ${grp.wireName}[${uLo}] = 1'b0;\n`:`    assign ${grp.wireName}[${uHi}:${uLo}] = ${uHi-uLo+1}'b0;\n`;
+            v+=uHi===uLo?`    assign ${grp.wireName}[${uLo}] = ${_vecFill(1)};\n`:`    assign ${grp.wireName}[${uHi}:${uLo}] = ${_vecFill(uHi-uLo+1)};\n`;
           }
         }
       }
     }
-    for(const ea of exposeAssigns)v+=`    assign ${ea.portNm} = ${_sigName(ea.wireN)};\n`;
+    for(const ea of exposeAssigns){
+      const rhs=_sigName(ea.wireN);
+      if(ea.portNm!==rhs)v+=`    assign ${ea.portNm} = ${rhs};\n`;
+    }
     if(wireEntries.length>0||slicedDstGroups.size>0||exposeAssigns.length>0)v+='\n';
-    // [mica7 P1 #1] Pre-scan SV interface array slice connections to merge homogeneous interface instances & remap downstream peers
+    // [mica7 P1 #1 + micartl #10] Pre-scan SV interface array slice connections
     const orderedInstIds=[...instIds].sort((a,b)=>(instances[a]?.instanceName||'').localeCompare(instances[b]?.instanceName||''));
     const ifArrayDecls=[];
     const ifArrayBindings=new Map(); // `${instId}::${portName}` -> { mergeable, arrInstName, mapNotes }
     const ifInstToArrSlice=new Map(); // merged interface instId -> `${arrInstName}[idx]`
+    const arrDimSpecMap=new Map(); // arrInstName -> dimSpec
     const mergedIfInsts=new Set();
     for(const id of orderedInstIds){
       const inst=instances[id];if(!inst)continue;
@@ -616,29 +729,56 @@ function _genExportVerilog(topName){
         if(p.direction!=='interface'||!(p.dimensions||[]).length)continue;
         const ifSliceConns=allConns.filter(c=>(c.srcInst===id&&c.srcPort===p.name&&c.srcSlice)||(c.dstInst===id&&c.dstPort===p.name&&c.dstSlice));
         if(!ifSliceConns.length)continue;
+        // [micartl #10.2] If all slice peers lie outside current scope, skip local merge so cross-boundary binding works
+        if(ifSliceConns.every(ic=>!idSet.has(ic.srcInst===id?ic.dstInst:ic.srcInst)))continue;
         const peerTypes=new Set();
         const paramSigs=new Set();
         const mapNotes=[];
         const peerEntries=[];
+        const reuseArrNames=new Set();
+        let allReuseMatch=true;
         let canMerge=true;
         for(const ic of ifSliceConns){
           const sl=String(ic.srcInst===id?ic.srcSlice:ic.dstSlice||'').trim();
+          const normSl=sl.replace(/\s+/g,'');
           const otherId=ic.srcInst===id?ic.dstInst:ic.srcInst;
           const otherInst=instances[otherId];
           const otherMod=otherInst?parser.modules[otherInst.moduleKey]:null;
           mapNotes.push(`${sl}=${otherInst?.instanceName||_sigName(_wName(ic,ic))}`);
+          if(!/^\[\s*[^:\]]+\s*\]$/.test(sl)){canMerge=false;allReuseMatch=false;continue;}
+          const existingMapped=ifInstToArrSlice.get(otherId);
+          if(existingMapped&&existingMapped.replace(/\s+/g,'').endsWith(normSl)){
+            const arrPrefix=existingMapped.slice(0,existingMapped.lastIndexOf('['));
+            reuseArrNames.add(arrPrefix);
+          }else{
+            allReuseMatch=false;
+          }
           if(!otherInst||!otherMod?.isInterface||!idSet.has(otherId)||mergedIfInsts.has(otherId)){canMerge=false;continue;}
           if(otherInst.ports.some(op=>op.direction!=='interface')){canMerge=false;continue;}
           peerTypes.add(otherMod.name);
           paramSigs.add(JSON.stringify(Object.entries(otherInst.params||{}).sort(([a],[b])=>a.localeCompare(b))));
-          peerEntries.push({otherId,sl});
+          peerEntries.push({otherId,sl:normSl,inst:otherInst,mod:otherMod});
         }
         const dimSpec=(p.dimensions||[]).map(d=>`[${resolveDimensionExpr(d,instParams)}]`).join('');
         const ifTypeName=p.ifType||(peerTypes.size===1?[...peerTypes][0]:'');
-        if(canMerge&&ifTypeName&&peerTypes.size===1&&paramSigs.size<=1&&dimSpec&&peerEntries.length===ifSliceConns.length){
+        const reusedArr=reuseArrNames.size===1?[...reuseArrNames][0]:null;
+        if(allReuseMatch&&reusedArr&&arrDimSpecMap.get(reusedArr)===dimSpec){
+          ifArrayBindings.set(id+'::'+p.name,{mergeable:true,arrInstName:reusedArr,mapNotes});
+        }else if(canMerge&&ifTypeName&&peerTypes.size===1&&paramSigs.size<=1&&dimSpec&&peerEntries.length===ifSliceConns.length){
           const arrInstName=_wireReg.register(`u_${_cleanWire(inst.instanceName)}_${_cleanWire(p.name)}_arr`);
-          ifArrayDecls.push(`    // [MICA] Interface array for ${inst.instanceName}.${p.name} (${mapNotes.join(', ')})\n    ${ifTypeName} ${arrInstName} ${dimSpec} ();\n`);
+          const firstPeer=peerEntries[0];
+          const pDefs={};
+          for(const dp of (firstPeer.mod?.params||[]))if(!dp.isLocal)pDefs[dp.name]=dp.default||dp.value||'';
+          const pChanged={};
+          for(const [k,vl] of Object.entries(firstPeer.inst.params||{})){
+            if(pDefs[k]!==vl||canPreserveExpr(vl,exposedSet))pChanged[k]=vl;
+          }
+          const paramClause=Object.keys(pChanged).length>0
+            ?` #(\n${Object.entries(pChanged).sort(([a],[b])=>a.localeCompare(b)).map(([k,vl])=>`        .${k}(${vl})`).join(',\n')}\n    )`
+            :'';
+          ifArrayDecls.push(`    // [MICA] Interface array for ${inst.instanceName}.${p.name} (${mapNotes.join(', ')})\n    ${ifTypeName}${paramClause} ${arrInstName} ${dimSpec} ();\n`);
           ifArrayBindings.set(id+'::'+p.name,{mergeable:true,arrInstName,mapNotes});
+          arrDimSpecMap.set(arrInstName,dimSpec);
           for(const pe of peerEntries){
             mergedIfInsts.add(pe.otherId);
             ifInstToArrSlice.set(pe.otherId,`${arrInstName}${pe.sl}`);
@@ -704,7 +844,8 @@ function _genExportVerilog(topName){
         if(p.direction==='interface'&&parser.modules[inst.moduleKey]?.isInterface)continue;
         let tie=inst._ties[p.name]||'';
         const tieKind=(inst._tiesKind||{})[p.name];
-        if(tieKind==='0'||tieKind==='1')tie=_svTieVal(tieKind,p.width,p.direction,_exportParams(inst),p);
+        const isParamW=_tryPreserveExpr(p.width,exposedSet,inst.params)!==null;
+        if(tieKind==='0'||tieKind==='1')tie=_svTieVal(tieKind,p.width,p.direction,_exportParams(inst),p,isParamW);
         const tn=tie.startsWith('top:')?tie.slice(4):p.name;
         // [mica4 A4 + mica6 P0 #3 + mica7 P1 #1] IEEE 1800 compliant SV interface array binding
         const ifArrInfo=ifArrayBindings.get(id+'::'+p.name);
@@ -719,7 +860,7 @@ function _genExportVerilog(topName){
         if(slicedVec){
           cnns.push(`        .${p.name}(${slicedVec.wireName})`);
         }else if(iS||iD){
-          const conn=iS||iD;
+          const conn=p.direction==='input'?(iD||iS):(iS||iD);
           const otherId=conn.srcInst===id?conn.dstInst:conn.srcInst;
           const otherInst=instances[otherId];
           const isIf2=!!(otherInst&&parser.modules[otherInst.moduleKey]?.isInterface);
@@ -737,10 +878,11 @@ function _genExportVerilog(topName){
           cnns.push(`        .${p.name}(${target})`);
         }
         else if(tie.startsWith('top:'))cnns.push(`        .${p.name}(${_sigName(tn)})`);
-        else if(tie&&tie!==''){if(tie==='float')cnns.push(`        .${p.name}()`);else{const val=_svTieVal(tie,p.width,p.direction,_exportParams(inst),p);if(val)cnns.push(`        .${p.name}(${val})`);}}
+        else if(inst._exposeTop?.[p.name])cnns.push(`        .${p.name}(${_sigName(inst._exposeTop[p.name])})`);
+        else if(tie&&tie!==''){if(tie==='float')cnns.push(`        .${p.name}()`);else{const val=_svTieVal(tie,p.width,p.direction,_exportParams(inst),p,isParamW);if(val)cnns.push(`        .${p.name}(${val})`);}}
         else if(p.direction==='input'){
-          const val=_svTieVal('',p.width,p.direction,_exportParams(inst),p);
-          cnns.push(`        .${p.name}(${val||"'{default: '0}"})`);
+          const val=_svTieVal('',p.width,p.direction,_exportParams(inst),p,isParamW);
+          cnns.push(`        .${p.name}(${val||"'0"})`);
         }
       }
       instBlock+=cnns.join(',\n')+'\n    );\n\n';
@@ -759,8 +901,30 @@ function _genExportVerilog(topName){
       const content=inst._userContent!==undefined?inst._userContent:_genUserContent(inst);
       // User module ports = all ports (the module's own interface)
       const params=_exportParams(inst);
-      const extList=inst.ports.map(p=>resolvePortForExport(p,params)).sort((a,b)=>a.name.localeCompare(b.name));
-      let um=`module ${inst.moduleName} (\n`;
+      const hasAlways=/\balways(?:_comb|_ff|_latch)?\b/.test(content||'');
+      const extList=inst.ports.map(p=>{
+        const rp=resolvePortForExport(p,params);
+        if(hasAlways&&rp.direction==='output'&&!rp.type)rp.type='logic';
+        return rp;
+      }).sort((a,b)=>a.name.localeCompare(b.name));
+      // [micartl #9 + mica8 #4] Propagate package imports ONLY for non-logic custom types
+      const umImports=[];
+      if(extList.some(e=>e.type&&e.type!=='logic')){
+        const peerModKeys=new Set();
+        for(const c of connections){
+          if(c.srcInst===id&&instances[c.dstInst])peerModKeys.add(instances[c.dstInst].moduleKey);
+          if(c.dstInst===id&&instances[c.srcInst])peerModKeys.add(instances[c.srcInst].moduleKey);
+        }
+        const scanKeys=peerModKeys.size>0?[...peerModKeys]:Object.keys(parser.modules||{});
+        for(const mk of scanKeys){
+          const md=parser.getModule(mk);
+          for(const imp of (md?.imports||[]))if(!umImports.includes(imp))umImports.push(imp);
+        }
+        umImports.sort();
+      }
+      let um=`module ${inst.moduleName}`;
+      if(umImports.length>0)um+=`\n`+umImports.map(imp=>`    import ${imp};`).join('\n');
+      um+=` (\n`;
       um+=extList.map(e=>'    '+_svPortDecl(e)).join(',\n')+'\n);\n';
       um+=(content||'// no content')+'\n';
       um+='endmodule\n\n';
@@ -797,15 +961,21 @@ function _genExportVerilog(topName){
   }
   return out;
 }
-function _exportUsesSystemVerilog(v){
-  const hasIfInst=typeof instances!=='undefined'&&typeof parser!=='undefined'&&Object.values(instances).some(i=>parser.modules[i.moduleKey]?.isInterface);
-  return hasIfInst||/\bimport\s+\w+::|\binterface\b|\blogic\b|'\{|\b\w+::\w+\b|\.\w+\s+[A-Za-z_]\w*\s*[,)]|\b\w+\.\w+\s+\w+\s*\[/.test(v);
+// [v3.1 1.3 + micartl #1] Pure RTL preview (no download) & unified .sv export
+function _getExportBlockingErrors(){
+  const all=typeof collectErrors==='function'?collectErrors():[];
+  return all.filter(e=>e.severity!=='warning'&&e.type!=='unconn-out'&&e.type!=='unconn-in');
 }
-// ============================================================
-document.getElementById('btn-export').addEventListener('click',()=>{
-  const ids=Object.keys(instances);if(ids.length===0){toast('No instances','error');return;}
+function previewExportRtl(){
+  const ids=Object.keys(instances);if(ids.length===0){toast('No instances','error');return null;}
   const v=_genExportVerilog(confTopName);
-  const ext=_exportUsesSystemVerilog(v)?'sv':'v';
+  if(typeof showInOutputTab==='function')showInOutputTab('export',v);
+  if(typeof toast==='function')toast('RTL preview updated','info');
+  if(typeof logMsg==='function')logMsg(`Previewed RTL: ${confTopName}`);
+  return v;
+}
+function _performExportDownload(v){
+  const ext='sv';
   if(confExportMode==='zip'||(confExportMode==='auto'&&v.split(/(?=(?:^|\n)\s*module\s+\w+\b)/m).filter(b=>b.trim()).length>1)){
     if(typeof fflate==='undefined'){toast('fflate not loaded','error');return}
     const files={};
@@ -825,8 +995,31 @@ document.getElementById('btn-export').addEventListener('click',()=>{
     showInOutputTab('export',v);
     const b=new Blob([v],{type:'text/plain'});const u=URL.createObjectURL(b);
     const a=document.createElement('a');a.href=u;a.download=confTopName+'.'+ext;a.click();URL.revokeObjectURL(u);
-    toast(`${ext==='sv'?'SystemVerilog':'Verilog'} exported`,'success');logMsg(`Exported ${ext.toUpperCase()}: ${confTopName}`);
+    toast('SystemVerilog exported','success');logMsg(`Exported SV: ${confTopName}`);
   }
+}
+// ============================================================
+document.getElementById('btn-export').addEventListener('click',()=>{
+  const ids=Object.keys(instances);if(ids.length===0){toast('No instances','error');return;}
+  const blocking=_getExportBlockingErrors();
+  if(blocking.length>0&&typeof showModal==='function'){
+    const listHtml=blocking.slice(0,5).map(e=>`<div style="padding:3px 6px;border-bottom:1px solid var(--border);font-size:11px;color:var(--danger)">• ${escHtml(e.msg)}</div>`).join('');
+    const more=blocking.length>5?`<div style="padding:4px 6px;font-size:10px;color:#888">… and ${blocking.length-5} more error(s)</div>`:'';
+    const body=`<p style="font-size:12px;margin:0 0 8px">Found <b>${blocking.length}</b> blocking error(s) before export:</p><div style="border:1px solid var(--border);border-radius:4px;background:var(--bg1);max-height:200px;overflow-y:auto">${listHtml}${more}</div>`;
+    const actions=`<button class="mica-btn accent" id="btn-export-review">🛑 Review Errors</button>
+      <button class="mica-btn danger" id="btn-export-anyway">⚠ Export Anyway</button>`;
+    showModal('⚠ Export Pre-Flight Check',body,actions);
+    document.getElementById('btn-export-review')?.addEventListener('click',function(){
+      this.closest('.modal-overlay')?.remove();
+      document.querySelector('#bottom-tabs .btab[data-tab="errors"]')?.click();
+    });
+    document.getElementById('btn-export-anyway')?.addEventListener('click',function(){
+      this.closest('.modal-overlay')?.remove();
+      _performExportDownload(_genExportVerilog(confTopName));
+    });
+    return;
+  }
+  _performExportDownload(_genExportVerilog(confTopName));
 });
 document.getElementById('btn-user-module').addEventListener('click',()=>{
   saveSnapshot();

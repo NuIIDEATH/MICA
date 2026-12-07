@@ -1,7 +1,7 @@
 // ====== parser.js ======
 // ============================================================
 class VerilogParser{
-  constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={}}
+  constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={}}
   setDefines(text){
     this.userDefines={};
     for(const raw of String(text||'').split(/[\n,;]+/)){
@@ -72,8 +72,28 @@ class VerilogParser{
     this.sourceFiles[filename]=content;
     this._parseDefines(this._stripCommentsPreserve(content));
     const prepared=this._preprocess(content);
+    const pkgBefore=Object.keys(this.packages).length;
+    this._parsePackages(this._stripCommentsPreserve(prepared));
     this._parseModules(filename,prepared,content);
+    if(Object.keys(this.packages).length>=pkgBefore&&typeof instances!=='undefined'){
+      for(const inst of Object.values(instances))inst.invalidateMeta?.();
+    }
     if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+  }
+  _parsePackages(clean){
+    const pkgRe=/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?(\w+)\s*;([\s\S]*?)endpackage\b/g;
+    let m;
+    while((m=pkgRe.exec(clean))!==null){
+      const pkgName=m[1],body=m[2];
+      this.packages[pkgName]={};
+      const pre=/\b(?:parameter|localparam)\b([^;]*);/g;
+      let pm;
+      while((pm=pre.exec(body))!==null){
+        for(const p of this._parseParamList(this._splitComma(pm[1]),false)){
+          if(p&&p.name)this.packages[pkgName][p.name]=p.default||p.value||'';
+        }
+      }
+    }
   }
   _parseDefines(content){
     const lines=content.match(/[^\n]*\n|[^\n]*$/g)||[];

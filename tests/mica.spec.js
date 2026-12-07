@@ -603,7 +603,7 @@ module branch_b; endmodule
     };
   });
   expect(toolbarState.fileInputs).toBe(1);
-  expect(toolbarState.full).toContain('Expand All Group');
+  expect(toolbarState.full).toContain('Expand');
   expect(toolbarState.activeCollapsed).toBeFalsy();
   expect(toolbarState.otherCollapsed).toBe(true);
 });

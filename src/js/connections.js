@@ -4,11 +4,12 @@ function addConnection(si,sp,di,dp,opts={}){
   // [v3 #2] Orient output -> input FIRST and keep siInst/diInst in sync before dedup & PBE learning
   let siInst=instances[si],diInst=instances[di];
   const spPort=siInst?.getPort(sp),dpPort=diInst?.getPort(dp);
+  let sSlice=opts.srcSlice??null,dSlice=opts.dstSlice??null;
   if(spPort?.direction!=='output'&&dpPort?.direction==='output'){
     [si,sp,di,dp]=[di,dp,si,sp];
     [siInst,diInst]=[diInst,siInst];
+    [sSlice,dSlice]=[dSlice,sSlice];
   }
-  const sSlice=opts.srcSlice??null,dSlice=opts.dstSlice??null;
   const isBidir=spPort?.direction===dpPort?.direction&&['inout','interface','input'].includes(spPort?.direction);
   const ex=connections.find(c=>
     (c.srcInst===si&&c.srcPort===sp&&c.dstInst===di&&c.dstPort===dp&&(c.srcSlice??null)===sSlice&&(c.dstSlice??null)===dSlice)||
@@ -25,7 +26,7 @@ function addConnection(si,sp,di,dp,opts={}){
   const cid='c'+(connIdCounter++);
   connections.push({
     id:cid,srcInst:si,srcPort:sp,dstInst:di,dstPort:dp,warn,
-    srcSlice:opts.srcSlice??null,dstSlice:opts.dstSlice??null,
+    srcSlice:sSlice,dstSlice:dSlice,
     netName:opts.netName??null,invert:!!opts.invert
   });
   if(!opts.skipSnapshot)refreshConnectionWarnings();
@@ -613,7 +614,11 @@ function _gpApply(){
     const paDels=ctx._pendingDelAdds||new Set();
     if(dels.size===0&&adds.length===0){toast('No pending changes','info');return}
     saveSnapshot();
-    for(const cid of dels)connections=connections.filter(c=>c.id!==cid);
+    for(const cid of dels){
+      const delC=connections.find(c=>c.id===cid);
+      connections=connections.filter(c=>c.id!==cid);
+      if(delC?.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(delC.dstInst,delC.dstPort);
+    }
     let na=0;
     for(const a of adds){
       if(paDels.has(a.id))continue;
@@ -882,7 +887,7 @@ function renderAllConnections(){
     busHit.addEventListener('contextmenu',ev=>{
       ev.preventDefault();ev.stopPropagation();_hideWpTooltip();
       saveSnapshot();
-        for(const bc of b.conns)connections=connections.filter(c=>c.id!==bc.id);
+        for(const bc of b.conns){connections=connections.filter(c=>c.id!==bc.id);if(bc.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(bc.dstInst,bc.dstPort);}
         refreshConnectionWarnings();
         renderAllInstances();renderAllConnectionsRaf();updateProps();_hideWpTooltip();
         toast(`Deleted ${b.conns.length} connections`,'info');
@@ -956,7 +961,7 @@ function renderAllConnections(){
     grpHit.addEventListener('contextmenu',ev=>{
       ev.preventDefault();ev.stopPropagation();_hideWpTooltip();
       saveSnapshot();
-        for(const gc of gp.conns)connections=connections.filter(c=>c.id!==gc.id);
+        for(const gc of gp.conns){connections=connections.filter(c=>c.id!==gc.id);if(gc.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(gc.dstInst,gc.dstPort);}
         refreshConnectionWarnings();
         renderAllInstances();renderAllConnectionsRaf();updateProps();_hideWpTooltip();
         toast(`Deleted ${gp.conns.length} connections`,'info');
@@ -966,13 +971,30 @@ function renderAllConnections(){
     (bSel.has(gp.srcInst)||bSel.has(gp.dstInst)?selConnSvg:connSvg).appendChild(path);
   }
   const deferredPaths=[]; // draw selected-related paths on top
+  // [v3.1 1.4] Collect all connections in the same logical fanout net as selectedConnId
+  const sameNetConnIds=new Set();
+  if(selectedConnId){
+    const selC=connections.find(x=>x.id===selectedConnId);
+    if(selC){
+      sameNetConnIds.add(selC.id);
+      const selNet=selC.netName&&String(selC.netName).trim()?String(selC.netName).trim():'';
+      const srcKey=selC.srcInst+'::'+selC.srcPort;
+      for(const x of connections){
+        if(x.id===selC.id)continue;
+        const xNet=x.netName&&String(x.netName).trim()?String(x.netName).trim():'';
+        if((selNet&&xNet===selNet)||(x.srcInst+'::'+x.srcPort===srcKey&&(x.srcSlice||'')===(selC.srcSlice||''))){
+          sameNetConnIds.add(x.id);
+        }
+      }
+    }
+  }
   const _wireVisible=c=>{
     if(wfMode==='no_clkrst'){
       const sp=instances[c.srcInst]?.getPort(c.srcPort),dp=instances[c.dstInst]?.getPort(c.dstPort);
       if(sp?.isClk||sp?.isRst||dp?.isClk||dp?.isRst)return false;
     }else if(wfMode==='selected'){
       const inSelWrap=selectedWrapper?.instances?.has(c.srcInst)||selectedWrapper?.instances?.has(c.dstInst);
-      if(selectedConnId!==c.id&&!curSelIds.has(c.srcInst)&&!curSelIds.has(c.dstInst)&&!inSelWrap)return false;
+      if(!sameNetConnIds.has(c.id)&&!curSelIds.has(c.srcInst)&&!curSelIds.has(c.dstInst)&&!inSelWrap)return false;
     }
     return true;
   };
@@ -1053,6 +1075,10 @@ function renderAllConnections(){
       path.setAttribute('stroke','var(--success)');path.style.strokeWidth='4';
       path.setAttribute('marker-end','url(#arrow-sel)');
       path.style.filter='drop-shadow(0 0 4px var(--success))';
+    }else if(sameNetConnIds.has(c.id)){
+      path.setAttribute('stroke','var(--accent)');path.style.strokeWidth='3';
+      path.setAttribute('marker-end','url(#arrow-sel)');
+      path.style.filter='drop-shadow(0 0 3px var(--accent))';
     }
     path.addEventListener('mousedown',ev=>{ev.stopPropagation();});
     path.addEventListener('click',ev=>{
@@ -1062,6 +1088,7 @@ function renderAllConnections(){
       ev.preventDefault();ev.stopPropagation();
       saveSnapshot();
       connections=connections.filter(x=>x.id!==c.id);
+      if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
       refreshConnectionWarnings();
       selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();
       toast('Connection deleted','info');logMsg('Deleted connection');
@@ -1072,7 +1099,7 @@ function renderAllConnections(){
     hitPath.setAttribute('d',`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`);
     hitPath.classList.add('hit-path');
     hitPath.addEventListener('click',ev=>{ev.stopPropagation();selectConnection(c.id,ev.shiftKey);});
-    hitPath.addEventListener('contextmenu',ev=>{ev.preventDefault();ev.stopPropagation();_hideWpTooltip();saveSnapshot();connections=connections.filter(x=>x.id!==c.id);refreshConnectionWarnings();selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();toast('Connection deleted','info');});
+    hitPath.addEventListener('contextmenu',ev=>{ev.preventDefault();ev.stopPropagation();_hideWpTooltip();saveSnapshot();connections=connections.filter(x=>x.id!==c.id);if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);refreshConnectionWarnings();selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();toast('Connection deleted','info');});
     // [D10] Draw inversion bubble ○ near destination when c.invert === true
     let invBubble=null;
     if(c.invert){
@@ -1086,8 +1113,8 @@ function renderAllConnections(){
       invBubble.style.pointerEvents='none';
     }
     const sel=getSelectedIds();
-    if(c.id===selectedConnId||(sel.size>0&&(sel.has(c.srcInst)||sel.has(c.dstInst)))){
-      path.style.opacity='0.85';
+    if(c.id===selectedConnId||sameNetConnIds.has(c.id)||(sel.size>0&&(sel.has(c.srcInst)||sel.has(c.dstInst)))){
+      path.style.opacity=c.id===selectedConnId?'1':'0.88';
       const marker=path.getAttribute('marker-end');
       if(marker)path.setAttribute('marker-end',marker.replace('url(#','url(#sel-'));
       deferredPaths.push(hitPath);
@@ -1102,15 +1129,47 @@ function renderAllConnections(){
   for(const dp of deferredPaths)selConnSvg.appendChild(dp);
   updateAllWaypoints();
 }
+let _lastDblClickConnId=null,_lastDblClickSide=0;
+function _onConnDblClick(cid){
+  const c=connections.find(x=>x.id===cid);if(!c)return;
+  if(selectedConnId!==cid){
+    selectConnection(cid,false);
+    _lastDblClickConnId=cid;_lastDblClickSide=0;
+    const inp=document.querySelector('#props-body input[data-conn-field="srcSlice"], #props-body input[data-conn-field="netName"]');
+    if(inp){inp.focus();inp.select?.();}
+    return;
+  }
+  if(_lastDblClickConnId!==cid){
+    _lastDblClickConnId=cid;_lastDblClickSide=0;
+    const inp=document.querySelector('#props-body input[data-conn-field="srcSlice"], #props-body input[data-conn-field="netName"]');
+    if(inp){inp.focus();inp.select?.();return;}
+  }
+  // Subsequent double-clicks alternate centering between source and destination instances
+  _lastDblClickSide=1-_lastDblClickSide;
+  const targetId=_lastDblClickSide===1?c.dstInst:c.srcInst;
+  if(typeof centerOnInstance==='function'&&targetId)centerOnInstance(targetId);
+}
+let _lastConnClickId=null,_lastConnClickTs=0;
 function selectConnection(cid,shiftDelete){
-  if(shiftDelete||cid===selectedConnId){
+  if(shiftDelete){
+    const delC=connections.find(c=>c.id===cid);
     saveSnapshot();
     connections=connections.filter(c=>c.id!==cid);
+    if(delC?.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(delC.dstInst,delC.dstPort);
     refreshConnectionWarnings();
     selectedConnId=null;renderAllInstances();renderAllConnectionsRaf();updateProps();
     toast('Connection deleted','info');logMsg('Deleted connection');
     return;
   }
+  const now=Date.now();
+  if(cid===_lastConnClickId&&now-_lastConnClickTs<350){
+    _lastConnClickTs=0;
+    _onConnDblClick(cid);
+    return;
+  }
+  _lastConnClickId=cid;
+  _lastConnClickTs=now;
+  if(selectedConnId===cid)return;
   selectedConnId=cid;selectedId=null;selectedWrapper=null;multiSelected.clear();
   document.getElementById('props-header').textContent='➰ Connection Properties';
   document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));

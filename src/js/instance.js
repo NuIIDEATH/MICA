@@ -33,7 +33,7 @@ class Instance{
     }
     this.portGroups=[]; this.clocks=this.ports.filter(p=>p.isClk).map(p=>p.name);
     this.resets=this.ports.filter(p=>p.isRst).map(p=>p.name);
-    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._clkCollapsed=false; this._rstCollapsed=false;
+    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._dstDefaultFill={}; this._constSlices={}; this._clkCollapsed=false; this._rstCollapsed=false;
     const LINE_HUES=[25,35,45,55,30,40,50,28,38,48,58,32,42,52,36,46,56];
     this.hue=LINE_HUES[instHueCounter%LINE_HUES.length];
     instHueCounter++;
@@ -114,10 +114,41 @@ class Instance{
   }
   getPort(name){return this.ports.find(p=>p.name===name)}
   getEvalParams(){
-    const out=Object.assign({},parser.defines,parser.userDefines);
+    // [micartl #3 + mica8 #2] Keep top/wrapper defaults separate so self-ref (DATA_W=DATA_W) overrides module default
+    const scopeDefaults={};
+    if(typeof confTopParams!=='undefined'&&Array.isArray(confTopParams)){
+      for(const tp of confTopParams)if(tp?.name&&tp.default!=null)scopeDefaults[tp.name]=String(tp.default);
+    }
+    if(typeof wrappers!=='undefined'&&Array.isArray(wrappers)){
+      for(const w of wrappers){
+        if(w.instances?.has(this.id)&&Array.isArray(w.params)){
+          for(const wp of w.params)if(wp?.name&&wp.default!=null)scopeDefaults[wp.name]=String(wp.default);
+        }
+      }
+    }
+    const out=Object.assign({},scopeDefaults,parser.defines,parser.userDefines);
     const mod=parser.getModule(this.moduleKey);
+    if(mod&&Array.isArray(mod.imports)&&parser.packages){
+      for(const imp of mod.imports){
+        const m=String(imp).match(/^(\w+)::(\*|\w+)$/);
+        if(!m)continue;
+        const pkg=parser.packages[m[1]];
+        if(!pkg)continue;
+        if(m[2]==='*')Object.assign(out,pkg);
+        else if(Object.prototype.hasOwnProperty.call(pkg,m[2]))out[m[2]]=pkg[m[2]];
+      }
+    }
     if(mod)for(const p of mod.params)out[p.name]=p.default||p.value||'';
-    return Object.assign(out,this.params||{});
+    for(const [k,v] of Object.entries(this.params||{})){
+      const sv=String(v??'').trim();
+      if(!sv)continue;
+      if(sv===k){
+        if(Object.prototype.hasOwnProperty.call(scopeDefaults,k))out[k]=scopeDefaults[k];
+      }else{
+        out[k]=sv;
+      }
+    }
+    return out;
   }
   getConnectedPorts(){
     const s=new Set();

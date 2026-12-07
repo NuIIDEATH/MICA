@@ -32,7 +32,13 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🧩 User-Defined Modules** — Create custom modules with arbitrary ports on the fly (including `AND`/`OR`/`MUX`/`Concat` templates). Drop ports onto existing connections to splice modules inline.
 
-- **📤 Multi-Format & Parameterized Export** — Export to a single Verilog/SystemVerilog file or ZIP package with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, and unpacked/interface array slicing.
+- **📤 Multi-Format & Parameterized Export** — Export to a single Verilog/SystemVerilog file or ZIP package with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, `package` parameter resolution, unpacked/interface array slicing, `Preview RTL`, and pre-export blocking error gate.
+
+- **📊 CSV / TSV Batch Netlist & Multi-Select Batch Properties** — Bulk import/export connections via CSV or Excel TSV with Dry-Run validation; select multiple instances to align/distribute, edit common parameters, or batch-tie ports by RegExp.
+
+- **💾 Local Autosave Draft & OS Drag-and-Drop** — Debounced `localStorage` autosave with `beforeunload` guard and startup restore prompt; drop `.v/.sv/.vh/.svh` RTL files or `.json` workspaces directly onto the sidebar.
+
+- **✂️ Active-Low Fill & Constant Slices** — Configure `dstSlice` unassigned bits to fill `0` or `1` (active-low buses) and bind constant slices (e.g. `[31:24] = 8'hA5`) with full overlap validation.
 
 - **🎨 Dark & Light Themes** — Full light/dark theme support with persistent configuration. Syntax highlighting (One Dark / One Light) for RTL source viewing.
 

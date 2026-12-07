@@ -1,7 +1,7 @@
 // ============================================================
 // ERROR SCANNER
 // ============================================================
-function scanErrors(){
+function collectErrors(){
   const errors=[];
   // 1. Instance name conflicts (including wrappers)
   const nameMap={};
@@ -180,16 +180,30 @@ function scanErrors(){
     if(!dstMap[key])dstMap[key]=[];
     dstMap[key].push(c);
   }
+  // [v3.1 2.4] Include ports with constSlices even when wire count < 2
+  for(const [iid,inst] of Object.entries(instances)){
+    for(const [pn,list] of Object.entries(inst._constSlices||{})){
+      if(Array.isArray(list)&&list.length>0){
+        const key=iid+'::'+pn;
+        if(!dstMap[key])dstMap[key]=[];
+      }
+    }
+  }
   for(const [key,conns] of Object.entries(dstMap)){
-    if(conns.length<2)continue;
-    const di=instances[conns[0].dstInst];
-    const dp=conns[0].dstPort;
+    const [dstId,dp]=key.split('::');
+    const di=instances[dstId];
     const dpPort=di?.getPort(dp);
+    const constSlices=(di?._constSlices?.[dp]||[]).filter(cs=>cs&&cs.slice);
+    const totalDrivers=conns.length+constSlices.length;
+    if(totalDrivers<2)continue;
     if(dpPort?.direction==='inout'||dpPort?.direction==='interface')continue;
-    // [D9 + mica5 P1 #14] Multi-dimensional slice overlap check via _parseMultiSlice
+    // [D9 + mica5 P1 #14 + v3.1 2.4] Multi-dimensional slice overlap check (wires + constSlices)
     if(conns.every(c=>c.dstSlice)){
       const dpParams=di?di.getEvalParams():{};
-      const parsed=conns.map(c=>_parseMultiSlice(dpPort,c.dstSlice,dpParams));
+      const parsed=[
+        ...conns.map(c=>_parseMultiSlice(dpPort,c.dstSlice,dpParams)),
+        ...constSlices.map(cs=>_parseMultiSlice(dpPort,cs.slice,dpParams)),
+      ];
       let hasOverlap=false;
       for(let i=0;i<parsed.length&&!hasOverlap;i++){
         for(let j=i+1;j<parsed.length;j++){
@@ -200,8 +214,11 @@ function scanErrors(){
       }
       if(!hasOverlap)continue;
     }
-    const srcs=conns.map(c=>{const si=instances[c.srcInst];return (si?.instanceName||'?')+'.'+c.srcPort+(c.dstSlice?`→${c.dstSlice}`:'');}).join(', ');
-    errors.push({type:'multidrv',msg:`Multi-driver: ${di?.instanceName||'?'}.${dp} ← [${srcs}]`,conn:conns[0],instId:conns[0].dstInst,portName:dp});
+    const srcs=[
+      ...conns.map(c=>{const si=instances[c.srcInst];return (si?.instanceName||'?')+'.'+c.srcPort+(c.dstSlice?`→${c.dstSlice}`:'');}),
+      ...constSlices.map(cs=>`${cs.value||'const'}→${cs.slice}`),
+    ].join(', ');
+    errors.push({type:'multidrv',msg:`Multi-driver: ${di?.instanceName||'?'}.${dp} ← [${srcs}]`,conn:conns[0]||null,instId:dstId,portName:dp});
   }
   // 3.5 Width/dims mismatch — [D9] slice-aware comparison
   for(const c of connections){
@@ -263,6 +280,25 @@ function scanErrors(){
       const dd=dp.dimensions?.length?dp.dimensions.map(x=>'['+x+']').join(''):'';
       const sb=portWidthBits(sp,si.getEvalParams()),db=portWidthBits(dp,di.getEvalParams());
       errors.push({type:'width',msg:`${mismatch==='extra dim'?'Dim count mismatch':'Width mismatch'}: ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
+    }
+  }
+  // 3.5b [mica3 #6] Validate _constSlices syntax and bounds
+  for(const [iid,inst] of Object.entries(instances)){
+    if(!inst._constSlices)continue;
+    const ep=inst.getEvalParams();
+    for(const [pn,list] of Object.entries(inst._constSlices)){
+      const port=inst.getPort(pn);
+      if(!port||!Array.isArray(list))continue;
+      const fullB=portWidthBits(port,ep);
+      for(const cs of list){
+        if(!cs||!cs.slice)continue;
+        const parsed=_parseMultiSlice(port,cs.slice,ep);
+        if(!parsed||!parsed.valid){
+          errors.push({type:'width',msg:`Invalid constSlice "${cs.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
+        }else if(parsed.outOfBounds){
+          errors.push({type:'width',msg:`Out-of-bounds constSlice ${cs.slice} on ${inst.instanceName}.${pn} (${port.width||fullB+'b'})`,instId:iid,portName:pn});
+        }
+      }
     }
   }
   // 3.7 [D10] Polarity mismatch warning (when !c.invert)
@@ -344,7 +380,8 @@ function scanErrors(){
         }
         continue;
       }
-      if(!conned.has(p.name)&&!inst._ties[p.name]){
+      const hasConst=(inst._constSlices?.[p.name]||[]).some(cs=>cs&&cs.slice&&cs.value);
+      if(!conned.has(p.name)&&!inst._ties[p.name]&&!hasConst){
         errors.push({type:p.direction==='output'?'unconn-out':'unconn-in',msg:`Unconnected ${p.direction}: ${inst.instanceName}.${p.name}`,instId:id,portName:p.name});
       }
     }
@@ -365,9 +402,15 @@ function scanErrors(){
       }
     }
   }
+  return errors;
+}
+function scanErrors(){
+  const errors=collectErrors();
   // Render grouped by type
   const el=document.getElementById('bottom-errors');
-  if(errors.length===0){el.innerHTML='<span class="no-content">✅ No errors detected.</span>';return;}
+  window._scanErrorList=errors;
+  if(!el)return errors;
+  if(errors.length===0){el.innerHTML='<span class="no-content">✅ No errors detected.</span>';return errors;}
   const groups=[
     {type:'name',icon:'🏷',label:'Duplicate Names'},
     {type:'module',icon:'📦',label:'Module Name Conflicts'},
@@ -384,7 +427,6 @@ function scanErrors(){
   ];
   let h='';
   let total=0;
-  window._scanErrorList=errors;
   for(const g of groups){
     const items=errors.filter(e=>e.type===g.type);
     if(items.length===0)continue;
@@ -397,16 +439,16 @@ function scanErrors(){
       const idx=errors.indexOf(e);
       let fixBtns='';
       if(e.type==='polarity'&&e.conn){
-        fixBtns=` <button style="font-size:9px;padding:1px 5px;margin-left:4px;cursor:pointer" onclick="event.stopPropagation();_quickFixInvert('${e.conn.id}')">⚡ Invert (~)</button>`;
+        fixBtns=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixInvert('${e.conn.id}')">⚡ Invert (~)</button>`;
       }else if(e.type==='width'&&e.conn){
         if(e.srcBits>e.dstBits&&e.dstBits>0){
           const sl=e.dstBits===1?'[0]':`[${e.dstBits-1}:0]`;
-          fixBtns+=` <button style="font-size:9px;padding:1px 5px;margin-left:4px;cursor:pointer" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
+          fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
         }else if(e.srcBits<e.dstBits&&!e.conn.dstSlice&&typeof _suggestNextDstSlice==='function'){
           const nextSl=_suggestNextDstSlice(e.conn);
-          if(nextSl)fixBtns+=` <button style="font-size:9px;padding:1px 5px;margin-left:4px;cursor:pointer" onclick="event.stopPropagation();_quickFixDstSlice('${e.conn.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
+          if(nextSl)fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixDstSlice('${e.conn.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
         }
-        fixBtns+=` <button style="font-size:9px;padding:1px 5px;margin-left:4px;cursor:pointer" onclick="event.stopPropagation();_quickFixSplice('${e.conn.id}')">🎨 Splice Adapter</button>`;
+        fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSplice('${e.conn.id}')">🎨 Splice Adapter</button>`;
       }
       h+=`<div style="padding:2px 0 2px 16px;font-size:10px;cursor:pointer;color:${e.severity==='warning'?'var(--warning)':''}" onclick="event.stopPropagation();_focusScanError(${idx})" title="Click to focus">
         ${escHtml(e.msg)}${fixBtns}</div>`;
@@ -414,11 +456,12 @@ function scanErrors(){
     h+='</div>';
   }
   el.innerHTML=`<div style="font-weight:600;margin-bottom:6px">${total} issue(s)</div>${h}`;
+  return errors;
 }
 function _focusScanError(index){
   const e=window._scanErrorList?.[index];if(!e)return;
-  if(e.type==='conn'||e.type==='width'||e.type==='type'||e.type==='polarity'){
-    if(e.conn)selectConnection(e.conn.id,false);
+  if((e.type==='conn'||e.type==='width'||e.type==='type'||e.type==='polarity')&&e.conn){
+    selectConnection(e.conn.id,false);
   }else if(e.type==='topname'&&e.refs?.[0]){
     const ref=e.refs[0];
     selectInstanceQuiet(ref.instId);focusSourceQuiet(ref.instId);
