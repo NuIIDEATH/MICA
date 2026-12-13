@@ -3,6 +3,7 @@
 // ============================================================
 
 document.getElementById('btn-auto-connect').addEventListener('click', () => {
+  if (typeof guardReadOnly === 'function' && guardReadOnly()) return;
   const ids = [...getSelectedIds()];
   if (ids.length < 2) {
     toast('Select 2+ instances (Ctrl+click)', 'error');
@@ -23,7 +24,8 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
   }
 
   // [D5] Dry-Run Preview Modal: trigger when K>=3 with Hub/groups/complex wiring OR any medium-conf candidate
-  const shouldPreview = res.medium.length > 0 || (instList.length >= 3 && (res.hasHub || res.high.length > 2));
+  const hasWarnings = res.high.some(e => e.warnings && e.warnings.length > 0);
+  const shouldPreview = res.medium.length > 0 || hasWarnings || (instList.length >= 3 && (res.hasHub || res.high.length > 2));
   if (shouldPreview) {
     showAutoConnectConfirmModal([...res.high, ...res.medium], `Auto-Connect Preview (${res.high.length} high, ${res.medium.length} med)`);
     return;
@@ -106,7 +108,7 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
       </label>`;
     }).join('');
 
-    sectionsHtml += `<details open style="margin-bottom:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg1)">
+    sectionsHtml += `<details class="ac-sec-details" open style="margin-bottom:6px;border:1px solid var(--border);border-radius:4px;background:var(--bg1)">
       <summary style="padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;background:var(--bg2);display:flex;justify-content:space-between">
         <span>${escHtml(pairLabel)}</span>
         <span style="font-size:10px;color:#888;font-weight:400">${hiCnt} high / ${medCnt} med</span>
@@ -124,14 +126,14 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
   ];
   const catCounts = Object.fromEntries(catDefs.map(([k]) => [k, candidates.filter(c => (c.category || 'ungrouped') === k).length]));
   const catFiltersHtml = catDefs.filter(([k]) => catCounts[k] > 0).map(([k, lbl]) =>
-    `<label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg2)"><input type="checkbox" class="ac-cat-cb" data-cat="${k}" checked onchange="document.querySelectorAll('.ac-cand-row[data-cat=\\'${k}\\']').forEach(r=>{r.style.display=this.checked?'flex':'none';const cb=r.querySelector('.ac-cand-cb');if(cb)cb.checked=this.checked?(cb.dataset.high==='1'):false;})" style="margin:0;cursor:pointer">${lbl} (${catCounts[k]})</label>`
+    `<label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg2)"><input type="checkbox" class="ac-cat-cb" data-cat="${k}" checked onchange="document.querySelectorAll('.ac-cand-row[data-cat=\\'${k}\\']').forEach(r=>{r.style.display=this.checked?'flex':'none';const cb=r.querySelector('.ac-cand-cb');if(cb)cb.checked=this.checked?(cb.dataset.high==='1'):false;});document.querySelectorAll('.ac-sec-details').forEach(d=>{d.style.display=[...d.querySelectorAll('.ac-cand-row')].some(r=>r.style.display!=='none')?'':'none';})" style="margin:0;cursor:pointer">${lbl} (${catCounts[k]})</label>`
   ).join(' ');
 
   const bodyHtml = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;color:#888;flex-wrap:wrap;gap:4px">
       <span>High (≥80) pre-checked; Medium (50–79) unchecked. Confirm commits in 1 undo step.</span>
       <span style="display:flex;gap:4px">
-        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);document.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true)">All</button>
+        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);document.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');document.querySelectorAll('.ac-sec-details').forEach(d=>d.style.display='');document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true)">All</button>
         <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=false)">None</button>
       </span>
     </div>
@@ -148,6 +150,7 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
 }
 
 function _applyAutoConnectCandidates(btn) {
+  if (typeof guardReadOnly === 'function' && guardReadOnly()) return;
   const cands = window._pendingAcCandidates || [];
   const overlay = btn.closest('.modal-overlay');
   const checked = [...overlay.querySelectorAll('.ac-cand-cb:checked')].map(cb => +cb.dataset.idx);
@@ -157,9 +160,16 @@ function _applyAutoConnectCandidates(btn) {
 
   saveSnapshot(); // Single snapshot for the entire batch
   let applied = 0;
+  const appliedDstInputs = new Set();
   for (const idx of checked) {
     const e = cands[idx];
     if (!e) continue;
+    const dstP = instances[e.dstInstId]?.getPort?.(e.dstPort);
+    if (dstP?.direction === 'input') {
+      const dk = `${e.dstInstId}::${e.dstPort}`;
+      if (appliedDstInputs.has(dk)) continue;
+      appliedDstInputs.add(dk);
+    }
     addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true });
     const sInst = instances[e.srcInstId], dInst = instances[e.dstInstId];
     if (sInst && dInst) matcher.learnConnection(sInst, e.srcPort, dInst, e.dstPort);

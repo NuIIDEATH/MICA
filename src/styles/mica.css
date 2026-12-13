@@ -91,8 +91,17 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #canvas-area{flex:1;display:flex;flex-direction:column;overflow:hidden}
 #canvas-wrap{flex:1;position:relative;overflow:hidden;background-color:#181c24;background-image:radial-gradient(circle,rgba(140,160,190,.3) 1px,transparent 1px);background-size:20px 20px}
 #canvas-container{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);transform-origin:0 0;z-index:5}
-#conn-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:10}
+#conn-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:10;transition:opacity .15s}
+#conn-svg.focus-dim{opacity:.15}
+#conn-svg.focus-hide{opacity:0;pointer-events:none}
+#conn-svg.focus-hide path,#conn-svg.focus-hide .net-stub-group{pointer-events:none!important}
 #selected-conn-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:20}
+.net-stub-group{pointer-events:all;cursor:pointer}
+.light-theme .net-stub-group{filter:brightness(.78)}
+.net-stub-pill{transition:filter .12s,stroke-width .12s}
+.net-stub-text{font-size:10px;font-family:var(--mono,Consolas,monospace);font-weight:600;user-select:none;pointer-events:none}
+.net-stub-group:hover .net-stub-pill,.net-stub-group.peek-active .net-stub-pill{filter:brightness(1.18) drop-shadow(0 0 4px currentColor);stroke-width:2}
+.stub-peek-overlay{pointer-events:none}
 #conn-svg path{fill:none;pointer-events:stroke;cursor:pointer}
 #conn-svg path.waypoint-line{pointer-events:none}
 #conn-svg path:hover{stroke-width:6!important}
@@ -209,7 +218,7 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #bottom-content .no-content{color:#666;text-align:center;padding:20px}
 /* Modal */
 .modal-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.6);z-index:1000;display:flex;align-items:center;justify-content:center}
-.modal{background:var(--panel-bg);border:1px solid var(--border);border-radius:8px;padding:16px;min-width:420px;width:780px;max-height:80vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.6)}
+.modal{background:var(--panel-bg);border:1px solid var(--border);border-radius:8px;padding:16px;min-width:min(420px,92vw);width:780px;max-width:94vw;max-height:80vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.6)}
 .modal h3{color:var(--accent2);margin-bottom:12px}
 .modal textarea{width:100%;height:300px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:8px;font-family:Consolas,monospace;font-size:12px;resize:vertical;line-height:1.5}
 .modal .modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
@@ -344,3 +353,11 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
 .light-theme .token.atrule,.light-theme .token.attr-value,.light-theme .token.keyword{color:#a626a4}
 .light-theme .token.function,.light-theme .token.class-name{color:#4078f2}
 .light-theme .token.regex,.light-theme .token.important,.light-theme .token.variable{color:#e45649}
+
+/* [mica_wrap 2.3/2.4] Wrap JSON badges, instance pill, and read-only drill-down breadcrumb */
+.badge-wrap,.badge-json{display:inline-block;font-size:9px;font-weight:600;padding:0 4px;border-radius:3px;margin-left:4px;vertical-align:middle;line-height:14px}
+.badge-wrap{background:rgba(152,195,121,.18);color:var(--success);border:1px solid rgba(152,195,121,.45)}
+.badge-json{background:rgba(97,175,239,.18);color:var(--accent);border:1px solid rgba(97,175,239,.45)}
+.inst-json-pill{display:inline-flex;align-items:center;gap:2px;font-size:9px;font-weight:600;padding:1px 5px;margin-left:5px;border-radius:8px;background:rgba(97,175,239,.2);color:var(--accent);border:1px solid rgba(97,175,239,.5);cursor:pointer;flex-shrink:0}
+.inst-json-pill:hover{background:rgba(97,175,239,.35)}
+#drill-breadcrumb{position:absolute;top:8px;left:12px;z-index:60;display:flex;align-items:center;gap:8px;padding:5px 10px;border-radius:6px;background:var(--bg2);border:1px solid var(--accent);box-shadow:0 4px 12px rgba(0,0,0,.35);font-size:11px;color:var(--text)}

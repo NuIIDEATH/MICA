@@ -64,8 +64,12 @@ function collectErrors(){
     if(refs.length>1){
       const outCnt=refs.filter(r=>r.dir==='output').length;
       const inCnt=refs.filter(r=>r.dir==='input').length;
-      if(outCnt>1||(outCnt>=1&&inCnt>=1)){
-        errors.push({type:'topname',msg:`Duplicate top name: "${tn}" (${refs.length}x, ${outCnt} out / ${inCnt} in)`,refs});
+      const ioCnt=refs.filter(r=>r.dir==='inout').length;
+      const ifCnt=refs.filter(r=>r.dir==='interface').length;
+      // [mica4 P1-20] Only all-input or all-inout sharing is legal; any output/interface/mixed conflict is an error
+      const isSharedOk=(inCnt===refs.length)||(ioCnt===refs.length);
+      if(!isSharedOk){
+        errors.push({type:'topname',msg:`Duplicate top name: "${tn}" (${refs.length}x, ${outCnt} out / ${inCnt} in / ${ioCnt} inout / ${ifCnt} if)`,refs});
       }
     }
   }
@@ -93,7 +97,7 @@ function collectErrors(){
       errors.push({type:'conn',msg:`Interface same modport: both ${sm} (${si?.instanceName||'?'}.${c.srcPort} ↔ ${di?.instanceName||'?'}.${c.dstPort})`,conn:c});
     }
   }
-  // 3.3 Interface port on regular instance must connect to an interface instance
+  // 3.3 [mica_wrap 1.2] Interface direct-connect check: allow regular <-> regular when interface has no non-interface ports
   for(const c of connections){
     const si=instances[c.srcInst],di=instances[c.dstInst];
     const sp=si?.getPort(c.srcPort),dp=di?.getPort(c.dstPort);
@@ -101,7 +105,13 @@ function collectErrors(){
     const isSrcIf=!!parser.modules[si.moduleKey]?.isInterface;
     const isDstIf=!!parser.modules[di.moduleKey]?.isInterface;
     if(!isSrcIf&&!isDstIf){
-      errors.push({type:'conn',msg:`Interface-to-interface on regular modules: ${si.instanceName}.${c.srcPort} ↔ ${di.instanceName}.${c.dstPort} (neither is an interface instance)`,conn:c});
+      const ifType=sp.ifType||dp.ifType||'';
+      const ifDef=ifType?Object.values(parser.modules||{}).find(m=>m.isInterface&&m.name===ifType):null;
+      const nonIfPorts=(ifDef?.ports||[]).filter(p=>p.direction!=='interface');
+      if(nonIfPorts.length>0){
+        const pList=nonIfPorts.map(p=>p.name).join(', ');
+        errors.push({type:'conn',msg:`Interface "${ifType}" has port(s) (${pList}) and cannot be implicitly instantiated; place an explicit interface instance card (${si.instanceName}.${c.srcPort} ↔ ${di.instanceName}.${c.dstPort})`,conn:c});
+      }
     }else if(isSrcIf&&isDstIf){
       errors.push({type:'conn',msg:`Interface-to-interface on two interface instances: ${si.instanceName}.${c.srcPort} ↔ ${di.instanceName}.${c.dstPort}`,conn:c});
     }
@@ -151,15 +161,8 @@ function collectErrors(){
       }
     }
     if(si<segs.length){
-      // Slicing a 1-bit scalar with [0]
-      const seg=segs[si];
-      const sm=seg.match(/^([^:]+)(?::([^:]+))?$/);
-      if(!sm)return {valid:false};
-      const a=_resolveExpr(sm[1],params),b=sm[2]!=null?_resolveExpr(sm[2],params):a;
-      if(a===null||b===null)return {valid:false};
-      const lo=Math.min(a,b),hi=Math.max(a,b);
-      if(lo<0||hi>0)return {valid:true,outOfBounds:true,dimRanges};
-      dimRanges.push({lo,hi,bits:1});
+      // [audit P1-7] Bit-selecting a 1-bit scalar is illegal in SV-2012 (VCS/Verilator/DC)
+      return {valid:false};
     }
     const totalBits=hasUnresolvedDim?null:remDims.reduce((acc,x)=>acc*x,1);
     return {valid:true,outOfBounds:false,totalBits,dimRanges};
@@ -321,28 +324,31 @@ function collectErrors(){
     const sv=_resolveExpr(dim,params);
     return (sv!==null&&sv>=0)?sv:null;
   }
-  // 3.6 Type mismatch
+  // 3.6 Type mismatch ([mica4 P1-18] normalize built-in net/var keywords before comparing)
+  const _normSvType=t=>String(t||'').replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
   for(const c of connections){
     const si=instances[c.srcInst],di=instances[c.dstInst];
     const sp=si?.getPort(c.srcPort),dp=di?.getPort(c.dstPort);
     if(!sp||!dp)continue;
-    const st=sp.type||'',dt=dp.type||'';
+    const st=_normSvType(sp.type),dt=_normSvType(dp.type);
     if(st!==dt){
       errors.push({type:'type',msg:`Type mismatch: ${c.srcPort} ${st||'wire'} ↔ ${c.dstPort} ${dt||'wire'} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c});
     }
   }
-  // 4. Interface instance connection count check
+  // 4. Interface instance connection count check ([mica4 P2-16] count non-monitor connections)
   for(const [id,inst] of Object.entries(instances)){
     const ifPorts=inst.ports.filter(p=>p.direction==='interface');
     // Dedup by name (in case of duplicate modport entries from migration)
     const seenMp=new Set();const uniqueIf=ifPorts.filter(p=>{const key=p.name;if(seenMp.has(key))return false;seenMp.add(key);return true;});
     const isIfInst=!!parser.modules[inst.moduleKey]?.isInterface;
     if(isIfInst&&ifPorts.length>0){
-      let connCnt=0;
+      let connCnt=0,nonMonCnt=0;
       for(const p of uniqueIf){
-        connCnt+=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name)).length;
+        const pConns=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name));
+        connCnt+=pConns.length;
+        if(!/monitor/i.test(p.ifModport||p.name||''))nonMonCnt+=pConns.length;
       }
-      if(connCnt!==2){
+      if(nonMonCnt!==2){
         const mpDetails=uniqueIf.map(p=>{
           const cnt=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name)).length;
           return p.name+(cnt>0?`(${cnt})`:'');
@@ -359,13 +365,25 @@ function collectErrors(){
         const relIf=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name));
         const cnt=relIf.length;
         const isIfInst=!!parser.modules[inst.moduleKey]?.isInterface;
-        if(!isIfInst&&cnt===0)errors.push({type:'unconn-in',msg:`Unconnected interface: ${inst.instanceName}.${p.name}`,instId:id,portName:p.name});
+        const tieStr=inst._ties[p.name]||'';
+        if(!isIfInst&&tieStr.startsWith('top:')){
+          errors.push({type:'if-top',severity:'warning',msg:`Top-level SV interface port "${tieStr.slice(4)}" may not be supported by synthesis/LEC/DFT tools; consider unwrapping via Add User Module`,instId:id,portName:p.name});
+        }
+        if(!isIfInst&&cnt===0&&!tieStr)errors.push({type:'unconn-in',msg:`Unconnected interface: ${inst.instanceName}.${p.name}`,instId:id,portName:p.name});
         else if(!isIfInst&&cnt>1){
-          // [mica4 A4 + mica5 P1 #14] Interface array ports allow multiple connections only when slices are distinct & non-overlapping
+          // [mica4 A4 + mica5 P1 #14 + micanew P1 #17] Allow non-overlapping interface array slices OR 1-to-N monitor fanout on scalar interface
           const hasDims=(p.dimensions||[]).length>0;
           const allSliced=hasDims&&relIf.every(c=>c.srcInst===id?!!c.srcSlice:!!c.dstSlice);
           let hasIfOverlap=!allSliced;
-          if(allSliced){
+          if(!hasDims){
+            const nonMonPeers=relIf.filter(c=>{
+              const oid=c.srcInst===id?c.dstInst:c.srcInst;
+              const opn=c.srcInst===id?c.dstPort:c.srcPort;
+              const op=instances[oid]?.getPort(opn);
+              return !/monitor/i.test(op?.ifModport||'');
+            }).length;
+            if(nonMonPeers<=1)hasIfOverlap=false;
+          }else if(allSliced){
             const pParams=inst.getEvalParams();
             const parsedIf=relIf.map(c=>_parseMultiSlice(p,c.srcInst===id?c.srcSlice:c.dstSlice,pParams));
             for(let i=0;i<parsedIf.length&&!hasIfOverlap;i++){
@@ -402,6 +420,17 @@ function collectErrors(){
       }
     }
   }
+  // 7. [mica_wrap 2.2] Wrap JSON portSignature drift check against merged .sv module
+  if(typeof _computePortSignature==='function'){
+    for(const mod of Object.values(parser.modules||{})){
+      if(!mod.isWrap&&mod.wrapMeta?.portSignature){
+        const curSig=_computePortSignature(mod.ports||[]);
+        if(curSig!==mod.wrapMeta.portSignature){
+          errors.push({type:'wrap',severity:'warning',msg:`Wrap JSON out of sync with ${mod.filename} (${mod.name})`});
+        }
+      }
+    }
+  }
   return errors;
 }
 function scanErrors(){
@@ -417,6 +446,7 @@ function scanErrors(){
     {type:'topname',icon:'🔝',label:'Top Name Conflicts'},
     {type:'conn',icon:'⚠',label:'Bad Connections'},
     {type:'if-count',icon:'⚠',label:'Interface Warnings'},
+    {type:'if-top',icon:'⚠',label:'Top-Level Interface Warnings'},
     {type:'multidrv',icon:'⛔',label:'Multi-Driver'},
     {type:'width',icon:'📏',label:'Width Mismatch'},
     {type:'polarity',icon:'⚡',label:'Polarity Warnings'},
@@ -435,20 +465,25 @@ function scanErrors(){
     h+=`<div style="border-bottom:1px solid var(--border);padding:4px 0;cursor:pointer" onclick="document.getElementById(\'${gid}\').style.display=document.getElementById(\'${gid}\').style.display===\'none\'?\'block\':\'none\'">
       ${g.icon} ${g.label} (${items.length})</div>
       <div id="${gid}" style="display:block">`;
+    const roMode=typeof isReadOnlyView==='function'&&isReadOnlyView();
     for(const e of items){
       const idx=errors.indexOf(e);
       let fixBtns='';
-      if(e.type==='polarity'&&e.conn){
+      if(!roMode&&e.type==='polarity'&&e.conn){
         fixBtns=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixInvert('${e.conn.id}')">⚡ Invert (~)</button>`;
-      }else if(e.type==='width'&&e.conn){
-        if(e.srcBits>e.dstBits&&e.dstBits>0){
-          const sl=e.dstBits===1?'[0]':`[${e.dstBits-1}:0]`;
-          fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
-        }else if(e.srcBits<e.dstBits&&!e.conn.dstSlice&&typeof _suggestNextDstSlice==='function'){
-          const nextSl=_suggestNextDstSlice(e.conn);
-          if(nextSl)fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixDstSlice('${e.conn.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
+      }else if(!roMode&&e.type==='width'&&e.conn){
+        const spObj=instances[e.conn.srcInst]?.getPort(e.conn.srcPort);
+        const dpObj=instances[e.conn.dstInst]?.getPort(e.conn.dstPort);
+        if(spObj?.direction!=='interface'&&dpObj?.direction!=='interface'){
+          if(e.srcBits>e.dstBits&&e.dstBits>0){
+            const sl=e.dstBits===1?'[0]':`[${e.dstBits-1}:0]`;
+            fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
+          }else if(e.srcBits<e.dstBits&&!e.conn.dstSlice&&typeof _suggestNextDstSlice==='function'){
+            const nextSl=_suggestNextDstSlice(e.conn);
+            if(nextSl)fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixDstSlice('${e.conn.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;
+          }
+          fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSplice('${e.conn.id}')">🎨 Splice Adapter</button>`;
         }
-        fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSplice('${e.conn.id}')">🎨 Splice Adapter</button>`;
       }
       h+=`<div style="padding:2px 0 2px 16px;font-size:10px;cursor:pointer;color:${e.severity==='warning'?'var(--warning)':''}" onclick="event.stopPropagation();_focusScanError(${idx})" title="Click to focus">
         ${escHtml(e.msg)}${fixBtns}</div>`;
@@ -470,7 +505,11 @@ function _focusScanError(index){
     const ref=(e.ids||[])[0]||e.instId||'';
     if(String(ref).startsWith('wrap:')){
       selectedWrapper=wrappers.find(w=>w.id===String(ref).slice(5))||null;
-      selectedId=null;multiSelected.clear();renderWrappers();updateProps();
+      selectedId=null;selectedConnId=null;multiSelected.clear();
+      document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
+      document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
+      if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
+      renderWrappers();renderAllConnectionsRaf();updateProps();
     }else{
       const id=String(ref).replace(/^inst:/,'');
       if(instances[id]){selectInstanceQuiet(id);focusSourceQuiet(id);centerOnInstance(id);}

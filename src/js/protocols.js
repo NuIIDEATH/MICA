@@ -432,16 +432,16 @@ const PROTOCOL_DEFS = {
     hwrite:   '1',    hwdata:   'D',    hwstrb:   'D/8',
     hauser:   'U',    hwuser:   'U',
     // Subordinate→Manager
-    hrdata:   'D',    hready:   '1',    hresp:     1,
-    hexokay:  '1',    hruser:   'U',    hbuser:    'U',
+    hrdata:   'D',    hready:   '1',    hreadyout: '1',   hresp:     1,
+    hsel:     '1',    hexokay:  '1',    hruser:   'U',    hbuser:    'U',
     // Global
     hclk:     '1',    hclken:   '1',    hresetn:   '1',
   },
   required: ['haddr','hburst','hsize','htrans','hwrite','hwdata','hrdata','hready','hresp','hclk','hresetn'],
-  optional: ['hmastlock', 'hprot', 'hnonsec', 'hexcl', 'hmaster', 'hwstrb', 'hauser', 
+  optional: ['hsel', 'hreadyout', 'hmastlock', 'hprot', 'hnonsec', 'hexcl', 'hmaster', 'hwstrb', 'hauser', 
              'hwuser', 'hexokay', 'hruser', 'hbuser', 'hclken'],
-  masterOuts: new Set(['haddr','hburst','hmastlock','hprot','hsize','hnonsec','hexcl','hmaster','htrans','hwrite','hwdata','hwstrb','hauser','hwuser']),
-  slaveOuts: new Set(['hrdata','hready','hresp','hexokay','hruser','hbuser']),
+  masterOuts: new Set(['hsel','haddr','hburst','hmastlock','hprot','hsize','hnonsec','hexcl','hmaster','htrans','hwrite','hwdata','hwstrb','hauser','hwuser']),
+  slaveOuts: new Set(['hrdata','hready','hreadyout','hresp','hexokay','hruser','hbuser']),
   minMatch: 0.35,
 },
 
@@ -1189,8 +1189,8 @@ const PROTOCOL_DEFS = {
   desc: 'RMII v1.0 — Reduced MII (IEEE 802.3, 4-bit, single clock)',
   global: ['ref_clk'],
   width: {
-    ref_clk: '1', tx_en: '1', txd: 4,
-    crs_dv: '1', rxd: 4, rx_er: '1',
+    ref_clk: '1', tx_en: '1', txd: 2,
+    crs_dv: '1', rxd: 2, rx_er: '1',
   },
   required: ['ref_clk','tx_en','txd','crs_dv','rxd'],
   optional: ['rx_er'],
@@ -1282,11 +1282,11 @@ const PROTOCOL_DEFS = {
     tx: '1', rx: '1', rts: '1', cts: '1',
     dtr: '1', dsr: '1', dcd: '1', ri: '1',
   },
-  required: ['tx','rx','rts','cts'],
-  optional: ['dtr', 'dsr', 'dcd', 'ri'],
+  required: ['tx','rx'],
+  optional: ['rts','cts','dtr', 'dsr', 'dcd', 'ri'],
   masterOuts: new Set(['tx','rts','dtr']),
   slaveOuts: new Set(['rx','cts','dsr','dcd','ri']),
-  minMatch: 0.60,
+  minMatch: 0.50,
 },
 
 'SMBus': {

@@ -3,13 +3,25 @@
 // ============================================================
 document.getElementById('btn-toggle-all-groups').addEventListener('click',()=>{
   const ids=Object.keys(instances);if(ids.length===0)return;
-  const anyExpanded=Object.values(instances).some(i=>i.portGroups.some(g=>!g._collapsed));
+  const anyExpanded=Object.values(instances).some(i=>
+    i.portGroups.some(g=>!g._collapsed)
+    ||(i.clocks?.length>0&&!i._clkCollapsed)
+    ||(i.resets?.length>0&&!i._rstCollapsed)
+  );
   const hasActiveBusWaypoint=(instId,groupName)=>[...document.querySelectorAll('.waypoint-dot')]
     .some(dot=>dot._busSrc===instId&&dot._busGrp===groupName);
   for(const [id,inst] of Object.entries(instances)){
     for(const g of inst.portGroups){
       if(anyExpanded&&hasActiveBusWaypoint(id,g.name))continue;
       g._collapsed=anyExpanded;
+    }
+    if(inst.clocks?.length>0){
+      inst._clkCollapsed=anyExpanded;
+      if(inst.clockGroups)for(const cg of inst.clockGroups)cg._collapsed=anyExpanded;
+    }
+    if(inst.resets?.length>0){
+      inst._rstCollapsed=anyExpanded;
+      if(inst.resetGroups)for(const rg of inst.resetGroups)rg._collapsed=anyExpanded;
     }
   }
   const btn=document.getElementById('btn-toggle-all-groups');
@@ -46,7 +58,6 @@ function showAbout(){
       <p style="font-size:10px;color:#888;margin:0 0 8px">This software uses the following open-source packages. We acknowledge the contributions of the following projects:</p>
       <div style="display:flex;flex-direction:column;gap:6px">
         <div style="font-size:10px;color:var(--text);display:flex;align-items:center;gap:8px"><span style="background:var(--success);color:#fff;font-size:9px;padding:1px 6px;border-radius:3px;flex-shrink:0">MIT</span><span>fflate 0.8.2 © 2020 Arjun Barrett</span></div>
-        <div style="font-size:10px;color:var(--text);display:flex;align-items:center;gap:8px"><span style="background:var(--success);color:#fff;font-size:9px;padding:1px 6px;border-radius:3px;flex-shrink:0">MIT</span><span>webcola 3.4.0 © 2015 Monash University</span></div>
         <div style="font-size:10px;color:var(--text);display:flex;align-items:center;gap:8px"><span style="background:var(--success);color:#fff;font-size:9px;padding:1px 6px;border-radius:3px;flex-shrink:0">MIT</span><span>Prism.js 1.29.0 © 2012 Lea Verou</span></div>
         <div style="font-size:10px;color:var(--text);display:flex;align-items:center;gap:8px"><span style="background:var(--success);color:#fff;font-size:9px;padding:1px 6px;border-radius:3px;flex-shrink:0">MIT</span><span>Prism One Dark theme — prism-themes</span></div>
       </div>

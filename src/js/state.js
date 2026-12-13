@@ -5,8 +5,10 @@ let instances={}; let connections=[]; let selectedId=null;
 let multiSelected=new Set(); let selectedConnId=null; // single connection selection for deletion
 let zoom=1, panX=0, panY=0; let nextId=1; let wrappers=[],selectedWrapper=null;
 let wrapperIdCounter=0;
+function _allocWrapId(){let cid;do{cid='wrap_'+(wrapperIdCounter++);}while(wrappers.some(x=>x.id===cid));return cid;}
 let userModuleIdx=0;
 function addWrapperBox(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   saveSnapshot();
   rebuildWrapperHierarchy(); // ensure parent relationships and sizes are current
   const selIds=getSelectedIds();
@@ -67,7 +69,7 @@ function addWrapperBox(){
     h=Math.max(80,bottom-y);
   }
   const wObj={
-    id:'wrap_'+(wrapperIdCounter++),
+    id:_allocWrapId(),
     name:'wrapper_'+wrapperIdCounter,
     instanceName:'u_wrapper_'+wrapperIdCounter,
     x,y,w,h,
@@ -85,6 +87,7 @@ function addWrapperBox(){
   logMsg(`Added wrapper: ${wObj.instanceName} (${selIds.size} inst)`);
 }
 function toggleWrapperCollapse(wid){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w)return;
   saveSnapshot();
   w.collapsed=!w.collapsed;
@@ -119,21 +122,25 @@ function renderWrappers(){
       }
       bodyHtml=`<div class="wrapper-bbox-body">${rowsHtml}</div>`;
     }
-    div.innerHTML=`<div class="wrapper-header"><span class="wrapper-collapse" onclick="event.stopPropagation();toggleWrapperCollapse('${w.id}')" title="Collapse/Expand black-box" style="cursor:pointer;margin-right:4px;font-size:10px">${w.collapsed?'▶':'▼'}</span><span class="wrapper-name" contenteditable="true">${escHtml(w.instanceName)}</span><span class="wrapper-type" contenteditable="true">${escHtml(w.name)}</span><span style="font-size:9px;color:#666;margin-left:4px">${wrapperTotalInsts(w)} inst</span><span style="font-size:11px;color:#888;cursor:pointer;margin-left:4px;padding:1px 3px;border-radius:3px;line-height:1" class="wrapper-sel-all" onmouseover="this.style.background='rgba(97,175,239,.15)';this.style.color='var(--accent)'" onmouseout="this.style.background='transparent';this.style.color='#888'" onclick="event.stopPropagation();selectAllInWrapper('${w.id}',event.ctrlKey||event.metaKey)" title="Select all (Ctrl+click to add)">🎯</span><span class="wrapper-del" title="Delete wrapper">&times;</span></div>
+    const ro=typeof isReadOnlyView==='function'&&isReadOnlyView();
+    div.innerHTML=`<div class="wrapper-header"><span class="wrapper-collapse" onclick="event.stopPropagation();toggleWrapperCollapse('${w.id}')" title="Collapse/Expand black-box" style="cursor:pointer;margin-right:4px;font-size:10px">${w.collapsed?'▶':'▼'}</span><span class="wrapper-name"${ro?'':' contenteditable="true"'}>${escHtml(w.instanceName)}</span><span class="wrapper-type"${ro?'':' contenteditable="true"'}>${escHtml(w.name)}</span><span style="font-size:9px;color:#666;margin-left:4px">${wrapperTotalInsts(w)} inst</span><span style="font-size:11px;color:#888;cursor:pointer;margin-left:4px;padding:1px 3px;border-radius:3px;line-height:1" class="wrapper-sel-all" onmouseover="this.style.background='rgba(97,175,239,.15)';this.style.color='var(--accent)'" onmouseout="this.style.background='transparent';this.style.color='#888'" onclick="event.stopPropagation();selectAllInWrapper('${w.id}',event.ctrlKey||event.metaKey)" title="Select all (Ctrl+click to add)">🎯</span>${ro?'':'<span class="wrapper-del" title="Delete wrapper">&times;</span>'}</div>
       ${bodyHtml}
-      ${w.collapsed?'':'<div class="wrapper-resize-se"></div><div class="wrapper-resize-sw"></div><div class="wrapper-resize-ne"></div><div class="wrapper-resize-nw"></div>'}`;
+      ${(w.collapsed||ro)?'':'<div class="wrapper-resize wrapper-resize-se"></div><div class="wrapper-resize wrapper-resize-sw"></div><div class="wrapper-resize wrapper-resize-ne"></div><div class="wrapper-resize wrapper-resize-nw"></div>'}`;
     // Click to select wrapper
     div.addEventListener('mousedown',e=>{
       if(e.target.closest('.wrapper-del')||e.target.closest('.wrapper-name')||e.target.closest('.wrapper-type')||e.target.closest('.wrapper-resize')||e.target.closest('.wrapper-sel-all')||e.target.closest('.wrapper-collapse'))return;
       selectedWrapper=w;
-      selectedId=null;multiSelected.clear();
+      selectedId=null;selectedConnId=null;multiSelected.clear();
       document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
-      updateProps();
+      document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
+      if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
+      renderAllConnectionsRaf();updateProps();
     });
     // Blur handlers for both fields
     div.querySelector('.wrapper-name').addEventListener('blur',()=>{
       const nn=div.querySelector('.wrapper-name').textContent.trim();
-      if(nn&&nn!==w.instanceName){saveSnapshot();w.instanceName=nn;}
+      if(!nn||nn===w.instanceName)return;
+      saveSnapshot();w.instanceName=nn;
       renderWrappers();updateProps();
     });
     div.querySelector('.wrapper-type').addEventListener('blur',()=>{
@@ -150,14 +157,17 @@ function renderWrappers(){
     hdr.addEventListener('mousedown',e=>{
       if(e.target.closest('.wrapper-del')||e.target.closest('.wrapper-name')||e.target.closest('.wrapper-type')||e.target.closest('.wrapper-resize')||e.target.closest('.wrapper-sel-all')||e.target.closest('.wrapper-collapse'))return;
       e.stopPropagation();e.preventDefault();
-      selectedWrapper=w;selectedId=null;multiSelected.clear();
+      selectedWrapper=w;selectedId=null;selectedConnId=null;multiSelected.clear();
       document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
-      updateProps();
+      document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
+      if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
+      renderAllConnectionsRaf();updateProps();
+      if(ro)return;
       dragInfo={type:'wrapper',wrapper:w,startSX:e.clientX,startSY:e.clientY,origX:w.x,origY:w.y};
       initWrapperDrag(w,dragInfo);
     });
     // Delete
-    div.querySelector('.wrapper-del').addEventListener('click',e=>{
+    div.querySelector('.wrapper-del')?.addEventListener('click',e=>{
       e.stopPropagation();deleteWrapper(w);
     });
     // Resize handles
@@ -166,7 +176,11 @@ function renderWrappers(){
         e.stopPropagation();e.preventDefault();
         dragInfo={type:'wrapper-resize',wrapper:w,startSX:e.clientX,startSY:e.clientY,origX:w.x,origY:w.y,origW:w.w,origH:w.h,handle:handle.className};
         dragInfo._snapshotTaken=false;dragInfo._didMove=false;
-        selectedWrapper=w;selectedId=null;multiSelected.clear();updateProps();
+        selectedWrapper=w;selectedId=null;selectedConnId=null;multiSelected.clear();
+        document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
+        document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
+        if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
+        renderAllConnectionsRaf();updateProps();
       });
     });
     instancesLayer.appendChild(div);
@@ -191,7 +205,9 @@ function selectAllInWrapper(wid,additive){
   toast(`Selected ${arr.length} instance(s)`+(additive?' (added)':''),'info');
 }
 function deleteWrapper(w){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   saveSnapshot();
+  if(selectedWrapper&&selectedWrapper.id===w.id)selectedWrapper=null;
   // Move instances out to top level
   for(const id of w.instances){} // instances stay
   // Reassign children to parent or top level
@@ -221,6 +237,7 @@ function rebuildWrapperHierarchy(){
   const sorted=[...wrappers].sort((a,b)=>(b.w*b.h)-(a.w*a.h));
   for(const w of sorted){
     const wSet=new Set([...w.instances]);
+    if(wSet.size===0){w.parent=null;continue;}
     let best=null,bestSize=Infinity;
     for(const ow of wrappers){
       if(ow.id===w.id)continue;
@@ -382,6 +399,7 @@ function captureState(opts={}){
 }
 let _isDirty=false;
 function saveSnapshot(opts={}){
+  if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
   const snap=captureState(opts);
   undoStack.push(snap);redoStack=[];
   if(undoStack.length>MAX_UNDO)undoStack.shift();
@@ -409,7 +427,7 @@ function _restoreSnapshot(snap){
   if(typeof clearAllWaypoints==='function')clearAllWaypoints();
   if(!snap){
     // Empty state
-    instancesLayer.querySelectorAll('.instance').forEach(d=>d.remove());
+    [instancesLayer,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
     instances={};connections=[];nextId=1;connIdCounter=0;instHueCounter=0;
     wrappers=[];wrapperIdCounter=0;
     selectedId=null;multiSelected.clear();selectedConnId=null;
@@ -417,7 +435,7 @@ function _restoreSnapshot(snap){
     return;
   }
     // Clear DOM
-  instancesLayer.querySelectorAll('.instance').forEach(d=>d.remove());
+  [instancesLayer,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   // Restore wrappers
   wrappers=(snap.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
@@ -476,4 +494,232 @@ function updateUndoButtons(){
   const ub=document.getElementById('btn-undo'),rb=document.getElementById('btn-redo');
 if(ub){ub.style.opacity=undoStack.length>0?'1':'0.4';ub.dataset.tip=`Undo (Ctrl+Z) — ${undoStack.length} steps`;}
 if(rb){rb.style.opacity=redoStack.length>0?'1':'0.4';rb.dataset.tip=`Redo (Ctrl+Y) — ${redoStack.length} steps`;}
+}
+// ============================================================
+// [mica_wrap 2.4 & 2.5] READ-ONLY DRILL-DOWN & UNPACK TO LOCAL WRAPPER
+// ============================================================
+let _viewStack=[];
+function isReadOnlyView(){return _viewStack.length>0;}
+function guardReadOnly(){if(isReadOnlyView()){if(typeof toast==='function')toast('Read-only view — press Esc to return','info');return true;}return false;}
+function _renderDrillBreadcrumb(){
+  const bar=document.getElementById('drill-breadcrumb');
+  if(!bar)return;
+  if(_viewStack.length===0){bar.style.display='none';bar.innerHTML='';return;}
+  const trail=[_viewStack[0].label,..._viewStack.slice(1).map(v=>v.label),_viewStack[_viewStack.length-1].childLabel];
+  const topInstId=_viewStack[_viewStack.length-1].instId;
+  const canUnpack=_viewStack.length===1&&!!topInstId;
+  bar.style.display='flex';
+  bar.innerHTML=`<span>${trail.map(t=>escHtml(t)).join(' › ')} <b>(Read-Only)</b></span>
+    <button class="mica-btn sm" onclick="exitWrapDrillDown()">← Back</button>
+    ${canUnpack?`<button class="mica-btn sm accent" onclick="exitWrapDrillDown();unpackWrapToLocal('${escHtml(topInstId)}')">🔓 Unpack to Local Wrapper</button>`:''}`;
+}
+function enterWrapDrillDown(instId){
+  const inst=instances[instId];
+  const mod=inst?parser.modules[inst.moduleKey]:null;
+  if(!inst||!mod?.wrapData){if(typeof toast==='function')toast('No Wrap JSON attached to this module','info');return;}
+  const parentFrame={
+    instId,
+    label:_viewStack.length===0?(confTopName||'soc_top'):_viewStack[_viewStack.length-1].childLabel,
+    childLabel:inst.instanceName,
+    payload:_buildWorkspacePayload(true),
+    undoStack:[...undoStack],
+    redoStack:[...redoStack],
+    pbeRules:typeof matcher!=='undefined'&&matcher?.captureRules?matcher.captureRules():null,
+    isDirty:_isDirty
+  };
+  _viewStack.push(parentFrame);
+  loadWorkspaceFromObject(JSON.parse(JSON.stringify(mod.wrapData)));
+  undoStack=[];redoStack=[];_isDirty=false;
+  updateUndoButtons();
+  _renderDrillBreadcrumb();
+  if(typeof toast==='function')toast(`Inspecting ${inst.instanceName} (Read-Only) — press Esc to return`,'info');
+}
+function exitWrapDrillDown(){
+  if(_viewStack.length===0)return;
+  const frame=_viewStack.pop();
+  loadWorkspaceFromObject(frame.payload);
+  undoStack=frame.undoStack;redoStack=frame.redoStack;_isDirty=frame.isDirty;
+  if(frame.pbeRules&&typeof matcher!=='undefined'&&matcher?.restoreRules)matcher.restoreRules(frame.pbeRules);
+  updateUndoButtons();
+  _renderDrillBreadcrumb();
+}
+function unpackWrapToLocal(instId){
+  if(guardReadOnly())return null;
+  const inst=instances[instId];
+  const mod=inst?parser.modules[inst.moduleKey]:null;
+  if(!inst||!mod?.wrapData){if(typeof toast==='function')toast('Cannot unpack: no Wrap JSON','error');return null;}
+  const wd=JSON.parse(JSON.stringify(mod.wrapData));
+  saveSnapshot({includeParser:true});
+  // 1. Merge child modules, sourceFiles, defines & packages (remap colliding __user__:: keys)
+  const modKeyRemap={};
+  for(const [k,m] of Object.entries(wd.modules||{})){
+    if(k.startsWith('__user__::')&&parser.modules[k]){
+      let nn=m.name+'_u',idx=1;
+      while(parser.modules['__user__::'+nn])nn=m.name+'_u'+(++idx);
+      const nk='__user__::'+nn;
+      parser.modules[nk]={...m,name:nn,key:nk};
+      modKeyRemap[k]=nk;
+    }else if(!parser.modules[k]){
+      parser.modules[k]=m;
+    }
+  }
+  for(const [fn,code] of Object.entries(wd.sourceFiles||{})){if(!parser.sourceFiles[fn])parser.sourceFiles[fn]=code;}
+  if(wd.parserDefines)Object.assign(parser.defines,wd.parserDefines);
+  if(wd.parserPackages)Object.assign(parser.packages||{},wd.parserPackages);
+  // 2. Instantiate child instances with remapped unique IDs and offset positions
+  const idMap={};
+  const newInstIds=[];
+  const childInsts=Object.values(wd.instances||{});
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const d of childInsts){if(d.x<minX)minX=d.x;if(d.y<minY)minY=d.y;if(d.x>maxX)maxX=d.x;if(d.y>maxY)maxY=d.y;}
+  if(!isFinite(minX)){minX=0;minY=0;maxX=240;maxY=160;}
+  const ox=inst.x-minX+30,oy=inst.y-minY+40;
+  for(const d of childInsts){
+    const mk=modKeyRemap[d.moduleKey]||d.moduleKey;
+    const md=parser.modules[mk];if(!md)continue;
+    const ni=new Instance(md,d.x+ox,d.y+oy);
+    idMap[d.id]=ni.id;
+    let baseName=d.instanceName||ni.instanceName;
+    if(Object.values(instances).some(x=>x.instanceName===baseName)){
+      let k=1;while(Object.values(instances).some(x=>x.instanceName===baseName+'_'+k))k++;
+      baseName=baseName+'_'+k;
+    }
+    const cleanTies=JSON.parse(JSON.stringify(d._ties||{}));
+    const cleanTiesKind=JSON.parse(JSON.stringify(d._tiesKind||{}));
+    // Clear old internal top: ties so unconnected ports are not promoted to parent top
+    for(const [pn,tv] of Object.entries(cleanTies)){
+      if(typeof tv==='string'&&tv.startsWith('top:')){delete cleanTies[pn];delete cleanTiesKind[pn];}
+    }
+    Object.assign(ni,{
+      moduleKey:mk,moduleName:md.name,
+      instanceName:baseName,params:JSON.parse(JSON.stringify(d.params||{})),
+      portGroups:JSON.parse(JSON.stringify(d.portGroups||[])),
+      clocks:[...(d.clocks||[])],resets:[...(d.resets||[])],
+      clockGroups:d.clockGroups?JSON.parse(JSON.stringify(d.clockGroups)):null,
+      resetGroups:d.resetGroups?JSON.parse(JSON.stringify(d.resetGroups)):null,
+      ungroupedPorts:[...(d.ungroupedPorts||[])],
+      _ties:cleanTies,_tiesKind:cleanTiesKind,
+      _exposeTop:{},
+      _dstDefaultFill:{...(d._dstDefaultFill||{})},
+      _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
+      _userContent:d._userContent
+    });
+    if(Array.isArray(d.ports))ni.ports=JSON.parse(JSON.stringify(d.ports));
+    ni.invalidateMeta?.();
+    instances[ni.id]=ni;
+    newInstIds.push(ni.id);
+  }
+  // 3. Recreate internal connections
+  for(const c of (wd.connections||[])){
+    const sId=idMap[c.srcInst],dId=idMap[c.dstInst];
+    if(sId&&dId)addConnection(sId,c.srcPort,dId,c.dstPort,{skipSnapshot:true,srcSlice:c.srcSlice,dstSlice:c.dstSlice,invert:c.invert,netName:c.netName});
+  }
+  // 4. Reconnect external connections & migrate parent _ties via wrapMeta.pinMap
+  const extConns=connections.filter(c=>c.srcInst===instId||c.dstInst===instId);
+  const pinMap=mod.wrapMeta?.pinMap||{};
+  const oldInstNameMap=new Map(childInsts.map(d=>[d.instanceName,idMap[d.id]]));
+  for(const ec of extConns){
+    const isSrc=ec.srcInst===instId;
+    const topPort=isSrc?ec.srcPort:ec.dstPort;
+    for(const ref of (pinMap[topPort]||[])){
+      const [cName,cPort]=ref.split('.');
+      const targetId=oldInstNameMap.get(cName);
+      if(!targetId||!cPort)continue;
+      if(isSrc)addConnection(targetId,cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,srcSlice:ec.srcSlice,dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
+      else addConnection(ec.srcInst,ec.srcPort,targetId,cPort,{skipSnapshot:true,srcSlice:ec.srcSlice,dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
+    }
+  }
+  for(const [topPort,tv] of Object.entries(inst._ties||{})){
+    if(!tv)continue;
+    for(const ref of (pinMap[topPort]||[])){
+      const [cName,cPort]=ref.split('.');
+      const targetId=oldInstNameMap.get(cName);
+      if(!targetId||!cPort||!instances[targetId])continue;
+      const tInst=instances[targetId];
+      const tPort=tInst.getPort(cPort);
+      const isWiredOut=tPort?.direction==='output'&&connections.some(c=>(c.srcInst===targetId&&c.srcPort===cPort)||(c.dstInst===targetId&&c.dstPort===cPort));
+      if(typeof tv==='string'&&tv.startsWith('top:')&&isWiredOut){
+        if(!tInst._exposeTop)tInst._exposeTop={};
+        tInst._exposeTop[cPort]=tv.slice(4);
+      }else{
+        tInst._ties[cPort]=tv;
+        if(inst._tiesKind?.[topPort])tInst._tiesKind[cPort]=inst._tiesKind[topPort];
+      }
+    }
+  }
+  for(const [topPort,expName] of Object.entries(inst._exposeTop||{})){
+    if(!expName)continue;
+    for(const ref of (pinMap[topPort]||[])){
+      const [cName,cPort]=ref.split('.');
+      const targetId=oldInstNameMap.get(cName);
+      if(!targetId||!cPort||!instances[targetId])continue;
+      if(!instances[targetId]._exposeTop)instances[targetId]._exposeTop={};
+      instances[targetId]._exposeTop[cPort]=expName;
+    }
+  }
+  // 5. Remove original Wrap instance, preserve outer wrapper membership, and create deduplicated local Wrapper
+  const containingWrappers=wrappers.filter(ow=>ow.instances?.has(instId));
+  let outerParentId=null;
+  if(containingWrappers.length>0){
+    const wDepth=ow=>{let d=0,cur=ow,seen=new Set();while(cur&&cur.parent&&!seen.has(cur.id)){seen.add(cur.id);d++;cur=wrappers.find(x=>x.id===cur.parent);}return d;};
+    containingWrappers.sort((a,b)=>wDepth(b)-wDepth(a));
+    outerParentId=containingWrappers[0].id;
+    for(const ow of containingWrappers){
+      ow.instances.delete(instId);
+      for(const nid of newInstIds)ow.instances.add(nid);
+    }
+  }
+  if(typeof waypoints!=='undefined'){for(let i=waypoints.length-1;i>=0;i--)if(waypoints[i].srcInstId===instId&&typeof deleteWaypoint==='function')deleteWaypoint(waypoints[i]);}
+  if(selectedConnId&&extConns.some(ec=>ec.id===selectedConnId))selectedConnId=null;
+  connections=connections.filter(c=>c.srcInst!==instId&&c.dstInst!==instId);
+  delete instances[instId];
+  if(selectedId===instId)selectedId=null;
+  multiSelected.delete(instId);
+  const usedModNames=new Set([...Object.values(parser.modules||{}).map(m=>m.name),...wrappers.map(x=>x.name)]);
+  let wModName=mod.name;
+  if(usedModNames.has(wModName)){wModName=mod.name+'_local';let k=1;while(usedModNames.has(wModName))wModName=mod.name+'_local'+(++k);}
+  usedModNames.add(wModName);
+  const wid=_allocWrapId();
+  const wParams=JSON.parse(JSON.stringify(mod.wrapMeta?.params||[])).map(p=>({...p,default:inst.params?.[p.name]??p.default??p.value??'1',value:inst.params?.[p.name]??p.value??p.default??'1'}));
+  const w={
+    id:wid,name:wModName,instanceName:inst.instanceName,parent:outerParentId,
+    x:inst.x,y:inst.y,w:Math.max(360,(maxX-minX)+300),h:Math.max(240,(maxY-minY)+200),
+    instances:new Set(newInstIds),collapsed:false,portRenames:{},params:wParams
+  };
+  wrappers.push(w);
+  const wIdMap={};
+  const addedChildWrappers=[];
+  for(const cw of (wd.wrappers||[])){
+    const nwid=_allocWrapId();
+    wIdMap[cw.id]=nwid;
+    let cwName=cw.name||'sub_wrap';
+    if(usedModNames.has(cwName)){let k=1;while(usedModNames.has(cwName+'_local'+(k>1?k:'')))k++;cwName=cwName+'_local'+(k>1?k:'');}
+    usedModNames.add(cwName);
+    const nw={
+      id:nwid,name:cwName,instanceName:cw.instanceName,parent:cw.parent||wid,
+      x:(cw.x||0)+ox,y:(cw.y||0)+oy,w:cw.w||240,h:cw.h||160,
+      instances:new Set((cw.instances||[]).map(oid=>idMap[oid]).filter(Boolean)),
+      collapsed:!!cw.collapsed,portRenames:{...(cw.portRenames||{})},params:JSON.parse(JSON.stringify(cw.params||[]))
+    };
+    wrappers.push(nw);
+    addedChildWrappers.push(nw);
+  }
+  for(const nw of addedChildWrappers){if(wIdMap[nw.parent])nw.parent=wIdMap[nw.parent];}
+  rebuildWrapperHierarchy();
+  for(const nid of newInstIds)instances[nid]?.invalidateMeta?.();
+  if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
+  refreshConnectionWarnings();
+  refreshModuleList();updateBottomSource();
+  renderAllInstances();renderAllConnectionsRaf();updateProps();
+  if(typeof toast==='function')toast(`Unpacked "${inst.instanceName}" to local Wrapper "${wModName}" (${newInstIds.length} inst)`,'success');
+  if(typeof logMsg==='function')logMsg(`Unpacked Wrap ${inst.instanceName} → local Wrapper ${wModName}`);
+  return w;
+}
+if(typeof document!=='undefined'){
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&isReadOnlyView()){
+      if(document.getElementById('quick-find-bar')||document.querySelector('.modal-overlay'))return;
+      e.preventDefault();e.stopImmediatePropagation();exitWrapDrillDown();
+    }
+  },true);
 }

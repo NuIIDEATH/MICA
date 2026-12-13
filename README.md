@@ -26,47 +26,53 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **📦 Wrapper / Sub-Module Creation** — Select instances and wrap them into a hierarchical sub-module. Wrappers support black-box collapse, custom boundary port renaming (`portRenames`), and per-wrapper parameters.
 
-- **🔎 Global Quick Find (`Ctrl+F`) & Wire Visibility Filter** — Jump to any instance port, top port, or custom net with `Ctrl+F`; filter canvas wires by `All` / `Hide Clk/Rst` / `Selected Only`.
+- **🔎 Global Quick Find (`Ctrl+F`), Selection Spotlight & `Clk/Rst` Net Stubs** — Jump to any instance port, top port, or custom net with `Ctrl+F`; configure `Selection Focus` (`Dim unrelated` / `Off` / `Hide unrelated`) and `Clk/Rst Wires` (`Net Stubs` with Hover-to-Peek / `Dimmed` / `Normal`) under `Conf → Display`.
 
 - **🔝 Top Ports Manager & Tee-to-Top** — Manage all top-level ports in one table (shared inputs, bulk rename, jump-to-pin) and expose already-wired outputs to top (`assign top_out = wire;`).
 
 - **🧩 User-Defined Modules** — Create custom modules with arbitrary ports on the fly (including `AND`/`OR`/`MUX`/`Concat` templates). Drop ports onto existing connections to splice modules inline.
 
-- **📤 Multi-Format & Parameterized Export** — Export to a single Verilog/SystemVerilog file or ZIP package with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, `package` parameter resolution, unpacked/interface array slicing, `Preview RTL`, and pre-export blocking error gate.
+- **🔌 SystemVerilog `interface` Direct Connect & Unwrap** — Connect complementary `modport` ports directly on the canvas with automatic LCA implicit instantiation, top-level `interface` synthesis warnings, and one-click `Add User` single/dual-side unwrap into flat port groups.
 
-- **📊 CSV / TSV Batch Netlist & Multi-Select Batch Properties** — Bulk import/export connections via CSV or Excel TSV with Dry-Run validation; select multiple instances to align/distribute, edit common parameters, or batch-tie ports by RegExp.
+- **📦 Unified `.mica.json` Wrap & Read-Only Drill-Down** — Export defaults to `<top>.zip` bundling `*.sv` + dual-purpose `<top>.mica.json`. Drop `.mica.json` onto the sidebar to instantiate as a Wrap module with `JSON` badges, Pin-Through hover tooltips, read-only hierarchy drill-down with `Source RTL` viewing (`Esc` to return), and one-click `Unpack to Local Wrapper`.
 
-- **💾 Local Autosave Draft & OS Drag-and-Drop** — Debounced `localStorage` autosave with `beforeunload` guard and startup restore prompt; drop `.v/.sv/.vh/.svh` RTL files or `.json` workspaces directly onto the sidebar.
+- **📤 SystemVerilog & ZIP Export** — Export to a `<top>.zip` (`*.sv` + `.mica.json`) or single `.sv` file with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, `package` parameter resolution, unpacked/interface array slicing, `Preview RTL`, `Export Wrapper`, and pre-export blocking error gate.
+
+- **📊 CSV / TSV Batch Netlist & Multi-Select Interconnect Workbench** — Bulk import/export connections via CSV or Excel TSV (including same-instance self-loops) with Dry-Run validation; select multiple instances to align/distribute without overlap, inspect/stage cross-module connections, toggle `🏷 Tied` visibility in `🧶 Unconnected Ports`, batch-tie ports from the unified pool, and edit common parameters.
+
+- **💾 Local Autosave Draft & OS Drag-and-Drop** — Debounced `localStorage` autosave with `beforeunload` guard and startup restore prompt; drop `.v/.sv/.vh/.svh` RTL or `.mica.json` Wrap files directly onto the sidebar (`+ Files`).
 
 - **✂️ Active-Low Fill & Constant Slices** — Configure `dstSlice` unassigned bits to fill `0` or `1` (active-low buses) and bind constant slices (e.g. `[31:24] = 8'hA5`) with full overlap validation.
 
 - **🎨 Dark & Light Themes** — Full light/dark theme support with persistent configuration. Syntax highlighting (One Dark / One Light) for RTL source viewing.
 
-- **📑 Outline Panel** — Hierarchical tree view of all instances, wrappers, and connections. Click to navigate, expand/collapse wrappers.
+- **📑 Outline Panel** — Hierarchical tree view of all instances, wrappers, and nested Wrap JSON subsystems. Click to navigate, filter, and expand/collapse wrappers.
 
 - **↩️ Undo / Redo** — Full undo/redo stack for all operations: instance creation, deletion, movement, connection, grouping, and wrapper changes.
 
-- **🗺️ Minimap** — Live preview minimap with connected-port indicators. Click to navigate.
+- **🗺️ Minimap** — Live viewport preview minimap for canvas navigation.
 
-- **💾 Save / Load** — Export and restore entire workspace as JSON.
+- **💾 Save / Load** — Save and restore entire workspace as JSON (also accepts `.mica.json` files from exported ZIP packages).
 
-- **🔍 Source RTL Viewer** — Click any module to view its original RTL source with syntax highlighting (Prism.js, SystemVerilog/Verilog grammar). Full-text search across loaded files.
+- **🔍 Source RTL Viewer** — Click any module or file to view its original RTL source with syntax highlighting (Prism.js, SystemVerilog/Verilog grammar).
 
-- **⚙️ Configurable** — Configure compile defines, custom protocol definitions, density & layout ratio, top-level naming, and themes.
+- **⚙️ Configurable** — Configure compile defines, custom protocol definitions, layout density & direction (`Left → Right` / `Top → Bottom`), display focus & `Clk/Rst` net stubs, top-level naming, and themes.
 
 - **📋 Tie Values** — Set unconnected input ports to `0`, `1`, top-level, or user-defined values.
 
 - **🔌 Multi-Select & Batch Operations** — Ctrl+click to select multiple instances or modules. Batch drag, auto-group, auto-connect.
 
-- **🚀 Zero Dependencies** — Single-file HTML. Everything inlined: Prism.js, WebCola layout engine, fflate ZIP compression. Works offline after first load.
+- **🤖 Declarative Kernel API (`window.MICA`) & MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including staged `categories` auto-connect, dynamic custom protocols, group batch ops, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs`, `--open` / `--headless`) exposing 8 tools (`mica_status`, `mica_load_files`, `mica_inspect`, `mica_get_instance`, `mica_match_preview`, `mica_apply`, `mica_lint`, `mica_export`). Dormant with zero network activity when opened directly offline.
+
+- **🚀 Zero Dependencies** — Single-file HTML with pure JS recursive Sugiyama layered auto-layout. Everything inlined: Prism.js and fflate ZIP compression. Works offline after first load.
 
 ## 🚀 Quick Start
 
 1. **Open `dist/MICA.html`** in any modern browser (Chrome, Firefox, Edge, Safari).
-2. **Click `+ RTL Files`** to load your Verilog/SystemVerilog source files.
+2. **Click `+ Files`** to load your Verilog/SystemVerilog (`.v/.sv/.vh/.svh`) or Wrap (`.mica.json`) files.
 3. **Drag modules** from the sidebar onto the canvas.
 4. **Auto-group & auto-connect** or manually wire ports.
-5. **Export** to Verilog.
+5. **Export** to SystemVerilog (`.sv` / `.zip` with `.mica.json`).
 
 The published HTML is self-contained and needs no server or runtime installation.
 
@@ -76,6 +82,7 @@ Application source lives under `src/`. CSS and JavaScript are separate files whi
 
 ```bash
 npm run dev      # Serve src/MICA.html at http://127.0.0.1:4173/MICA.html
+npm run mcp      # Start zero-dependency MCP server (supports --port, --open, --src, --headless, --root)
 npm run build    # Inline all CSS/JS into dist/MICA.html
 npm run build:release  # Also replace the root MICA.html
 npm test         # Build, then run Playwright desktop/mobile smoke tests
@@ -88,6 +95,7 @@ npm test         # Build, then run Playwright desktop/mobile smoke tests
 | `src/js/` | Application modules split by responsibility |
 | `src/js/vendor/` | Unmodified third-party browser libraries |
 | `scripts/build.mjs` | Zero-dependency single-file bundler |
+| `scripts/mica-mcp.mjs` | Zero-dependency companion MCP stdio + HTTP/SSE server (not bundled into HTML) |
 | `dist/MICA.html` | Generated standalone release |
 
 ## 📸 Screenshots
@@ -116,8 +124,8 @@ The build order is declared explicitly in `src/MICA.html`. Each script remains a
 - `module` / `endmodule` with ANSI and non-ANSI port declarations
 - `input` / `output` / `inout` ports with `[width-1:0]` ranges
 - `parameter` / `localparam` with default values
-- `interface` with `modport` definitions
-- Nested module declarations
+- `interface` with `modport` definitions, implicit direct connect & array slicing
+- SystemVerilog `package` parameter resolution & `import pkg::*;` header passthrough
 
 ## 📦 Third-Party
 
@@ -125,7 +133,6 @@ The build order is declared explicitly in `src/MICA.html`. Each script remains a
 | ------------------------------------------------------- | ------- | --------------------------- |
 | [Prism.js](https://prismjs.com/)                        | MIT     | RTL syntax highlighting     |
 | [prism-themes](https://github.com/PrismJS/prism-themes) | MIT     | One Dark / One Light themes |
-| [webcola](https://github.com/tgdwyer/WebCola)           | MIT     | Graph layout engine         |
 | [fflate](https://github.com/101arrowz/fflate)           | MIT     | ZIP export compression      |
 
 ## 📄 License

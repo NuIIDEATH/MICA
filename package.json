@@ -5,6 +5,7 @@
   "description": "MICA single-file RTL integration assistant",
   "scripts": {
     "dev": "node scripts/serve.mjs",
+    "mcp": "node scripts/mica-mcp.mjs",
     "build": "node scripts/build.mjs",
     "build:release": "node scripts/build.mjs --out MICA.html",
     "test": "npm run test:matching && npm run test:e2e",

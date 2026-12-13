@@ -188,16 +188,18 @@ class ConnectionMatcher {
         if (existing) existing.hits++;
         else this.sessionRules.templateRules.push({ ...rule, hits: 1 });
       } else if (sToks.length >= 1 && dToks.length >= 1) {
-        const a = sToks[sToks.length - 1], b = dToks[dToks.length - 1];
-        if (a !== b) {
-          const k = a < b ? `${a}|${b}` : `${b}|${a}`;
-          this.sessionRules.localSynonyms[k] = (this.sessionRules.localSynonyms[k] || 0) + 1;
-        }
+        return { synA: sToks[sToks.length - 1], synB: dToks[dToks.length - 1] };
       }
+      return null;
     };
 
-    learnDir(instA, mA, instB, mB);
+    const s1 = learnDir(instA, mA, instB, mB);
     learnDir(instB, mB, instA, mA);
+    // [audit C8] Increment symmetric synonym count ONCE per manual connection so min-support >= 2 is respected
+    if (s1 && s1.synA !== s1.synB) {
+      const k = s1.synA < s1.synB ? `${s1.synA}|${s1.synB}` : `${s1.synB}|${s1.synA}`;
+      this.sessionRules.localSynonyms[k] = (this.sessionRules.localSynonyms[k] || 0) + 1;
+    }
   }
 
   // [D6] Guardrail 1: require min support >= 2 consistent connections
@@ -253,8 +255,19 @@ class ConnectionMatcher {
       const modB = typeof parser !== 'undefined' ? parser.getModule?.(instB.moduleKey) : null;
       const isIfA = !!(modA?.isInterface || instA.isInterface);
       const isIfB = !!(modB?.isInterface || instB.isInterface);
-      if (!isIfA && !isIfB) return { ok: false, reason: 'no_interface_inst' };
       if (isIfA && isIfB) return { ok: false, reason: 'both_interface_inst' };
+      if (!isIfA && !isIfB) {
+        // [mica_wrap 1.2 + micanew P1 #16 + audit C5] Allow complementary modports; block same modport (including monitor<->monitor)
+        if (portA.ifModport && portB.ifModport && portA.ifModport === portB.ifModport) {
+          return { ok: false, reason: 'same_modport' };
+        }
+        const ifType = portA.ifType || portB.ifType || '';
+        const ifDef = ifType && typeof parser !== 'undefined' ? Object.values(parser.modules || {}).find(m => m.isInterface && m.name === ifType) : null;
+        if (ifDef && (ifDef.ports || []).some(p => p.direction !== 'interface')) {
+          return { ok: false, reason: 'if_has_ports' };
+        }
+        return { ok: true };
+      }
       if (portA.ifModport && portB.ifModport && portA.ifModport !== portB.ifModport && (isIfA || isIfB)) {
         return { ok: false, reason: 'modport_mismatch' };
       }
@@ -427,7 +440,13 @@ class ConnectionMatcher {
     if (!gate.ok) return { score: -Infinity, reasons: [gate.reason], warnings: [] };
 
     if (portA.direction === 'interface') {
-      return { score: 90, rawScore: 90, reasons: ['interface_exact'], warnings: [] };
+      // [audit C5] Score SV interfaces using port-name & instance-prefix similarity on top of base 85
+      const tA = new Set(_tokenize(portA.name));
+      const tB = new Set(_tokenize(portB.name));
+      let shared = 0;
+      for (const t of tA) if (tB.has(t) && t.length > 1) shared++;
+      const simBonus = Math.min(10, shared * 3);
+      return { score: 85 + simBonus, rawScore: 85 + simBonus, reasons: ['interface_exact'], warnings: [] };
     }
 
     const mA = ensurePortMeta(portA, instA.getEvalParams?.() || {});
@@ -444,6 +463,14 @@ class ConnectionMatcher {
       const famA = gA.family || (typeof grouper !== 'undefined' ? grouper.protocols[gA.protocol]?.family : gA.protocol);
       const famB = gB.family || (typeof grouper !== 'undefined' ? grouper.protocols[gB.protocol]?.family : gB.protocol);
       const isUartPeer = famA === 'UART' && famB === 'UART';
+      const _CROSS_PAIRS_BY_FAM = {
+        UART: _UART_CROSS_PAIRS,
+        Wishbone: new Set(['wb_dat_o:wb_dat_i', 'wb_dat_i:wb_dat_o']),
+        I2C: new Set(['scl_out:scl_in', 'scl_in:scl_out', 'sda_out:sda_in', 'sda_in:sda_out']),
+        I2S: new Set(['sd_out:sd_in', 'sd_in:sd_out']),
+        GPIO: new Set(['gpio_o:gpio_i', 'gpio_i:gpio_o']),
+      };
+      const famCross = _CROSS_PAIRS_BY_FAM[famA];
       const roleCompat = isUartPeer || !gA.role || !gB.role || gA.role !== gB.role || gA.role === 'monitor' || gB.role === 'monitor';
       if (famA && famA === famB && roleCompat) {
         const sigA = gA.sigMap?.[portA.name] || (typeof grouper !== 'undefined' && grouper.protocols[gA.protocol]
@@ -451,16 +478,16 @@ class ConnectionMatcher {
         const sigB = gB.sigMap?.[portB.name] || (typeof grouper !== 'undefined' && grouper.protocols[gB.protocol]
           ? grouper._protoSignalMatch(mB.core, grouper.protocols[gB.protocol].signals) : null);
         if (sigA && sigB) {
-          // [mica3 #3] Support both direct Master/Slave/Monitor (sigA === sigB) AND UART peer crossover (tx<->rx, rts<->cts)
+          // [mica3 #3 + audit C3] Support direct Master/Slave/Monitor AND protocol crossover pairs (UART, Wishbone, I2C, I2S, GPIO)
           if (sigA === sigB) {
             baseScore = Math.max(baseScore, 90);
             protoHit = true;
             reasons.push(`${gA.protocol}:${sigA}`);
             if (gA.role && gB.role && gA.role !== gB.role) baseScore += 5;
-          } else if (isUartPeer && _UART_CROSS_PAIRS.has(`${sigA}:${sigB}`)) {
+          } else if (famCross && famCross.has(`${sigA}:${sigB}`)) {
             baseScore = Math.max(baseScore, 90);
             protoHit = true;
-            reasons.push(`UART:${sigA}↔${sigB}`);
+            reasons.push(`${famA}:${sigA}↔${sigB}`);
           } else {
             // [v3 #4] Hard-block mismatched standard protocol signals (e.g. awqos vs awregion, tstrb vs tkeep)
             return { score: -Infinity, reasons: ['proto_sig_mismatch'], warnings: [] };
@@ -806,8 +833,9 @@ class ConnectionMatcher {
       }
     }
 
-    const high = matched.filter(e => e.score >= 80);
-    const medium = matched.filter(e => e.score >= 50 && e.score < 80);
+    const highThresh = typeof opts.highThreshold === 'number' ? opts.highThreshold : 80;
+    const high = matched.filter(e => e.score >= highThresh);
+    const medium = matched.filter(e => e.score >= 50 && e.score < highThresh);
     const avgScore = matched.length ? matched.reduce((s, e) => s + e.score, 0) / matched.length : 0;
     return { high, medium, all: matched, avgScore, matchedRatio, crossHit };
   }
@@ -870,28 +898,36 @@ class ConnectionMatcher {
   _isBroadcastSource(inst, port) {
     if (!port || port.direction !== 'output') return false;
     const m = ensurePortMeta(port, inst.getEvalParams?.() || {});
-    if (m.infraKind === 'clk' || m.infraKind === 'rst' || m.infraKind === 'dft') return true;
+    if (m.infraKind === 'clk' || m.infraKind === 'rst') return true;
+    // [audit C6] Restrict DFT broadcast to control signals (never daisy-chained scan_out/tdo/done/fail)
+    if (m.infraKind === 'dft') {
+      return !/(?:scan_?out|so\d*$|tdo|done|fail|pass)/i.test(port.name);
+    }
     if (/(?:crg|ccu|pll|clkgen|rstgen)/i.test(inst.moduleName || '') ||
         /(?:crg|ccu|pll|clkgen|rstgen)/i.test(inst.instanceName || '')) {
+      // Never broadcast scalar outputs belonging to a protocol bus group (e.g. APB pready/pslverr)
+      const inProtoGrp = (inst.portGroups || []).some(g => g.protocol && g.portNames?.includes(port.name));
+      if (inProtoGrp) return false;
       return m.infraKind !== 'none' || m.isScalar;
     }
     return false;
   }
 
-  // [D5] Hub / Matrix / Crossbar role detection
+  // [D5 + audit C4] Hub / Matrix / Crossbar role detection (dedup channel-split WR/RD siblings by residualKey)
   _isHubInstance(inst) {
     if (!inst) return false;
     if (_HUB_NAME_RE.test(inst.moduleName || '') || _HUB_NAME_RE.test(inst.instanceName || '')) {
       return true;
     }
-    const famCounts = new Map();
+    const famKeys = new Map();
     for (const g of (inst.portGroups || [])) {
       if (!g.protocol) continue;
       const fam = g.family || (typeof grouper !== 'undefined' ? grouper.protocols[g.protocol]?.family : g.protocol);
       if (!fam) continue;
-      const next = (famCounts.get(fam) || 0) + 1;
-      famCounts.set(fam, next);
-      if (next >= 2) return true;
+      const rk = g.residualKey || g.name.replace(/^(?:WR|RD|SNP)_/i, '');
+      if (!famKeys.has(fam)) famKeys.set(fam, new Set());
+      famKeys.get(fam).add(rk);
+      if (famKeys.get(fam).size >= 2) return true;
     }
     return false;
   }
@@ -918,24 +954,63 @@ class ConnectionMatcher {
     }
     const hasHubTopology = sortedInsts.length >= 3 && hubIds.size >= 1 && hubIds.size < sortedInsts.length;
 
+    const highThresh = typeof opts.highThreshold === 'number' ? opts.highThreshold : 80;
     const high = [];
     const medium = [];
     const usedInputs = new Map();
+    const usedScalarIf = new Map();
+    const _isScalarNonMonIf = (instId, portName) => {
+      const p = _getInst(instId)?.getPort?.(portName);
+      return !!(p && p.direction === 'interface' && !(p.dimensions || []).length && !/monitor/i.test(p.ifModport || ''));
+    };
+    const _isMonIf = (instId, portName) => {
+      const p = _getInst(instId)?.getPort?.(portName);
+      return !!(p && p.direction === 'interface' && /monitor/i.test(p.ifModport || ''));
+    };
+    const instMap = new Map(sortedInsts.map(i => [i.id, i]));
+    const _getInst = id => instMap.get(id) || (typeof instances !== 'undefined' ? instances[id] : null);
     for (const inst of sortedInsts) {
       usedInputs.set(inst.id, this._getBlockedInputs(inst, existingConns));
+      const ifSet = new Set();
+      for (const [pn, tv] of Object.entries(inst._ties || {})) {
+        if (tv && _isScalarNonMonIf(inst.id, pn)) ifSet.add(pn);
+      }
+      usedScalarIf.set(inst.id, ifSet);
     }
     const usedGroupKeys = new Set();
     const emittedPairs = new Set();
+    // [mica4 P1-11 + audit C8 + mican P2-11] Pre-populate emittedPairs and usedScalarIf (allowing monitor attachment)
+    for (const ec of (existingConns || [])) {
+      emittedPairs.add(`${ec.srcInst}.${ec.srcPort}->${ec.dstInst}.${ec.dstPort}`);
+      const sp = _getInst(ec.srcInst)?.getPort?.(ec.srcPort);
+      const dp = _getInst(ec.dstInst)?.getPort?.(ec.dstPort);
+      if (sp && dp && (sp.direction === 'inout' || sp.direction === 'interface' || dp.direction === 'inout' || dp.direction === 'interface')) {
+        emittedPairs.add(`${ec.dstInst}.${ec.dstPort}->${ec.srcInst}.${ec.srcPort}`);
+      }
+      if (!ec.dstSlice && !ec.srcSlice && !_isMonIf(ec.srcInst, ec.srcPort) && !_isMonIf(ec.dstInst, ec.dstPort)) {
+        if (_isScalarNonMonIf(ec.srcInst, ec.srcPort)) usedScalarIf.get(ec.srcInst)?.add(ec.srcPort);
+        if (_isScalarNonMonIf(ec.dstInst, ec.dstPort)) usedScalarIf.get(ec.dstInst)?.add(ec.dstPort);
+      }
+    }
 
     const addEdgeIfFree = (edge, bucket) => {
       const pairKey = `${edge.srcInstId}.${edge.srcPort}->${edge.dstInstId}.${edge.dstPort}`;
-      if (emittedPairs.has(pairKey)) return false;
+      const revKey = `${edge.dstInstId}.${edge.dstPort}->${edge.srcInstId}.${edge.srcPort}`;
+      if (emittedPairs.has(pairKey) || ((edge.srcDir === 'inout' || edge.srcDir === 'interface') && emittedPairs.has(revKey))) return false;
+      const involvesMonIf = _isMonIf(edge.srcInstId, edge.srcPort) || _isMonIf(edge.dstInstId, edge.dstPort);
       if (edge.dstDir === 'input' && usedInputs.get(edge.dstInstId)?.has(edge.dstPort)) return false;
       if (edge.srcDir === 'input' && usedInputs.get(edge.srcInstId)?.has(edge.srcPort)) return false;
+      if (!involvesMonIf) {
+        if (_isScalarNonMonIf(edge.dstInstId, edge.dstPort) && usedScalarIf.get(edge.dstInstId)?.has(edge.dstPort)) return false;
+        if (_isScalarNonMonIf(edge.srcInstId, edge.srcPort) && usedScalarIf.get(edge.srcInstId)?.has(edge.srcPort)) return false;
+      }
       emittedPairs.add(pairKey);
+      if (edge.srcDir === 'inout' || edge.srcDir === 'interface') emittedPairs.add(revKey);
       if (bucket === high) {
         if (edge.dstDir === 'input') usedInputs.get(edge.dstInstId)?.add(edge.dstPort);
         if (edge.srcDir === 'input') usedInputs.get(edge.srcInstId)?.add(edge.srcPort);
+        if (!involvesMonIf && _isScalarNonMonIf(edge.dstInstId, edge.dstPort)) usedScalarIf.get(edge.dstInstId)?.add(edge.dstPort);
+        if (!involvesMonIf && _isScalarNonMonIf(edge.srcInstId, edge.srcPort)) usedScalarIf.get(edge.srcInstId)?.add(edge.srcPort);
       }
       bucket.push(edge);
       return true;
@@ -964,7 +1039,7 @@ class ConnectionMatcher {
             }
           }
           if (bestEdge) {
-            if (bestEdge.score >= 80) addEdgeIfFree(bestEdge, high);
+            if (bestEdge.score >= highThresh) addEdgeIfFree(bestEdge, high);
             else addEdgeIfFree(bestEdge, medium);
           }
         }
@@ -1013,6 +1088,7 @@ class ConnectionMatcher {
               blockedA: usedInputs.get(instA.id),
               blockedB: usedInputs.get(instB.id),
               enableRound2: true,
+              highThreshold: highThresh,
             });
             if (!res.all.length) continue;
             const hasSeed = seedGroupPairs.has(`${instA.id}::${gA.name}|${instB.id}::${gB.name}`);
@@ -1020,7 +1096,7 @@ class ConnectionMatcher {
             const crossBonus = res.crossHit ? 30 : 0;
             const seedBonus = hasSeed ? 40 : 0;
             const grpScore = res.matchedRatio * res.avgScore + roleBonus + crossBonus + seedBonus + topoBias;
-            const spatialDist = Math.abs(gi - j) + Math.abs(gj - i);
+            const spatialDist = Math.abs(gi - gj);
             groupCandidates.push({
               instA, gA, instB, gB, res, grpScore, spatialDist,
               isLeafToLeaf: hasHubTopology && !isAHub && !isBHub,
@@ -1047,12 +1123,15 @@ class ConnectionMatcher {
         blockedA: usedInputs.get(gc.instA.id),
         blockedB: usedInputs.get(gc.instB.id),
         enableRound2: true,
+        highThreshold: highThresh,
       });
       if (!res.all.length) continue;
       if (res.high.length > 0) {
-        // [v3 P2] Monitor groups do not lock out the peer master/slave so 1 Master can connect to Slave + Monitor
-        if (gc.gB.role !== 'monitor') usedGroupKeys.add(kA);
-        if (gc.gA.role !== 'monitor') usedGroupKeys.add(kB);
+        // [v3 P2 + audit C5] Monitor groups never lock out peer OR themselves so monitor can bind to BOTH master and slave
+        if (gc.gA.role !== 'monitor' && gc.gB.role !== 'monitor') {
+          usedGroupKeys.add(kA);
+          usedGroupKeys.add(kB);
+        }
       }
       for (const e of res.high) addEdgeIfFree(e, high);
       for (const e of res.medium) addEdgeIfFree(e, medium);
@@ -1082,9 +1161,15 @@ class ConnectionMatcher {
 
         const clkDomA = this._getInstClkNet(instA, existingConns);
         const clkDomB = this._getInstClkNet(instB, existingConns);
-        const solved = this._solveBipartite(instA, freeA, instB, freeB, (pA, pB) =>
-          this.scorePortPair(instA, pA, instB, pB, { existingConns, clkDomA, clkDomB })
-        );
+        const solved = this._solveBipartite(instA, freeA, instB, freeB, (pA, pB) => {
+          if (!_isMonIf(instA.id, pA.name) && !_isMonIf(instB.id, pB.name)) {
+            if ((_isScalarNonMonIf(instA.id, pA.name) && usedScalarIf.get(instA.id)?.has(pA.name)) ||
+                (_isScalarNonMonIf(instB.id, pB.name) && usedScalarIf.get(instB.id)?.has(pB.name))) {
+              return { score: -Infinity, reasons: ['if_already_wired'], warnings: [] };
+            }
+          }
+          return this.scorePortPair(instA, pA, instB, pB, { existingConns, clkDomA, clkDomB });
+        });
         for (const { i: ai, j: bi, detail } of solved) {
           pairEdgeCandidates.push(this._orientEdge(instA, freeA[ai], instB, freeB[bi], detail, null, null));
         }
@@ -1093,7 +1178,7 @@ class ConnectionMatcher {
 
     pairEdgeCandidates.sort((a, b) => b.score - a.score || b.rawScore - a.rawScore);
     for (const e of pairEdgeCandidates) {
-      if (e.score >= 80) addEdgeIfFree(e, high);
+      if (e.score >= highThresh) addEdgeIfFree(e, high);
       else if (e.score >= 50) addEdgeIfFree(e, medium);
     }
 

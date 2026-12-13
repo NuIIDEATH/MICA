@@ -2,6 +2,7 @@
 // WRAPPER
 // ============================================================
 document.getElementById('btn-add-wrapper').addEventListener('click',()=>{
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   addWrapperBox();
 });
 function showInOutputTab(name,v){
@@ -20,5 +21,6 @@ function showInOutputTab(name,v){
 // DUPLICATE BUTTON
 // ============================================================
 document.getElementById('btn-duplicate').addEventListener('click',()=>{
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(selectedId)duplicateInstance(selectedId);else toast('Select an instance first','error');
 });

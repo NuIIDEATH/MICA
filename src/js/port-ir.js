@@ -206,6 +206,7 @@ const _INFRA_CLK_EXCL = new Set([
   'div', 'cfg', 'config', 'cnt', 'count', 'sel', 'en', 'enable', 'gate',
   'mux', 'mon', 'stat', 'status', 'err', 'error', 'ratio', 'delay',
   'block', 'lock', 'reclock', 'clocking', 'period', 'freq', 'phase', 'ctrl',
+  'req', 'ack', 'ready', 'rdy', 'valid', 'vld', 'active', 'bypass', 'mode', 'src', 'good', 'ok',
 ]);
 const _INFRA_RST_KW = new Set([
   'rst', 'reset', 'por', 'arst', 'srst', 'rstn', 'resetn',
@@ -216,6 +217,7 @@ const _INFRA_RST_EXCL = new Set([
   'cnt', 'count', 'cfg', 'config', 'sel', 'mask', 'stat', 'status',
   'cause', 'delay', 'burst', 'first', 'worst', 'interest', 'thirst',
   'verset', 'ctrl', 'en', 'enable', 'req', 'ack', 'done',
+  'mode', 'bypass', 'force', 'active', 'src',
 ]);
 const _INFRA_DFT_KW = new Set([
   'scan', 'mbist', 'bist', 'atpg', 'jtag', 'dft', 'occ', 'tdi', 'tdo', 'tms',
@@ -227,7 +229,7 @@ const _INFRA_DBG_KW = new Set([
   'dbg', 'debug', 'trace', 'probe', 'obs',
 ]);
 const _INFRA_IRQ_KW = new Set([
-  'irq', 'intr', 'fiq', 'nmi', 'nirq', 'nfiq',
+  'irq', 'intr', 'interrupt', 'fiq', 'nmi', 'nirq', 'nfiq',
 ]);
 const _INFRA_IRQ_EXCL = new Set(['interval', 'internal']);
 
@@ -240,8 +242,8 @@ function classifyInfraKind(portName, tokens) {
   const baseToks = toks.map(t => t.replace(/\d+$/, ''));
   const baseSet = new Set(baseToks);
 
-  // 1. Clock check
-  const hasClkKw = baseToks.some(t => _INFRA_CLK_KW.has(t) || /^(?:[a-z]+)?clk(?:n)?$/.test(t) || t === 'clock');
+  // 1. Clock check ([audit M2] include clkp/clkn so differential clock pairs stay together)
+  const hasClkKw = baseToks.some(t => _INFRA_CLK_KW.has(t) || /^(?:[a-z]+)?clk(?:p|n)?$/.test(t) || t === 'clock');
   if (hasClkKw && !/block|reclock|clocking/.test(lower)) {
     const excluded = baseToks.some(t => _INFRA_CLK_EXCL.has(t));
     if (!excluded) return 'clk';

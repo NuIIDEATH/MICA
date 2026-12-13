@@ -9,7 +9,10 @@ const _PROTO_ALIASES = {
   aresetn: ['aresetn', 'areset_n'],
   presetn: ['presetn', 'preset_n'],
   hresetn: ['hresetn', 'hreset_n'],
-  hready: ['hready', 'hready_in', 'hready_out', 'hreadyin', 'hreadyout'],
+  hready: ['hready', 'hready_in', 'hreadyin'],
+  hsel: ['hsel', 'hselx'],
+  tx: ['tx', 'txd'],
+  rx: ['rx', 'rxd'],
   txd: ['txd', 'tx_data'],
   rxd: ['rxd', 'rx_data'],
   tx_data: ['tx_data', 'txd'],
@@ -246,7 +249,7 @@ class PortGrouper {
         // [v3 #16] Single-token short signals (<=3 chars) must match at tail or only followed by an index/role token
         if (plen === 1 && pat.charLen <= 3 && i + 1 < tokens.length) {
           const tail = tokens.slice(i + 1);
-          const tailOnlyIdx = tail.every(t => /^\d+$/.test(t) || /^[ms]\d*$/.test(t) || /^(?:in|out|i|o)$/.test(t));
+          const tailOnlyIdx = tail.every(t => /^\d+$/.test(t) || /^[ms]\d*$/.test(t) || /^(?:in|out|i|o|n|b)$/.test(t));
           if (!tailOnlyIdx) continue;
         }
         let ok = true;
@@ -545,23 +548,30 @@ class PortGrouper {
         splitList.push(...splitted);
       }
 
-      // Hardware hard constraint scoring ([mica3 #1] allowSingle supports 2-wire & 3-wire SWD/SMBus)
+      // Hardware hard constraint scoring ([mica3 #1 + mican P2-09] allowSingle supports 2-wire & 3-wire SWD/SMBus with residualKey clock matching)
+      const matchedSingleClks = new Set();
       for (const b of splitList) {
         let matchedGlobalClk = null;
         if (comp.nonGlobalRequired.length === 1 && b.items.length >= 1) {
+          const rkLower = String(b.residualKey || '').toLowerCase();
           for (const gs of (pdef.global || [])) {
             const gsl = gs.toLowerCase();
-            const foundClk = clockList.find(cp => {
-              const cn = cp.name.toLowerCase();
-              return cn === gsl || cn.endsWith('_' + gsl);
-            });
-            if (foundClk) { matchedGlobalClk = { port: foundClk, sig: gs }; break; }
+            const availClks = clockList.filter(cp => !matchedSingleClks.has(cp.name) && (cp.name.toLowerCase() === gsl || cp.name.toLowerCase().endsWith('_' + gsl)));
+            const exactRk = rkLower
+              ? availClks.find(cp => cp.name.toLowerCase().startsWith(rkLower + '_'))
+              : availClks.find(cp => cp.name.toLowerCase() === gsl);
+            const foundClk = exactRk || availClks[0] || null;
+            if (foundClk) {
+              matchedGlobalClk = { port: foundClk, sig: gs };
+              break;
+            }
           }
         }
         const allowSingle = !!matchedGlobalClk;
         if (b.items.length < 2 && !allowSingle) continue;
         const scored = this._scoreProtocolCandidate(protoName, comp, b, layoutStyle, allResidualSignals, allowSingle);
         if (scored) {
+          if (matchedGlobalClk) matchedSingleClks.add(matchedGlobalClk.port.name);
           scored.matchedGlobalClk = matchedGlobalClk;
           candidates.push(scored);
         }
@@ -692,6 +702,7 @@ class PortGrouper {
         if (r1 && r2 && r1 !== r2 && r1 !== 'monitor' && r2 !== 'monitor') continue;
 
         cur.items.push(...other.items);
+        cur.sourceResidualKeys = Array.from(new Set([...(cur.sourceResidualKeys || [cur.residualKey]), ...(other.sourceResidualKeys || [other.residualKey])]));
         cur.residualKey = baseStripped || cur.residualKey;
         consumed.add(j);
       }
@@ -717,6 +728,7 @@ class PortGrouper {
       // Pair by occurrence order per signal
       const buckets = Array.from({ length: maxK }, (_, k) => ({
         residualKey: bucket.residualKey ? `${bucket.residualKey}_${k}` : `inst${k}`,
+        sourceResidualKeys: bucket.sourceResidualKeys || [bucket.residualKey],
         items: [],
       }));
       const seenPerSig = new Map();
@@ -746,6 +758,7 @@ class PortGrouper {
       .filter(w => w.length >= 2)
       .map((items, k) => ({
         residualKey: bucket.residualKey ? `${bucket.residualKey}_${k}` : `inst${k}`,
+        sourceResidualKeys: bucket.sourceResidualKeys || [bucket.residualKey],
         items,
       }));
   }
@@ -799,8 +812,9 @@ class PortGrouper {
         // Fixed bit-width (e.g. awlen: 4 vs 8, awlock: 2 vs 1, bresp: 2)
         totalW += 1.5;
         earnedW += (bits === spec ? 1.5 : -0.75);
-      } else if (spec === 'D/8' && bySig.has('wdata')) {
-        const wdataBits = bySig.get('wdata').meta.bits;
+      } else if (spec === 'D/8') {
+        const dataSig = ['wdata', 'pwdata', 'hwdata', 'tdata', 'wb_dat_o', 'sram_wdata', 'dfi_wrdata', 'mdata', 'atdata'].find(k => bySig.has(k));
+        const wdataBits = dataSig ? bySig.get(dataSig).meta.bits : null;
         totalW += 1;
         if (wdataBits != null && wdataBits === bits * 8) earnedW += 1.2;
         else if (wdataBits == null) earnedW += 0.7;
@@ -871,7 +885,11 @@ class PortGrouper {
 
     // Illegal / mutually exclusive signal penalties (Section 4.3 step 5)
     let pIllegal = 0;
-    const siblingSigs = allResidualSignals.get(bucket.residualKey) || new Set(items.map(it => it.sig));
+    const siblingSigs = new Set(items.map(it => it.sig));
+    for (const rk of new Set([bucket.residualKey, ...(bucket.sourceResidualKeys || [])])) {
+      const s = allResidualSignals.get(rk);
+      if (s) for (const sig of s) siblingSigs.add(sig);
+    }
     const hasAny = list => list.some(s => siblingSigs.has(s));
 
     if (protoName === 'AXI4-Lite') {

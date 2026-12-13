@@ -9,17 +9,19 @@ const selConnSvg=document.getElementById('selected-conn-svg');
 const selectedOverlay=document.getElementById('selected-overlay');
 function liftSelectedInstance(id){
   selectedOverlay.querySelectorAll('.instance').forEach(d=>instancesLayer.appendChild(d));
-  selConnSvg.querySelectorAll('path').forEach(p=>connSvg.appendChild(p));
+  selConnSvg.querySelectorAll('path,circle,g.net-stub-group').forEach(p=>connSvg.appendChild(p));
   // Reset all waypoint dot z-indices
   canvasWrap.querySelectorAll('.waypoint-dot').forEach(d=>{d.style.zIndex='12';});
   if(!id)return;
   const d=document.getElementById('inst-'+id);if(d)selectedOverlay.appendChild(d);
   const sel=getSelectedIds();
-  // Move bus lines: selected → selConnSvg, others back → connSvg
+  // Move bus lines (and their preceding hit-path): selected → selConnSvg, others back → connSvg
   document.querySelectorAll('.bus-line').forEach(line=>{
     const sid=line.dataset.src,did=line.dataset.dst;
-    if(sid&&did&&(sel.has(sid)||sel.has(did)))selConnSvg.appendChild(line);
-    else connSvg.appendChild(line);
+    const hit=line.previousElementSibling&&line.previousElementSibling.classList?.contains('hit-path')?line.previousElementSibling:null;
+    const tgt=(sid&&did&&(sel.has(sid)||sel.has(did)))?selConnSvg:connSvg;
+    if(hit)tgt.appendChild(hit);
+    tgt.appendChild(line);
   });
   for(const wp of waypoints){
     if(sel.has(wp.srcInstId)&&wp.lineElem&&wp.lineElem.parentNode===connSvg)selConnSvg.appendChild(wp.lineElem);
@@ -33,20 +35,28 @@ function liftSelectedInstance(id){
 // Register drag-drop early
 canvasWrap.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});
 canvasWrap.addEventListener('drop',e=>{
-  e.preventDefault();const raw=e.dataTransfer.getData('text/plain');if(!raw)return;
-  const keys=raw.startsWith('[')?JSON.parse(raw):[raw];
+  e.preventDefault();
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
+  const raw=e.dataTransfer.getData('text/plain');if(!raw)return;
+  let keys;
+  try{keys=raw.startsWith('[')?JSON.parse(raw):[raw];}catch(_){return;}
+  if(!Array.isArray(keys))keys=[keys];
+  const validMods=keys.map(k=>parser.getModule(k)).filter(Boolean);
+  if(validMods.length===0)return;
   const sc=screenToCanvas(e.clientX,e.clientY);
   saveSnapshot();
-  for(let i=0;i<keys.length;i++){
-    const md=parser.getModule(keys[i]);if(!md)continue;
+  for(let i=0;i<validMods.length;i++){
+    const md=validMods[i];
     const inst=new Instance(md,sc.x-100+i*30,sc.y-20+i*30);inst.autoGroupProtocols();instances[inst.id]=inst;
+    if(typeof assignToWrapper==='function')assignToWrapper(inst);
     if(i===0){selectedId=inst.id;multiSelected.clear();}
     else multiSelected.add(inst.id);
     logMsg(`Instantiated: ${md.name} → ${inst.instanceName}`);
   }
+  if(typeof renderWrappers==='function')renderWrappers();
   selModKeys.clear();refreshModuleList();
   renderAllInstances();updateProps();renderOutline();
-  toast(`Instantiated ${keys.length} module(s)`,'success');
+  toast(`Instantiated ${validMods.length} module(s)`,'success');
 });
 function screenToCanvas(sx,sy){
   const r=canvasWrap.getBoundingClientRect();
@@ -149,7 +159,18 @@ function placeWaypoint(srcInstId,srcPortName,x,y){
   wp.updateLine();
   // Events
   dot.addEventListener('click',e=>{e.stopPropagation();deleteWaypoint(wp);});
-  dot.addEventListener('contextmenu',e=>{e.preventDefault();deleteWaypoint(wp);});
+  dot.addEventListener('contextmenu',e=>{
+    e.preventDefault();e.stopPropagation();
+    const srcP=instances[wp.srcInstId]?.getPort(wp.srcPortName);
+    if(srcP?.direction==='interface'&&typeof showContextMenu==='function'&&typeof _expandSingleInterfaceToUserMod==='function'){
+      showContextMenu(e.clientX,e.clientY,[
+        {label:'🎨 Expand Interface to User Module',action:()=>_expandSingleInterfaceToUserMod(wp.srcInstId,wp.srcPortName,wp.x,wp.y)},
+        {label:'🗑 Delete Waypoint',action:()=>deleteWaypoint(wp)}
+      ]);
+      return;
+    }
+    deleteWaypoint(wp);
+  });
   dot.addEventListener('mousedown',e=>{e.stopPropagation();e.preventDefault();startDragFromWaypoint(wp,e);});
   canvasContainer.appendChild(dot);
   waypoints.push(wp);
@@ -223,6 +244,19 @@ function startInstDrag(inst,e){
     for(const iid of w.instances){if(!selSet.has(iid)){allIn=false;break;}}
     if(allIn){dragInfo._wrappers.push({wrapper:w,origX:w.x,origY:w.y});}
   }
+  // Snapshot original positions of waypoints belonging to any dragged instance (absolute displacement)
+  const movedSet=new Set([inst.id,...dragInfo._allIds]);
+  dragInfo._wpOrigins=[];
+  for(const wp of waypoints){
+    if(movedSet.has(wp.srcInstId))dragInfo._wpOrigins.push({wp,ox:wp.x,oy:wp.y});
+  }
+  dragInfo._busDotOrigins=[];
+  canvasWrap.querySelectorAll('.waypoint-dot').forEach(dot=>{
+    if(dot._busSrc&&movedSet.has(dot._busSrc)){
+      const ol=parseFloat(dot.style.left),ot=parseFloat(dot.style.top);
+      if(!isNaN(ol)&&!isNaN(ot))dragInfo._busDotOrigins.push({dot,ol,ot});
+    }
+  });
 }
 function startConnDrag(instId,portName,e){
   connDrag={srcInstId:instId,srcPortName:portName,startSX:e.clientX,startSY:e.clientY,hasMoved:false};
@@ -273,35 +307,27 @@ function startBusDrag(instId,groupName,e){
       }
       renderWrappers();
     }
-    // Move waypoints from this instance along with it, update bus waypoints too
-    const sdx=(e.movementX||0)/zoom,sdy=(e.movementY||0)/zoom;
-    for(const wp of waypoints){
-      if(wp.srcInstId===dragInfo.inst.id){
-        wp.x+=sdx;wp.y+=sdy;
-        if(wp.dotElem){wp.dotElem.style.left=(wp.x-7)+'px';wp.dotElem.style.top=(wp.y-7)+'px';}
-        if(wp.updateLine)wp.updateLine();
-      }
+    // Move waypoints from all dragged instances using absolute displacement (no drift)
+    for(const {wp,ox,oy} of (dragInfo._wpOrigins||[])){
+      wp.x=ox+dx;wp.y=oy+dy;
+      if(wp.dotElem){wp.dotElem.style.left=(wp.x-7)+'px';wp.dotElem.style.top=(wp.y-7)+'px';}
+      if(wp.updateLine)wp.updateLine();
     }
-    // Also move bus waypoint dots belonging to this instance, and update their guide lines
-    const allDots=canvasWrap.querySelectorAll('.waypoint-dot');
-    for(const d of allDots){
-      if(d._busSrc===dragInfo.inst.id){
-        const l=parseFloat(d.style.left),t=parseFloat(d.style.top);
-        if(!isNaN(l))d.style.left=(l+sdx)+'px';
-        if(!isNaN(t))d.style.top=(t+sdy)+'px';
-        // Update guide line from group header to waypoint
-        if(d._guideLine){
-          const sDom=document.getElementById('inst-'+d._busSrc);
-          const hdr=sDom?.querySelector(`.group-header[data-group="${CSS.escape(d._busGrp)}"]`);
-          if(hdr){
-            const wr=canvasWrap.getBoundingClientRect();
-            const hr=hdr.getBoundingClientRect();
-            const sx=hr.left+hr.width/2-wr.left,sy=hr.top+hr.height/2-wr.top;
-            const cvx=parseFloat(d.style.left)+7,cvy=parseFloat(d.style.top)+7;
-            const sc=_wpScreen(cvx,cvy);
-        if(!isNaN(sc.x))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+sc.x)/2},${sy} ${(sx+sc.x)/2},${sc.y} ${sc.x},${sc.y}`);
-        if(!d._guideLine.parentNode){const sel=getSelectedIds();(sel.has(d._busSrc)?selConnSvg:connSvg).appendChild(d._guideLine);}
-          }
+    // Also move bus waypoint dots belonging to any dragged instance, and update their guide lines
+    for(const {dot:d,ol,ot} of (dragInfo._busDotOrigins||[])){
+      d.style.left=(ol+dx)+'px';
+      d.style.top=(ot+dy)+'px';
+      if(d._guideLine){
+        const sDom=document.getElementById('inst-'+d._busSrc);
+        const hdr=sDom?.querySelector(`.group-header[data-group="${CSS.escape(d._busGrp)}"]`);
+        if(hdr){
+          const wr=canvasWrap.getBoundingClientRect();
+          const hr=hdr.getBoundingClientRect();
+          const sx=hr.left+hr.width/2-wr.left,sy=hr.top+hr.height/2-wr.top;
+          const cvx=parseFloat(d.style.left)+7,cvy=parseFloat(d.style.top)+7;
+          const sc=_wpScreen(cvx,cvy);
+          if(!isNaN(sc.x))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+sc.x)/2},${sy} ${(sx+sc.x)/2},${sc.y} ${sc.x},${sc.y}`);
+          if(!d._guideLine.parentNode){const sel=getSelectedIds();(sel.has(d._busSrc)?selConnSvg:connSvg).appendChild(d._guideLine);}
         }
       }
     }
@@ -330,11 +356,13 @@ function startBusDrag(instId,groupName,e){
     connDrag.tempLine.setAttribute('d',`M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`);
   }
   if(busDrag&&busDrag.tempLine){
-    busDrag.hasMoved=true;
-    const r=canvasWrap.getBoundingClientRect();
-    const sx=busDrag.startSX-r.left,sy=busDrag.startSY-r.top;
-    const ex=e.clientX-r.left,ey=e.clientY-r.top,mx=(sx+ex)/2;
-    busDrag.tempLine.setAttribute('d',`M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`);
+    if(Math.hypot(e.clientX-busDrag.startSX,e.clientY-busDrag.startSY)>4)busDrag.hasMoved=true;
+    if(busDrag.hasMoved){
+      const r=canvasWrap.getBoundingClientRect();
+      const sx=busDrag.startSX-r.left,sy=busDrag.startSY-r.top;
+      const ex=e.clientX-r.left,ey=e.clientY-r.top,mx=(sx+ex)/2;
+      busDrag.tempLine.setAttribute('d',`M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`);
+    }
   }
   if(dragInfo&&dragInfo.type==='canvas'){
     panX+=e.clientX-dragInfo.startSX;panY+=e.clientY-dragInfo.startSY;
@@ -347,9 +375,16 @@ document.addEventListener('mouseup',e=>{
     const wr=canvasWrap.getBoundingClientRect();
     const rx=parseFloat(selRect.style.left),ry=parseFloat(selRect.style.top);
     const rw=parseFloat(selRect.style.width),rh=parseFloat(selRect.style.height);
-    const isDeselect=selRect._deselect;
+    const isDeselect=selRect._deselect,origCtrl=selRect._origCtrl;
     selRect.remove();selRect=null;
-    if(rw<5&&rh<5)return;
+    if(rw<5&&rh<5){
+      if(!isDeselect&&!origCtrl&&(selectedId||multiSelected.size>0||selectedWrapper)){
+        selectedId=null;multiSelected.clear();selectedWrapper=null;
+        document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
+        liftSelectedInstance(null);renderAllConnectionsRaf();updateProps();
+      }
+      return;
+    }
     const selSet=new Set();
     for(const [id,inst] of Object.entries(instances)){
       const dom=document.getElementById('inst-'+id);
@@ -359,6 +394,7 @@ document.addEventListener('mouseup',e=>{
       if(ix+iw>rx&&ix<rx+rw&&iy+ih>ry&&iy<ry+rh)selSet.add(id);
     }
     if(selSet.size>0){
+      selectedWrapper=null;
       if(isDeselect){
         for(const id of selSet){if(id===selectedId)selectedId=null;multiSelected.delete(id);}
         if(!selectedId&&multiSelected.size>0){selectedId=[...multiSelected][0];multiSelected.delete(selectedId);}
@@ -368,6 +404,14 @@ document.addEventListener('mouseup',e=>{
       updateProps();renderAllInstances();
     }
     return;
+  }
+  if(dragInfo&&dragInfo.type==='canvas'){
+    const moved=Math.hypot(e.clientX-dragInfo.origSX,e.clientY-dragInfo.origSY);
+    if(moved<4&&!(e.ctrlKey||e.metaKey)&&(selectedId||multiSelected.size>0||selectedWrapper)){
+      selectedId=null;multiSelected.clear();selectedWrapper=null;
+      document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
+      liftSelectedInstance(null);renderAllConnectionsRaf();updateProps();
+    }
   }
   if(dragInfo&&dragInfo.type==='instance'){
     assignToWrapper(dragInfo.inst);
@@ -420,6 +464,7 @@ document.addEventListener('mouseup',e=>{
         if(srcPorts.length>0){
           saveSnapshot();
           const srcParams=sInst.getEvalParams();
+          let hadIfUnwrap=false;
           for(const {name:pn,port:sp} of srcPorts){
             const isIf=sp.direction==='interface';
             const newDir=isIf?'interface':(sp.direction==='output'?'input':(sp.direction==='input'?'output':'inout'));
@@ -436,13 +481,27 @@ document.addEventListener('mouseup',e=>{
               });
             }
             const newDims=[];for(const d of(sp.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
-            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:sp.ifModport||''};
+            let targetIfMp=sp.ifModport||'';
+            let ifDef=null;
+            if(isIf&&sp.ifType&&typeof _findComplementaryModport==='function'){
+              ifDef=Object.values(parser.modules||{}).find(m=>m.isInterface&&m.name===sp.ifType)||null;
+              const isSrcIf=!!parser.modules[sInst.moduleKey]?.isInterface;
+              if(!isSrcIf&&ifDef){
+                const comp=_findComplementaryModport(ifDef,sp.ifModport);
+                if(comp)targetIfMp=comp;
+              }
+            }
+            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
             addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true});
+            if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
+              if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
+            }
           }
-          dInst.autoGroupProtocols();
+          if(!hadIfUnwrap)dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
+          refreshConnectionWarnings();
           deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName);
           renderAllInstances();renderAllConnectionsRaf();updateProps();
           if(connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;
@@ -463,7 +522,7 @@ document.addEventListener('mouseup',e=>{
     }
     if(targetDot&&targetDot.dataset.port){
       const idom=targetDot.closest('.instance');const did=idom?.dataset?.instId;
-      if(did&&did!==connDrag.srcInstId){
+      if(did&&(did!==connDrag.srcInstId||targetDot.dataset.port!==connDrag.srcPortName)){
         addConnection(connDrag.srcInstId,connDrag.srcPortName,did,targetDot.dataset.port);
         deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName);
         renderAllInstances();renderAllConnectionsRaf();updateProps();
@@ -508,6 +567,8 @@ document.addEventListener('mouseup',e=>{
           for(const c of related){
             const idx=connections.indexOf(c);
             if(idx>=0)connections.splice(idx,1);
+            if(selectedConnId===c.id)selectedConnId=null;
+            if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
             const otherInst=c.srcInst===connDrag.srcInstId?c.dstInst:c.srcInst;
             const otherPort=c.srcInst===connDrag.srcInstId?c.dstPort:c.srcPort;
             placeWaypoint(otherInst,otherPort,wx,wy);
@@ -522,6 +583,7 @@ document.addEventListener('mouseup',e=>{
     if(connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;
   }
   if(busDrag){
+    if(busDrag.hasMoved){window._suppressGroupClick=true;setTimeout(()=>{window._suppressGroupClick=false;},0);}
     let header=null;
     const el=document.elementFromPoint(e.clientX,e.clientY);
     header=el?.closest?.('.group-header');
@@ -538,10 +600,11 @@ document.addEventListener('mouseup',e=>{
     }
     if(header&&header.dataset.group){
       const idom=header.closest('.instance');const did=idom?.dataset?.instId;
-      if(did&&did!==busDrag.srcInstId){
+      if(did&&(did!==busDrag.srcInstId||header.dataset.group!==busDrag.srcGroupName)){
         const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,did,header.dataset.group,true);
         if(cnt===0)toast('No matching signals found','info',2000);
         else if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected: ${busDrag.srcGroupName} → ${header.dataset.group}`);}
+        if(busDrag._srcDot){if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();busDrag._srcDot.remove();}
         if(busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
         renderAllInstances();renderAllConnectionsRaf();updateProps();
         return;
@@ -552,7 +615,7 @@ document.addEventListener('mouseup',e=>{
     const wpEl=document.elementFromPoint(e.clientX,e.clientY);
     if(busDrag.tempLine)busDrag.tempLine.style.display='';
     const wpDot=wpEl?.closest?.('.waypoint-dot');
-    if(wpDot&&wpDot._busSrc&&wpDot._busGrp&&wpDot._busSrc!==busDrag.srcInstId){
+    if(wpDot&&wpDot._busSrc&&wpDot._busGrp&&(wpDot._busSrc!==busDrag.srcInstId||wpDot._busGrp!==busDrag.srcGroupName)){
       const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,wpDot._busSrc,wpDot._busGrp,true);
       if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected via waypoint`);}
       else if(cnt===0)toast('No matching signals found','info',2000);
@@ -606,8 +669,10 @@ document.addEventListener('mouseup',e=>{
           }
           dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
+          refreshConnectionWarnings();
           renderAllInstances();renderAllConnectionsRaf();updateProps();
           toast(`Auto-added ${added} port(s)`,'success');
+          if(busDrag._srcDot){if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();busDrag._srcDot.remove();}
           if(busDrag.tempLine)busDrag.tempLine.remove();
           busDrag=null;return;
         }
@@ -671,8 +736,10 @@ document.addEventListener('mouseup',e=>{
   canvasWrap.style.cursor=canvasMode==='drag'?'grab':'crosshair';
 });
 canvasWrap.addEventListener('mousedown',e=>{
-  if(e.target.closest('.instance')||e.target.closest('.wrapper-box')||e.target.closest('.waypoint-dot')||e.target.closest('.wrapper-resize')||e.target.closest('.ctx-menu'))return;
+  if(e.target.closest('.instance')||e.target.closest('.wrapper-box')||e.target.closest('.waypoint-dot')||e.target.closest('.wrapper-resize')||e.target.closest('.ctx-menu')||e.target.closest('#drill-breadcrumb')||e.target.closest('#minimap')||e.target.closest('#minimap-reopen'))return;
+  const hadConnSel=!!selectedConnId;
   selectedConnId=null;document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
+  if(hadConnSel){renderAllConnectionsRaf();updateProps();}
   if(e.button===0){
     if(canvasMode==='select'||e.ctrlKey||e.metaKey){
       // Start selection rectangle
@@ -682,9 +749,10 @@ canvasWrap.addEventListener('mousedown',e=>{
       const isDeselect=canvasMode==='select'&&(e.ctrlKey||e.metaKey);
       selRect.style.cssText=`position:absolute;left:${selStartX}px;top:${selStartY}px;width:0;height:0;border:1px dashed ${isDeselect?'var(--danger)':'var(--accent)'};background:${isDeselect?'rgba(224,108,117,.1)':'rgba(97,175,239,.1)'};z-index:100;pointer-events:none`;
       selRect._deselect=isDeselect;
+      selRect._origCtrl=!!(e.ctrlKey||e.metaKey);
       canvasWrap.appendChild(selRect);
     }else{
-      dragInfo={type:'canvas',startSX:e.clientX,startSY:e.clientY};
+      dragInfo={type:'canvas',startSX:e.clientX,startSY:e.clientY,origSX:e.clientX,origSY:e.clientY};
       canvasWrap.style.cursor='grabbing';
     }
   }

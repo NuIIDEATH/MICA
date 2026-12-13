@@ -4,6 +4,17 @@ function _isTypingTarget(target=document.activeElement){
   return ['INPUT','TEXTAREA','SELECT'].includes(target?.tagName)||!!target?.isContentEditable;
 }
 document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
+    window._pendingBus=null;if(connDrag&&connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;if(busDrag&&busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;selectedConnId=null;clearAllWaypoints();renderAllConnections();toast('Cancelled','info');
+    return;
+  }
+  if(typeof isReadOnlyView==='function'&&isReadOnlyView()){
+    const k=e.key.toLowerCase();
+    if((e.key==='Delete'||e.key==='Backspace'||((e.ctrlKey||e.metaKey)&&(['d','z','y','g'].includes(k)||(k==='c'&&e.shiftKey))))&&!_isTypingTarget()){
+      e.preventDefault();toast('Read-only view — press Esc to return','info');return;
+    }
+  }
   if(e.key==='Delete'&&!_isTypingTarget()){
     if(selectedConnId){
       if(typeof _deleteSelectedConn==='function')_deleteSelectedConn();
@@ -24,19 +35,43 @@ document.addEventListener('keydown',e=>{
       for(const id of ids)deleteInstance(id,{skipSnapshot:true});
     }
   }
-  if(e.key==='d'&&e.ctrlKey&&(selectedId||multiSelected.size>0)&&!_isTypingTarget()){e.preventDefault();duplicateInstance(selectedId);}
-  if(e.key==='Escape'){window._pendingBus=null;if(connDrag&&connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;if(busDrag&&busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;selectedConnId=null;clearAllWaypoints();renderAllConnections();toast('Cancelled','info');}
-  if(e.key==='z'&&e.ctrlKey&&!e.shiftKey&&!_isTypingTarget()){e.preventDefault();undo();}
-  if((e.key==='y'&&e.ctrlKey||e.key==='z'&&e.ctrlKey&&e.shiftKey)&&!_isTypingTarget()){e.preventDefault();redo();}
-  if(e.key==='g'&&e.ctrlKey&&!_isTypingTarget()){e.preventDefault();autoGroupSelected();}
-  if(e.key==='c'&&e.ctrlKey&&e.shiftKey&&!_isTypingTarget()){e.preventDefault();document.getElementById('btn-auto-connect').click();}
-  if(e.key==='a'&&e.ctrlKey&&!_isTypingTarget()){e.preventDefault();const all=Object.keys(instances);if(all.length>0){selectedId=all[0];multiSelected=new Set(all.slice(1));}renderAllInstances();updateProps();}
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'&&!_isTypingTarget()){e.preventDefault();openQuickFind();}
+  const k=e.key.toLowerCase(),mod=e.ctrlKey||e.metaKey;
+  if(k==='d'&&mod&&(selectedId||multiSelected.size>0)&&!_isTypingTarget()){e.preventDefault();duplicateInstance(selectedId);}
+  if(k==='z'&&mod&&!e.shiftKey&&!_isTypingTarget()){e.preventDefault();undo();}
+  if((k==='y'&&mod||k==='z'&&mod&&e.shiftKey)&&!_isTypingTarget()){e.preventDefault();redo();}
+  if(k==='g'&&mod&&!_isTypingTarget()){e.preventDefault();autoGroupSelected();}
+  if(k==='c'&&mod&&e.shiftKey&&!_isTypingTarget()){e.preventDefault();document.getElementById('btn-auto-connect').click();}
+  if(k==='a'&&mod&&!_isTypingTarget()){
+    e.preventDefault();
+    const hiddenByCollapsed=new Set(wrappers.filter(w=>w.collapsed).flatMap(w=>[...w.instances]));
+    const all=Object.keys(instances).filter(id=>!hiddenByCollapsed.has(id));
+    if(all.length>0){selectedId=all[0];multiSelected=new Set(all.slice(1));}
+    renderAllInstances();updateProps();
+  }
+  if(mod&&k==='f'&&!_isTypingTarget()){e.preventDefault();openQuickFind();}
 });
 // ============================================================
 // CONTEXT MENU
 // ============================================================
 let ctxMenu=null;
+function showContextMenu(x,y,items){
+  if(ctxMenu){ctxMenu.remove();ctxMenu=null;}
+  const menu=document.createElement('div');
+  menu.className='ctx-menu';
+  menu.style.left=x+'px';menu.style.top=y+'px';
+  for(const item of (items||[])){
+    if(item==='sep'||item?.sep){const sep=document.createElement('div');sep.className='ctx-sep';menu.appendChild(sep);continue;}
+    const el=document.createElement('div');
+    el.className='ctx-item'+(item.danger?' danger':'');
+    el.textContent=item.label||'';
+    el.onclick=()=>{menu.remove();ctxMenu=null;if(typeof item.action==='function')item.action();};
+    menu.appendChild(el);
+  }
+  document.body.appendChild(menu);
+  ctxMenu=menu;
+  setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu){ctxMenu.remove();ctxMenu=null;}},{once:true}),10);
+  return menu;
+}
 document.addEventListener('contextmenu',e=>{
   // Connected port dot → jump to opposite instance
   const portDot=e.target.closest('.port-dot[data-port]');
@@ -90,6 +125,7 @@ document.addEventListener('contextmenu',e=>{
   const grpHdr=e.target.closest('.group-header[data-group]');
   if(grpHdr){
     e.preventDefault();
+    if(typeof guardReadOnly==='function'&&guardReadOnly())return;
     const instDom=grpHdr.closest('.instance');
     const id=instDom?.dataset?.instId;if(!id||!instances[id])return;
     const gn=grpHdr.dataset.group;
@@ -127,7 +163,10 @@ document.addEventListener('contextmenu',e=>{
   if(ctxMenu)ctxMenu.remove();
   ctxMenu=document.createElement('div');ctxMenu.className='ctx-menu';
   ctxMenu.style.left=e.clientX+'px';ctxMenu.style.top=e.clientY+'px';
-  ctxMenu.innerHTML=`<div class="ctx-item" data-action="dup">📋 Duplicate</div><div class="ctx-item" data-action="group">🔀 Auto Group</div><div class="ctx-item" data-action="src">📄 View Source</div><div class="ctx-sep"></div><div class="ctx-item danger" data-action="del">🗑 Delete</div>`;
+  const ro=typeof isReadOnlyView==='function'&&isReadOnlyView();
+  ctxMenu.innerHTML=ro
+    ?`<div class="ctx-item" data-action="src">📄 View Source</div>`
+    :`<div class="ctx-item" data-action="dup">📋 Duplicate</div><div class="ctx-item" data-action="group">🔀 Auto Group</div><div class="ctx-item" data-action="src">📄 View Source</div><div class="ctx-sep"></div><div class="ctx-item danger" data-action="del">🗑 Delete</div>`;
   ctxMenu.addEventListener('click',ev=>{
     const act=ev.target.dataset.action;
     if(act==='dup')duplicateInstance(id);else if(act==='group'){selectedId=id;autoGroupSelected();}else if(act==='src'){const mod=parser.getModule(instances[id].moduleKey);if(mod)showModuleSource(mod);}else if(act==='del')deleteInstance(id);
@@ -157,7 +196,8 @@ minimapToggle.addEventListener('click',(e)=>{
     const fb=document.createElement('button');
     fb.id='minimap-reopen';fb.textContent='🗺';fb.dataset.tip='Show minimap';
     fb.style.cssText='position:absolute;bottom:10px;right:10px;z-index:51;font-size:11px;background:rgba(33,37,43,.7);border:1px solid var(--border);border-radius:3px;color:var(--text);cursor:pointer;padding:2px 6px';
-    fb.addEventListener('click',()=>{minimapVisible=true;minimap.style.display='block';fb.remove();});
+    fb.addEventListener('mousedown',ev=>{ev.stopPropagation();});
+    fb.addEventListener('click',ev=>{ev.stopPropagation();minimapVisible=true;minimap.style.display='block';fb.remove();});
     canvasWrap.appendChild(fb);
   }else{
     const fb=document.getElementById('minimap-reopen');if(fb)fb.remove();
@@ -229,6 +269,7 @@ function renderMinimap(){
 }
 // Minimap click to navigate
 minimap.addEventListener('mousedown',e=>{
+  e.stopPropagation();
   if(!minimapVisible||(Object.keys(instances).length===0&&wrappers.length===0))return;
   const rect=minimap.getBoundingClientRect();
   const mx=(e.clientX-rect.left)/rect.width*180,yx=(e.clientY-rect.top)/rect.height*120;
@@ -292,7 +333,7 @@ let confTopName='soc_top';
 let confTheme='dark';
 let confShowGrid=true;
 let confLayoutDensity='normal'; // compact | normal | spacious
-let confLayoutRatio='landscape'; // landscape | portrait | square
+let confLayoutDir='lr'; // lr | tb
 let confLooseGroups=false;
 let confUserModName='user_mod';
 let confUserModTrunc='trunc_low';
@@ -306,14 +347,8 @@ let confCustomName='';
 let confTopPrefixI=false,confTopPrefixO=false,confTopSuffixI=false,confTopSuffixO=false;
 let confDefines='';
 let confTopParams=[];
-let confWireFilter='all';
-function setWireFilter(mode){
-  confWireFilter=mode||'all';
-  const sel=document.getElementById('sel-wire-filter');
-  if(sel&&sel.value!==confWireFilter)sel.value=confWireFilter;
-  _saveConf();
-  renderAllConnectionsRaf();
-}
+let confWireFocus='dim'; // dim | off | hide
+let confClkRstStyle='stub'; // stub | dim | normal
 function _parseTopParamsText(text){
   const out=[];
   for(const raw of String(text||'').split(/\r?\n/)){
@@ -336,7 +371,7 @@ function parseNetlistCsv(text){
   const firstCells=lines[0].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
   if(/^src_?inst$/i.test(firstCells[0])||/^source$/i.test(firstCells[0])){
     startIdx=1;
-    const normMap={srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
+    const normMap={source:'srcInst',srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
     cols=firstCells.map(c=>normMap[c.toLowerCase().replace(/\s+/g,'')]||c);
   }
   const byName=new Map();
@@ -363,6 +398,7 @@ function parseNetlistCsv(text){
     if(reasons.length>0){
       invalid.push({...row,reason:reasons.join('; ')});
     }else{
+      if(sInst.id===dInst.id&&row.srcPort===row.dstPort){invalid.push({lineNo:row.lineNo,raw:row.raw,reason:'Cannot connect a port to itself'});continue;}
       valid.push({
         lineNo:row.lineNo,
         srcInstId:sInst.id,srcInstName:sInst.instanceName,srcPort:row.srcPort,srcSlice:row.srcSlice||null,
@@ -374,6 +410,7 @@ function parseNetlistCsv(text){
   return {valid,invalid};
 }
 function applyNetlistCsv(text){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const {valid,invalid}=parseNetlistCsv(text);
   if(valid.length===0)return {applied:0,skipped:invalid.length};
   saveSnapshot();
@@ -401,6 +438,7 @@ function exportNetlistCsv(delim=','){
   return [header,...rows].join('\n');
 }
 function openCsvNetlistModal(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(typeof showModal!=='function')return;
   const csvOut=exportNetlistCsv(',');
   const body=`
@@ -527,7 +565,7 @@ function openQuickFind(){
   };
   inp.addEventListener('input',()=>{curIdx=0;render();});
   inp.addEventListener('keydown',ev=>{
-    if(ev.key==='Escape'){ev.preventDefault();closeBar();}
+    if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();closeBar();}
     else if(ev.key==='ArrowDown'){ev.preventDefault();curIdx=Math.min(curItems.length-1,curIdx+1);render();}
     else if(ev.key==='ArrowUp'){ev.preventDefault();curIdx=Math.max(0,curIdx-1);render();}
     else if(ev.key==='Enter'){ev.preventDefault();jump(curItems[curIdx]);}
@@ -543,7 +581,7 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
   if('showGrid' in s)toggleConfGrid(s.showGrid);
   if('minimap' in s){minimapVisible=s.minimap;document.getElementById('minimap').style.display=s.minimap?'block':'none';}
   if('layoutDensity' in s)confLayoutDensity=s.layoutDensity;
-  if('layoutRatio' in s)confLayoutRatio=s.layoutRatio;
+  if('layoutDir' in s)confLayoutDir=s.layoutDir;
   if('looseGroups' in s)confLooseGroups=s.looseGroups;
   if('userModName' in s)confUserModName=s.userModName;
   if('userModTrunc' in s)confUserModTrunc=s.userModTrunc;
@@ -560,13 +598,14 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
   if('suffixO' in s)confTopSuffixO=s.suffixO;
   if('customProto' in s)confCustomProto=s.customProto;
   if('defines' in s)confDefines=s.defines;
-  if('wireFilter' in s){confWireFilter=s.wireFilter;const wfEl=document.getElementById('sel-wire-filter');if(wfEl)wfEl.value=confWireFilter;}
+  if('wireFocus' in s)confWireFocus=s.wireFocus;
+  if('clkRstStyle' in s)confClkRstStyle=s.clkRstStyle;
   if('theme' in s)applyTheme(s.theme); // last — applyTheme triggers _saveConf, must run after all values set
 }catch(e){}
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutRatio:confLayoutRatio,wireFilter:confWireFilter,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
   localStorage.setItem('mica_conf',JSON.stringify(o));
 }
 function toggleConfGrid(v){
@@ -590,7 +629,7 @@ function previewConfTheme(theme,button){
   }
 }
 function _confState(){
-  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutRatio,confLooseGroups,
+  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutDir,confWireFocus,confClkRstStyle,confLooseGroups,
     minimapVisible,
     confTightThresh,confLooseThresh,confDbscanThresh,confUserModName,confUserModTrunc,confUserModPad,
     confTopMode,confExportMode,confCustomName,confTopPrefixI,confTopPrefixO,confTopSuffixI,confTopSuffixO,
@@ -599,7 +638,8 @@ function _confState(){
 function _restoreConfState(s){
   if(!s)return;
   confTopName=s.confTopName;confTheme=s.confTheme;confShowGrid=s.confShowGrid;
-  confLayoutDensity=s.confLayoutDensity;confLayoutRatio=s.confLayoutRatio;
+  confLayoutDensity=s.confLayoutDensity;confLayoutDir=s.confLayoutDir||'lr';
+  confWireFocus=s.confWireFocus||'dim';confClkRstStyle=s.confClkRstStyle||'stub';
   confLooseGroups=s.confLooseGroups;confTightThresh=s.confTightThresh;
   confLooseThresh=s.confLooseThresh;confDbscanThresh=s.confDbscanThresh;
   confUserModName=s.confUserModName;confUserModTrunc=s.confUserModTrunc;
@@ -624,7 +664,8 @@ function _resetConfForm(){
   // Reset all config variables to defaults
   confTopName='soc_top';confTopMode='inst';confCustomName='';
   confExportMode='auto';confTheme='dark';
-  confLayoutDensity='normal';confLayoutRatio='landscape';
+  confLayoutDensity='normal';confLayoutDir='lr';
+  confWireFocus='dim';confClkRstStyle='stub';
   confLooseGroups=false;confTightThresh=0.5;confLooseThresh=0.15;confDbscanThresh=0.65;
   confUserModName='user_mod';confUserModTrunc='trunc_low';confUserModPad='pad0_high';
   confTopPrefixI=confTopPrefixO=confTopSuffixI=confTopSuffixO=false;
@@ -644,6 +685,7 @@ function _cancelConfDialog(ov){
 }
 function _commitConfDialog(btn){
   const ov=btn.closest('.modal-overlay');if(!ov)return;
+  if(typeof guardReadOnly==='function'&&guardReadOnly()){ov.remove();return;}
   const before=ov._confInitial||{};
   const top=document.getElementById('conf-top-name'),proto=document.getElementById('conf-custom-proto'),defs=document.getElementById('conf-defines'),topP=document.getElementById('conf-top-params');
   if(top)confTopName=top.value.trim()||'soc_top';
@@ -654,11 +696,33 @@ function _commitConfDialog(btn){
   parser.setDefines(confDefines);
   if(before.confDefines!==confDefines&&Object.keys(parser.sourceFiles).length>0){
     const sources={...parser.sourceFiles};
-    for(const key of Object.keys(parser.modules))if(!key.startsWith('__user__::'))delete parser.modules[key];
+    // [mica4 P1-9] Preserve standalone Wrap JSON modules and wrapData attached to .sv modules
+    const savedWraps={};
+    const savedWrapAttach=new Map();
+    const prevNonUserMods={};
+    for(const [k,m] of Object.entries(parser.modules)){
+      if(m.isWrap)savedWraps[k]=m;
+      else if(!k.startsWith('__user__::')){
+        prevNonUserMods[k]=m;
+        if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
+      }
+    }
     parser.defines={};parser.sourceFiles={};parser.packages={};
-    for(const [name,text] of Object.entries(sources))parser.parseFile(name,text);
+    for(const [name,text] of Object.entries(sources)){
+      if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
+      parser.parseFile(name,text);
+    }
+    // Remove modules that disappeared under the new compile defines while keeping migrated overwrites
+    for(const [k,oldRef] of Object.entries(prevNonUserMods)){
+      if(parser.modules[k]===oldRef)delete parser.modules[k];
+    }
+    for(const [k,m] of Object.entries(savedWraps))parser.modules[k]=m;
+    for(const m of Object.values(parser.modules)){
+      const att=savedWrapAttach.get(m.name);
+      if(att&&!m.isWrap&&!m.wrapData){m.wrapData=att.wrapData;m.wrapMeta=att.wrapMeta;m.wrapFilename=att.wrapFilename;}
+    }
     if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
-    refreshModuleList();updateBottomSource();
+    refreshModuleList();updateBottomSource();renderAllInstances();renderAllConnectionsRaf();
   }
   const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
   const current={confCustomProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines};
@@ -688,7 +752,7 @@ function showConfDialog(){
       <textarea id="conf-top-params" placeholder="DATA_W=64\nADDR_W=32" style="width:100%;height:44px;font-size:9px;font-family:Consolas,monospace;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:4px;resize:vertical;outline:none">${escHtml(_formatTopParamsText(confTopParams))}</textarea>
       <div style="font-size:10px;color:var(--text);margin:4px 0 2px">Export mode</div>
       <select id="conf-export-mode" onchange="confExportMode=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
-        <option value="auto" ${confExportMode==='auto'?'selected':''}>Auto (Single→.sv / Multi→ZIP)</option>
+        <option value="auto" ${confExportMode==='auto'?'selected':''}>Auto (ZIP: .sv + .mica.json)</option>
         <option value="single" ${confExportMode==='single'?'selected':''}>Single SystemVerilog (.sv) file</option>
         <option value="zip" ${confExportMode==='zip'?'selected':''}>ZIP package (per module)</option>
       </select>
@@ -702,9 +766,23 @@ function showConfDialog(){
     </div>
     <div class="conf-section">
       <div class="conf-label">Display</div>
-      <div style="display:flex;flex-direction:column;gap:2px">
+      <div style="display:flex;flex-direction:column;gap:4px">
         <label style="font-size:11px;cursor:pointer;display:flex;align-items:center;gap:6px"><input type="checkbox" ${confShowGrid?'checked':''} onchange="toggleConfGrid(this.checked)"> Show Grid</label>
         <label style="font-size:11px;cursor:pointer;display:flex;align-items:center;gap:6px"><input type="checkbox" ${minimapVisible?'checked':''} onchange="minimapVisible=this.checked;document.getElementById('minimap').style.display=this.checked?'block':'none';renderMinimap()"> Show Minimap</label>
+        <div style="display:flex;gap:8px;margin-top:2px">
+          <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Selection Focus</div>
+          <select id="conf-wire-focus" onchange="confWireFocus=this.value;renderAllConnectionsRaf()" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+            <option value="dim" ${confWireFocus==='dim'?'selected':''}>Dim unrelated</option>
+            <option value="off" ${confWireFocus==='off'?'selected':''}>Off</option>
+            <option value="hide" ${confWireFocus==='hide'?'selected':''}>Hide unrelated</option>
+          </select></div>
+          <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Clk/Rst Wires</div>
+          <select id="conf-clkrst-style" onchange="confClkRstStyle=this.value;renderAllConnectionsRaf()" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+            <option value="stub" ${confClkRstStyle==='stub'?'selected':''}>Net Stubs</option>
+            <option value="dim" ${confClkRstStyle==='dim'?'selected':''}>Dimmed</option>
+            <option value="normal" ${confClkRstStyle==='normal'?'selected':''}>Normal</option>
+          </select></div>
+        </div>
       </div>
     </div>
     <div class="conf-section">
@@ -739,11 +817,10 @@ function showConfDialog(){
           <option value="normal" ${confLayoutDensity==='normal'?'selected':''}>Normal</option>
           <option value="spacious" ${confLayoutDensity==='spacious'?'selected':''}>Spacious</option>
         </select></div>
-        <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Ratio</div>
-        <select onchange="confLayoutRatio=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
-          <option value="landscape" ${confLayoutRatio==='landscape'?'selected':''}>16:9</option>
-          <option value="portrait" ${confLayoutRatio==='portrait'?'selected':''}>9:16</option>
-          <option value="square" ${confLayoutRatio==='square'?'selected':''}>1:1</option>
+        <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Direction</div>
+        <select id="conf-layout-dir" onchange="confLayoutDir=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+          <option value="lr" ${confLayoutDir!=='tb'?'selected':''}>Left → Right</option>
+          <option value="tb" ${confLayoutDir==='tb'?'selected':''}>Top → Bottom</option>
         </select></div>
       </div>
     </div>
@@ -755,7 +832,7 @@ function showConfDialog(){
         <option value="top_inst" ${confTopMode==='top_inst'?'selected':''}>TopName_InstanceName_PortName</option>
         <option value="custom" ${confTopMode==='custom'?'selected':''}>CustomName_PortName</option>
       </select>
-      <input type="text" id="conf-custom-name" placeholder="Custom name" value="${confCustomName||''}" style="display:${confTopMode==='custom'?'block':'none'};width:100%;margin:2px 0 6px;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px" onchange="confCustomName=this.value">
+      <input type="text" id="conf-custom-name" placeholder="Custom name" value="${escHtml(confCustomName||'')}" style="display:${confTopMode==='custom'?'block':'none'};width:100%;margin:2px 0 6px;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px" onchange="confCustomName=this.value">
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <label style="font-size:11px;cursor:pointer;display:flex;align-items:center;gap:3px"><input type="checkbox" ${confTopPrefixI?'checked':''} onchange="confTopPrefixI=this.checked"> Add i_ prefix</label>
         <label style="font-size:11px;cursor:pointer;display:flex;align-items:center;gap:3px"><input type="checkbox" ${confTopPrefixO?'checked':''} onchange="confTopPrefixO=this.checked"> Add o_ prefix</label>

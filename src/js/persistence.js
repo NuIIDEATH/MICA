@@ -3,6 +3,82 @@
 // ============================================================
 const _AUTOSAVE_KEY='mica_autosave_v1';
 let _autoSaveTimer=null;
+function _computePortSignature(ports){
+  const normW=s=>String(s||'').replace(/\s+/g,'');
+  const normT=t=>String(t||'').replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
+  return (ports||[]).map(p=>`${p.name}:${p.direction}:${normW(p.width)}:${(p.dimensions||[]).map(normW).join(',')}:${normT(p.type)}:${p.ifType||''}:${p.ifModport||''}`).sort().join('|');
+}
+function _collectWrapMeta(){
+  const portsMap=new Map();
+  const pinMap={};
+  const groupBuckets=new Map();
+  const topParamList=typeof confTopParams!=='undefined'&&Array.isArray(confTopParams)?confTopParams:[];
+  const exposedSet=new Set(topParamList.map(p=>p.name));
+  for(const [id,inst] of Object.entries(instances||{})){
+    const ep=inst.getEvalParams?inst.getEvalParams():{};
+    for(const p of (inst.ports||[])){
+      const tie=inst._ties?.[p.name]||'';
+      const expTop=inst._exposeTop?.[p.name]||'';
+      const topTargets=[];
+      if(tie.startsWith('top:'))topTargets.push({tn:tie.slice(4),dir:p.direction});
+      if(expTop)topTargets.push({tn:expTop,dir:'output'});
+      for(const {tn,dir} of topTargets){
+        if(!tn)continue;
+        if(!pinMap[tn])pinMap[tn]=[];
+        const ref=`${inst.instanceName}.${p.name}`;
+        if(!pinMap[tn].includes(ref))pinMap[tn].push(ref);
+        if(!portsMap.has(tn)){
+          const rp=typeof resolvePortForExport==='function'?resolvePortForExport(p,ep,exposedSet,inst.params):p;
+          portsMap.set(tn,{name:tn,direction:dir,width:rp.width||'',dimensions:[...(rp.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
+        }
+        const grp=(inst.portGroups||[]).find(g=>g.portNames.includes(p.name));
+        if(grp){
+          const gk=inst.id+'::'+grp.name;
+          if(!groupBuckets.has(gk))groupBuckets.set(gk,{name:grp.name,instName:inst.instanceName,protocol:grp.protocol||'',role:grp.role||'',portNames:[]});
+          const gb=groupBuckets.get(gk);
+          if(!gb.portNames.includes(tn))gb.portNames.push(tn);
+        }
+      }
+    }
+  }
+  const ports=[...portsMap.values()].sort((a,b)=>a.name.localeCompare(b.name));
+  // [micanew P1 #15] Deduplicate group names across multiple child instances
+  const usedGrpNames=new Set();
+  const portGroups=[...groupBuckets.values()].filter(g=>g.portNames.length>=2).map(g=>{
+    let nm=g.name;
+    if(usedGrpNames.has(nm))nm=`${g.instName}_${g.name}`;
+    let k=1;
+    while(usedGrpNames.has(nm)){nm=`${g.instName}_${g.name}_${++k}`;}
+    usedGrpNames.add(nm);
+    return {name:nm,protocol:g.protocol,role:g.role,portNames:g.portNames};
+  });
+  const params=topParamList.map(p=>({name:p.name,default:p.default??p.value??'1',value:p.default??p.value??'1'}));
+  const imports=[];
+  for(const inst of Object.values(instances||{})){
+    const md=typeof parser!=='undefined'?parser.getModule?.(inst.moduleKey):null;
+    for(const imp of (md?.imports||[]))if(!imports.includes(imp))imports.push(imp);
+  }
+  imports.sort();
+  return {
+    moduleName:typeof confTopName!=='undefined'?confTopName:'soc_top',
+    params,
+    ports,
+    portGroups,
+    imports,
+    pinMap,
+    portSignature:_computePortSignature(ports)
+  };
+}
+function _stripNestedWrapSources(modObj){
+  if(!modObj||!modObj.wrapData)return modObj;
+  const copy={...modObj,wrapData:{...modObj.wrapData,sourceFiles:{}}};
+  if(copy.wrapData.modules){
+    const nm={};
+    for(const [k,m] of Object.entries(copy.wrapData.modules))nm[k]=_stripNestedWrapSources(m);
+    copy.wrapData.modules=nm;
+  }
+  return copy;
+}
 function _buildWorkspacePayload(includeSourceFiles=true){
   const st=captureState();
   delete st.userModules;
@@ -12,16 +88,19 @@ function _buildWorkspacePayload(includeSourceFiles=true){
   // [D8] Strip derived caches from module ports as well
   const cleanMods={};
   for(const [k,m] of Object.entries(parser.modules)){
-    cleanMods[k]={...m,ports:(m.ports||[]).map(p=>{const c={...p};delete c._meta;delete c._diffPair;return c;})};
+    const base={...m,ports:(m.ports||[]).map(p=>{const c={...p};delete c._meta;delete c._diffPair;return c;})};
+    cleanMods[k]=includeSourceFiles?base:_stripNestedWrapSources(base);
   }
   st.modules=JSON.parse(JSON.stringify(cleanMods));
   st.sourceFiles=includeSourceFiles?JSON.parse(JSON.stringify(parser.sourceFiles)):{};
   st.parserDefines=JSON.parse(JSON.stringify(parser.defines));
   st.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
   st.configuration=JSON.parse(JSON.stringify({topName:confTopName,defines:confDefines,topParams:typeof confTopParams!=='undefined'?confTopParams:[]}));
+  st.wrapMeta=_collectWrapMeta();
   return st;
 }
 function _scheduleAutoSave(){
+  if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
   clearTimeout(_autoSaveTimer);
   _autoSaveTimer=setTimeout(()=>{
     try{
@@ -47,7 +126,7 @@ function loadWorkspaceFromObject(s){
       parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
     }
   }
-  instancesLayer.querySelectorAll('.instance').forEach(d=>d.remove());
+  [instancesLayer,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
   wrappers=(s.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
@@ -96,6 +175,8 @@ function loadWorkspaceFromFile(f){
   const r=new FileReader();
   r.onload=()=>{
     try{
+      if(typeof _viewStack!=='undefined')_viewStack=[];
+      if(typeof _renderDrillBreadcrumb==='function')_renderDrillBreadcrumb();
       loadWorkspaceFromObject(JSON.parse(r.result));
       toast('Workspace loaded','success');logMsg('Workspace loaded from JSON');
     }catch(err){toast('Failed: '+err.message,'error');}
@@ -129,6 +210,7 @@ window.addEventListener('beforeunload',e=>{
   }
 });
 document.getElementById('btn-save-state').addEventListener('click',()=>{
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const st=_buildWorkspacePayload(true);
   const b=new Blob([JSON.stringify(st,null,2)],{type:'application/json'});
   const u=URL.createObjectURL(b);const a=document.createElement('a');

@@ -39,8 +39,12 @@ class Instance{
     instHueCounter++;
   }
   _autoName(name){
-    const e=Object.values(instances).filter(i=>i.moduleName===name);
-    return 'u_'+name.toLowerCase().replace(/[^a-z0-9_]/g,'_')+(e.length>0?'_'+e.length:'');
+    const base='u_'+name.toLowerCase().replace(/[^a-z0-9_]/g,'_');
+    const used=new Set(Object.values(instances||{}).map(i=>i.instanceName));
+    if(typeof wrappers!=='undefined'&&Array.isArray(wrappers))for(const w of wrappers)if(w?.instanceName)used.add(w.instanceName);
+    if(!used.has(base))return base;
+    let n=1;while(used.has(base+'_'+n))n++;
+    return base+'_'+n;
   }
   rename(n){this.instanceName=n}
   // [D8] Unified derived-cache invalidation entry point
@@ -76,9 +80,10 @@ class Instance{
     }
   }
   autoGroupProtocols(){
-    // If another instance of same module already has groups, copy them
+    // If another instance of same module already has groups AND identical port set, copy them
     if(this.moduleKey){
-      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0);
+      const myPortSig=this.ports.map(p=>p.name).sort().join('\0');
+      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig);
       if(peer){
         this.portGroups=JSON.parse(JSON.stringify(peer.portGroups)).filter(g=>g.portNames.length>=2||g._userCreated);
         this.clocks=[...peer.clocks];this.resets=[...peer.resets];
@@ -87,6 +92,25 @@ class Instance{
         this.resetGroups=peer.resetGroups?JSON.parse(JSON.stringify(peer.resetGroups)):null;
         return;
       }
+    }
+    // [micanew P1 #11] Inherit wrapMeta.portGroups when instantiating a Wrap module
+    const modDef=typeof parser!=='undefined'?parser.modules[this.moduleKey]:null;
+    if(modDef?.wrapMeta?.portGroups?.length>0){
+      const validNames=new Set(this.ports.map(p=>p.name));
+      this.portGroups=modDef.wrapMeta.portGroups
+        .map(g=>({name:g.name,role:g.role||'',protocol:g.protocol||'',origin:'wrap',portNames:(g.portNames||[]).filter(n=>validNames.has(n))}))
+        .filter(g=>g.portNames.length>=2);
+      const inGrp=new Set(this.portGroups.flatMap(g=>g.portNames));
+      this.clocks=[];this.resets=[];this.ungroupedPorts=[];
+      for(const p of this.ports){
+        if(inGrp.has(p.name))continue;
+        if(p.direction==='interface')this.ungroupedPorts.push(p.name);
+        else if(p.isClk)this.clocks.push(p.name);
+        else if(p.isRst)this.resets.push(p.name);
+        else this.ungroupedPorts.push(p.name);
+      }
+      this._subGroupClkRst();
+      return;
     }
     // Exclude interface ports from grouping
     const nonIfPorts=this.ports.filter(p=>p.direction!=='interface');
@@ -120,10 +144,10 @@ class Instance{
       for(const tp of confTopParams)if(tp?.name&&tp.default!=null)scopeDefaults[tp.name]=String(tp.default);
     }
     if(typeof wrappers!=='undefined'&&Array.isArray(wrappers)){
-      for(const w of wrappers){
-        if(w.instances?.has(this.id)&&Array.isArray(w.params)){
-          for(const wp of w.params)if(wp?.name&&wp.default!=null)scopeDefaults[wp.name]=String(wp.default);
-        }
+      const wDepth=w=>{let d=0,cur=w,seen=new Set();while(cur&&cur.parent&&!seen.has(cur.id)){seen.add(cur.id);d++;cur=wrappers.find(x=>x.id===cur.parent);}return d;};
+      const containing=wrappers.filter(w=>w.instances?.has(this.id)&&Array.isArray(w.params)).sort((a,b)=>wDepth(a)-wDepth(b));
+      for(const w of containing){
+        for(const wp of w.params)if(wp?.name&&wp.default!=null)scopeDefaults[wp.name]=String(wp.default);
       }
     }
     const out=Object.assign({},scopeDefaults,parser.defines,parser.userDefines);

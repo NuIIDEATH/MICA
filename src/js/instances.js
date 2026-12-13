@@ -2,6 +2,7 @@
 // DELETE / DUPLICATE
 // ============================================================
 function deleteInstance(id,opts={}){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const inst=instances[id];if(!inst)return;
   if(!opts.skipSnapshot)saveSnapshot();
   // Remove related waypoints (regular + bus)
@@ -14,6 +15,7 @@ function deleteInstance(id,opts={}){
   });
   const removedConns=[];
   connections=connections.filter(c=>{if(c.srcInst===id||c.dstInst===id){removedConns.push(c);logMsg(`Removed connection: ${c.srcPort} → ${c.dstPort}`);return false;}return true;});
+  if(selectedConnId&&removedConns.some(rc=>rc.id===selectedConnId))selectedConnId=null;
   for(const rc of removedConns){if(rc.dstSlice&&rc.dstInst!==id&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);}
   refreshConnectionWarnings();
   for(const w of wrappers)w.instances.delete(id);
@@ -23,6 +25,7 @@ function deleteInstance(id,opts={}){
   renderAllInstances();renderAllConnectionsRaf();updateProps();logMsg(`Deleted instance: ${inst.instanceName}`);
 }
 function duplicateInstance(id){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const ids=getSelectedIds();
   if(ids.size>1){
     // Multi-instance duplicate
@@ -36,12 +39,16 @@ function duplicateInstance(id){
       inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
       inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
+      // [audit P1-12] Clear output top: ties and _exposeTop on duplicates to prevent duplicate-driver top conflicts
+      for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&inst.getPort(pn)?.direction==='output'){delete inst._ties[pn];delete inst._tiesKind[pn];}}
+      inst._exposeTop={};
       inst._dstDefaultFill={...(src._dstDefaultFill||{})};
       inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
       inst._userContent=src._userContent;
       inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
       inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
       instances[inst.id]=inst;
+      if(typeof assignToWrapper==='function')assignToWrapper(inst);
       oldToNew[sid]=inst.id;newIds.push(inst.id);
     }
     // Duplicate connections
@@ -65,6 +72,7 @@ function duplicateInstance(id){
       }
     }
     if(newIds.length>0){selectedId=newIds[0];multiSelected=new Set(newIds.slice(1));}
+    refreshConnectionWarnings();
     renderAllInstances();
     liftSelectedInstance(selectedId);
     updateProps();
@@ -80,24 +88,29 @@ function duplicateInstance(id){
   inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];
   inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
+  for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&inst.getPort(pn)?.direction==='output'){delete inst._ties[pn];delete inst._tiesKind[pn];}}
+  inst._exposeTop={};
   inst._dstDefaultFill={...(src._dstDefaultFill||{})};
   inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
   inst._userContent=src._userContent;
   inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
   inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
   instances[inst.id]=inst;
+  if(typeof assignToWrapper==='function')assignToWrapper(inst);
   // Duplicate incoming connections (other modules' outputs → src's inputs → also connect to new instance)
   let copied=0;
-  for(const c of connections){
+  for(const c of [...connections]){
     if(c.dstInst===id){
-      // Direct push to avoid double snapshot; auto-orient: src→dst stays same since src was driving input
-      const ex=connections.find(x=>x.srcInst===c.srcInst&&x.srcPort===c.srcPort&&x.dstInst===inst.id&&x.dstPort===c.dstPort&&(x.srcSlice??null)===(c.srcSlice??null)&&(x.dstSlice??null)===(c.dstSlice??null));
+      // Direct push to avoid double snapshot; remap self-loop srcInst to new copy
+      const newSrcInst=c.srcInst===id?inst.id:c.srcInst;
+      const ex=connections.find(x=>x.srcInst===newSrcInst&&x.srcPort===c.srcPort&&x.dstInst===inst.id&&x.dstPort===c.dstPort&&(x.srcSlice??null)===(c.srcSlice??null)&&(x.dstSlice??null)===(c.dstSlice??null));
       if(!ex){
-        connections.push({id:'c'+(connIdCounter++),srcInst:c.srcInst,srcPort:c.srcPort,dstInst:inst.id,dstPort:c.dstPort,warn:c.warn,srcSlice:c.srcSlice??null,dstSlice:c.dstSlice??null,netName:null,invert:!!c.invert});
+        connections.push({id:'c'+(connIdCounter++),srcInst:newSrcInst,srcPort:c.srcPort,dstInst:inst.id,dstPort:c.dstPort,warn:c.warn,srcSlice:c.srcSlice??null,dstSlice:c.dstSlice??null,netName:null,invert:!!c.invert});
         copied++;
       }
     }
   }
+  refreshConnectionWarnings();
   renderAllInstances();selectInstance(inst.id);
   toast(`Duplicated → ${inst.instanceName}${copied>0?`, ${copied} connection(s) copied`:''}`,'success');
   logMsg(`Duplicated ${src.instanceName} → ${inst.instanceName} + ${copied} connections`);

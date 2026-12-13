@@ -650,3 +650,530 @@ module endpoint(axi_if.master bus); endmodule
   expect(result.topHasInstance).toBe(false);
   expect(result.connections).toBe(3);
 });
+
+test('v3.3 layout, spotlight focus, clk/rst net stubs, multi-select interconnect, and self-loop', async ({ page }) => {
+  await page.goto('');
+  // 1. Toolbar has no wire filter dropdown & webcola is removed
+  expect(await page.locator('#sel-wire-filter').count()).toBe(0);
+  expect(await page.evaluate(() => typeof cola)).toBe('undefined');
+
+  // 2. Setup SoC with CRG + CPU + Xbar + 2 Slaves (one inside collapsed wrapper) + self-loop
+  const layoutCheck = await page.evaluate(() => {
+    parser.modules = {};
+    parser.sourceFiles = {};
+    parser.parseFile('soc33.sv', `
+module crg (output logic aclk, output logic aresetn); endmodule
+module cpu (input logic aclk, input logic aresetn, input logic scan_en, output logic [31:0] tx_data, input logic [31:0] rx_data); endmodule
+module xbar (input logic aclk, input logic aresetn, input logic scan_en, input logic [31:0] s_data, output logic [31:0] m0_data, output logic [31:0] m1_data, output logic [31:0] m2_data); endmodule
+module slv (input logic aclk, input logic aresetn, input logic [31:0] s_data, output logic [31:0] fb_out, input logic [31:0] fb_in); endmodule
+`);
+    const crg = new Instance(parser.getModule('soc33.sv::crg'), 500, 400); crg.instanceName = 'u_crg';
+    const cpu = new Instance(parser.getModule('soc33.sv::cpu'), 400, 50); cpu.instanceName = 'u_cpu';
+    const xbar = new Instance(parser.getModule('soc33.sv::xbar'), 80, 260); xbar.instanceName = 'u_xbar';
+    const s0 = new Instance(parser.getModule('soc33.sv::slv'), 60, 60); s0.instanceName = 'u_s0';
+    const s1 = new Instance(parser.getModule('soc33.sv::slv'), 80, 90); s1.instanceName = 'u_s1';
+    instances = Object.fromEntries([crg, cpu, xbar, s0, s1].map(i => [i.id, i]));
+    wrappers = [{
+      id: 'w_s1', name: 's1_wrap', instanceName: 'u_s1_wrap', parent: null,
+      x: 50, y: 50, w: 260, h: 120, collapsed: true, instances: new Set([s1.id]),
+    }];
+    connections = [];
+    for (const t of [cpu, xbar, s0, s1]) {
+      addConnection(crg.id, 'aclk', t.id, 'aclk', { skipSnapshot: true });
+      addConnection(crg.id, 'aresetn', t.id, 'aresetn', { skipSnapshot: true });
+    }
+    addConnection(cpu.id, 'tx_data', xbar.id, 's_data', { skipSnapshot: true });
+    addConnection(xbar.id, 'm0_data', s0.id, 's_data', { skipSnapshot: true });
+    addConnection(xbar.id, 'm1_data', s1.id, 's_data', { skipSnapshot: true });
+    addConnection(s0.id, 'fb_out', s0.id, 'fb_in', { skipSnapshot: true });
+    window.__ids33 = { crg: crg.id, cpu: cpu.id, xbar: xbar.id, s0: s0.id, s1: s1.id };
+    renderAllInstances();
+    renderAllConnections();
+    autoLayoutCanvas();
+    renderAllConnections();
+    // Self-loop C-curve check
+    const selfConn = connections.find(c => c.srcInst === s0.id && c.dstInst === s0.id);
+    const selfPath = document.querySelector(`path[data-cid="${selfConn.id}"]`);
+    const selfD = selfPath ? selfPath.getAttribute('d') : '';
+    const stubCount = document.querySelectorAll('.net-stub-group').length;
+    return {
+      lrOrder: cpu.x < xbar.x && xbar.x < s0.x && xbar.x < wrappers[0].x,
+      crgTopLane: crg.y < cpu.y,
+      stubCount,
+      selfD,
+      svValid: _genExportVerilog('soc_top').includes('.fb_in(w_u_s0_fb_out)'),
+    };
+  });
+  expect(layoutCheck.lrOrder).toBe(true);
+  expect(layoutCheck.crgTopLane).toBe(true);
+  expect(layoutCheck.stubCount).toBeGreaterThanOrEqual(4);
+  expect(layoutCheck.selfD).toMatch(/^M[\d.-]+,[\d.-]+ C/);
+  expect(layoutCheck.svValid).toBe(true);
+
+  // 3. Hovering a Clk/Rst stub reveals peek overlay; selecting an instance enables spotlight focus-dim
+  await page.locator('.net-stub-group').first().dispatchEvent('mouseenter');
+  expect(await page.locator('#selected-conn-svg .stub-peek-overlay path').count()).toBeGreaterThan(0);
+  await page.locator('.net-stub-group').first().dispatchEvent('mouseleave');
+  expect(await page.locator('#selected-conn-svg .stub-peek-overlay').count()).toBe(0);
+
+  const focusCheck = await page.evaluate(() => {
+    selectInstance(window.__ids33.cpu);
+    renderAllConnections();
+    const dimmed = document.getElementById('conn-svg').classList.contains('focus-dim');
+    selectedId = null; selectedConnId = null; selectedWrapper = null; multiSelected.clear();
+    renderAllConnections();
+    const restored = !document.getElementById('conn-svg').classList.contains('focus-dim');
+    return { dimmed, restored };
+  });
+  expect(focusCheck.dimmed).toBe(true);
+  expect(focusCheck.restored).toBe(true);
+
+  // 4. Multi-select interconnect panel, 🏷 Tied toggle, and pooled batch tie
+  const batchCheck = await page.evaluate(() => {
+    const { cpu, xbar } = window.__ids33;
+    instances[cpu]._ties.scan_en = '0';
+    instances[cpu]._tiesKind.scan_en = '0';
+    selectedId = null;
+    multiSelected = new Set([cpu, xbar]);
+    updateProps();
+    const hiddenBefore = !document.querySelector(`[data-bp-uc-l="${cpu}|scan_en"]`);
+    document.querySelector('#props-body .bp-btn-show-tied').click();
+    const shownAfter = !!document.querySelector(`[data-bp-uc-l="${cpu}|scan_en"]`)?.textContent.includes('0️⃣');
+    // Click left port rx_data and right port m2_data (both unconnected), queue & apply
+    document.querySelector(`[data-bp-uc-l="${cpu}|rx_data"]`).click();
+    document.querySelector(`[data-bp-uc-r="${xbar}|m2_data"]`).click();
+    document.querySelector('#props-body .bp-ac-btn-add').click();
+    document.querySelector('#props-body .bp-btn-apply').click();
+    const newWired = connections.some(c =>
+      (c.srcInst === xbar && c.srcPort === 'm2_data' && c.dstInst === cpu && c.dstPort === 'rx_data')
+    );
+    // Pooled batch tie: filter scan_en and tie 0 on xbar.scan_en
+    const ucInp = document.querySelector('#props-body #batch-tie-regex');
+    ucInp.value = 'scan_en';
+    ucInp.dispatchEvent(new Event('input', { bubbles: true }));
+    batchRegexTie('0');
+    const xbarScanTied = instances[xbar]._tiesKind?.scan_en === '0' && !!instances[xbar]._ties?.scan_en;
+    return { hiddenBefore, shownAfter, newWired, xbarScanTied };
+  });
+  expect(batchCheck.hiddenBefore).toBe(true);
+  expect(batchCheck.shownAfter).toBe(true);
+  expect(batchCheck.newWired).toBe(true);
+  expect(batchCheck.xbarScanTied).toBe(true);
+});
+
+test('v3.4 window.MICA declarative API, dryRun, rollback, single Ctrl+Z, read-only guard, and offline dormancy', async ({ page }) => {
+  const bridgeRequests = [];
+  page.on('request', req => {
+    if (/\/(events|reply)\b/.test(req.url())) bridgeRequests.push(req.url());
+  });
+  await page.goto('');
+  expect(bridgeRequests.length).toBe(0);
+  expect(await page.locator('#mcp-status-pill').count()).toBe(0);
+
+  const res = await page.evaluate(() => {
+    const initInspect = window.MICA.inspect();
+    const loadRes = window.MICA.loadFiles([{
+      name: 'soc34.sv',
+      content: `
+module axi_m (
+  input logic aclk, input logic aresetn,
+  output logic [31:0] awaddr, output logic awvalid, input logic awready,
+  output logic [31:0] wdata, output logic wvalid, input logic wready,
+  input logic [1:0] bresp, input logic bvalid, output logic bready,
+  output logic irq_o
+); endmodule
+module axi_s (
+  input logic aclk, input logic aresetn,
+  input logic [31:0] awaddr, input logic awvalid, output logic awready,
+  input logic [31:0] wdata, input logic wvalid, output logic wready,
+  output logic [1:0] bresp, output logic bvalid, input logic bready,
+  input logic scan_en
+); endmodule
+`,
+    }]);
+    const undoBeforeDry = undoStack.length;
+    // dryRun must not mutate canvas or undoStack
+    const dryRes = window.MICA.apply([
+      { op: 'instantiate', module: 'axi_m', name: 'u_m' },
+      { op: 'instantiate', module: 'axi_s', name: 'u_s' },
+    ], { dryRun: true });
+    const afterDryInsts = Object.keys(instances).length;
+    const undoAfterDry = undoStack.length;
+
+    // Atomic rollback when op #3 fails
+    const failRes = window.MICA.apply([
+      { op: 'instantiate', module: 'axi_m', name: 'u_m' },
+      { op: 'instantiate', module: 'axi_s', name: 'u_s' },
+      { op: 'connect', src: 'u_m.awaddr', dst: 'u_s.nonexistent_port' },
+    ]);
+    const afterFailInsts = Object.keys(instances).length;
+    const undoAfterFail = undoStack.length;
+
+    // Full batch commit in 1 undo step
+    const okRes = window.MICA.apply([
+      { op: 'set_top_config', topName: 'soc34_top' },
+      { op: 'instantiate', module: 'axi_m', name: 'u_m' },
+      { op: 'instantiate', module: 'axi_s', name: 'u_s' },
+      { op: 'connect_bus', src: 'u_m.AXI4_Lite', dst: 'u_s.AXI4_Lite' },
+      { op: 'tie', target: 'u_m.aclk', value: 'top:aclk' },
+      { op: 'tie', target: 'u_s.aclk', value: 'top:aclk' },
+      { op: 'tie', target: 'u_m.aresetn', value: 'top:aresetn' },
+      { op: 'tie', target: 'u_s.aresetn', value: 'top:aresetn' },
+      { op: 'tie', target: 'u_s.scan_en', value: '0' },
+      { op: 'tie', target: 'u_m.irq_o', value: 'top:irq_o' },
+      { op: 'wrap', name: 'sub_axi', instanceName: 'u_sub_axi', instances: ['u_m', 'u_s'] },
+      { op: 'layout', direction: 'lr', density: 'normal' },
+    ]);
+    const undoAfterOk = undoStack.length;
+    const lintRes = window.MICA.getErrors();
+    const expRes = window.MICA.exportArtifacts({ format: 'zip' });
+    const instDetail = window.MICA.getInstance(['u_m']);
+
+    // Read-only drill-down blocks write operations
+    _viewStack.push({ label: 'mock_ro', state: null });
+    const roApply = window.MICA.apply([{ op: 'tie', target: 'u_s.scan_en', value: '1' }]);
+    const roLoad = window.MICA.loadFiles([{ name: 'x.sv', content: 'module x; endmodule' }]);
+    _viewStack.pop();
+
+    // Single undo reverts entire batch of 12 ops
+    undo();
+    const afterSingleUndoInsts = Object.keys(instances).length;
+    const afterSingleUndoWraps = wrappers.length;
+
+    return {
+      initOk: initInspect.ok,
+      loadOk: loadRes.ok && loadRes.modules.length === 2,
+      dryOk: dryRes.ok && dryRes.dryRun === true && dryRes.applied === 2,
+      dryClean: afterDryInsts === 0 && undoAfterDry === undoBeforeDry,
+      failRolledBack: failRes.ok === false && afterFailInsts === 0 && undoAfterFail === undoBeforeDry,
+      okCommitted: okRes.ok && okRes.applied === 12 && undoAfterOk === undoBeforeDry + 1,
+      lintBlocking: lintRes.blocking.length,
+      expOk: expRes.ok && expRes.topName === 'soc34_top' && !!expRes.files['soc34_top.sv'] && !!expRes.files['sub_axi.sv'] && !!expRes.micaJson && !!expRes.zipBase64,
+      instDetailOk: instDetail.ok && instDetail.instances[0].name === 'u_m',
+      roBlocked: roApply.ok === false && /read-only/i.test(roApply.error) && roLoad.ok === false && /read-only/i.test(roLoad.error),
+      singleUndoReverted: afterSingleUndoInsts === 0 && afterSingleUndoWraps === 0,
+    };
+  });
+
+  expect(res.initOk).toBe(true);
+  expect(res.loadOk).toBe(true);
+  expect(res.dryOk).toBe(true);
+  expect(res.dryClean).toBe(true);
+  expect(res.failRolledBack).toBe(true);
+  expect(res.okCommitted).toBe(true);
+  expect(res.lintBlocking).toBe(0);
+  expect(res.expOk).toBe(true);
+  expect(res.instDetailOk).toBe(true);
+  expect(res.roBlocked).toBe(true);
+  expect(res.singleUndoReverted).toBe(true);
+});
+
+test('v3.5 matchPreview CDC/PBE, staged auto_connect, custom protocol, group ops, and expand_interface', async ({ page }) => {
+  await page.goto('');
+  const res = await page.evaluate(() => {
+    // 1. CDC detection after staged clkrst auto_connect
+    window.MICA.loadFiles([{
+      name: 'v35.sv',
+      content: `
+module crg_dual (output logic clk_a, output logic clk_b); endmodule
+module dom_a (
+  input logic clk_a,
+  output logic [15:0] payload_data,
+  output logic foo_dat, output logic foo_vld, output logic foo_rdy, output logic foo_err
+); endmodule
+module dom_b (
+  input logic clk_b,
+  input logic [15:0] payload_data,
+  input logic bar_dat, input logic bar_vld, input logic bar_rdy, input logic bar_err
+); endmodule
+module cust_m (
+  input logic clk, input logic rst_n,
+  output logic mb_req, input logic mb_ack, output logic [31:0] mb_dat, output logic mb_tag,
+  input logic side_unused
+); endmodule
+module cust_s (
+  input logic clk, input logic rst_n,
+  input logic mb_req, output logic mb_ack, input logic [31:0] mb_dat, input logic mb_tag,
+  input logic slv_spare_a, input logic slv_spare_b
+); endmodule
+interface my_bus_if;
+  logic req;
+  logic gnt;
+  logic [7:0] data;
+  modport master (output req, output data, input gnt);
+  modport slave  (input req, input data, output gnt);
+endinterface
+module if_src (my_bus_if.master m_if); endmodule
+module if_dst (my_bus_if.slave s_if); endmodule
+`,
+    }]);
+
+    // Instantiate & wire clkrst only first
+    window.MICA.apply([
+      { op: 'instantiate', module: 'crg_dual', name: 'u_crg' },
+      { op: 'instantiate', module: 'dom_a', name: 'u_a' },
+      { op: 'instantiate', module: 'dom_b', name: 'u_b' },
+      { op: 'auto_connect', instances: ['u_crg', 'u_a', 'u_b'], categories: ['clkrst'] },
+    ]);
+    const afterClkConns = connections.length;
+    const cdcPrev = window.MICA.matchPreview({ instances: ['u_a', 'u_b'], minScore: 50 });
+    const cdcEdge = [...cdcPrev.high, ...cdcPrev.medium].find(e => e.src === 'u_a.payload_data' && e.dst === 'u_b.payload_data');
+    const cdcWarned = !!cdcEdge && cdcEdge.warnings.some(w => /^CDC:/.test(w)) && !cdcPrev.high.some(e => e.src === 'u_a.payload_data');
+
+    // 2. PBE recall after deleting auto-groups and demonstrating 2 prefix-rewrite wires (foo_dat->bar_dat, foo_vld->bar_vld)
+    window.MICA.apply([
+      { op: 'group_op', action: 'delete', instance: 'u_a', group: 'FOO' },
+      { op: 'group_op', action: 'delete', instance: 'u_b', group: 'BAR' },
+      { op: 'connect', src: 'u_a.foo_dat', dst: 'u_b.bar_dat' },
+      { op: 'connect', src: 'u_a.foo_vld', dst: 'u_b.bar_vld' },
+    ]);
+    // Put u_a & u_b on same clock so CDC doesn't penalize PBE below 50
+    window.MICA.apply([
+      { op: 'disconnect', src: 'u_crg.clk_b', dst: 'u_b.clk_b' },
+      { op: 'connect', src: 'u_crg.clk_a', dst: 'u_b.clk_b' },
+    ]);
+    const pbePrev = window.MICA.matchPreview({ instances: ['u_a', 'u_b'], minScore: 50 });
+    const pbeHits = pbePrev.medium.filter(e => e.reasons.includes('PBE') && e.score <= 75);
+
+    // 3. Dynamic custom protocol + inspect portGroups + connect_bus opResults + tie_group + single Ctrl+Z
+    const undoBeforeCustom = undoStack.length;
+    const custRes = window.MICA.apply([
+      { op: 'instantiate', module: 'cust_m', name: 'u_cm' },
+      { op: 'instantiate', module: 'cust_s', name: 'u_cs' },
+      {
+        op: 'add_custom_protocol',
+        definition: '[MyFastBus]\nsignals = req ack dat tag\nmaster = req dat tag\nslave = ack\nminMatch = 0.5',
+      },
+      { op: 'group_op', action: 'create', instance: 'u_cs', group: 'SPARE', ports: ['slv_spare_a', 'slv_spare_b'] },
+      { op: 'tie_group', target: 'u_cs.SPARE', value: '0' },
+    ]);
+    const insCust = window.MICA.inspect();
+    const cmInfo = insCust.instances.find(i => i.name === 'u_cm');
+    const csInfo = insCust.instances.find(i => i.name === 'u_cs');
+    const cmGrp = cmInfo?.portGroups?.find(g => g.protocol === 'MyFastBus');
+    const csGrp = csInfo?.portGroups?.find(g => g.protocol === 'MyFastBus');
+    const busRes = window.MICA.apply([
+      { op: 'connect_bus', src: `u_cm.${cmGrp?.name}`, dst: `u_cs.${csGrp?.name}` },
+    ]);
+    const busOp = busRes.opResults?.[0];
+    const spareTied = instances[Object.keys(instances).find(k => instances[k].instanceName === 'u_cs')]._tiesKind?.slv_spare_a === '0';
+    undo();
+    undo();
+    const rolledBackCustom = !Object.values(instances).some(i => i.instanceName === 'u_cm') && undoStack.length === undoBeforeCustom;
+
+    // 4. expand_interface (single + dual) -> 0 blocking lint & valid SV export
+    instances = {}; connections = []; wrappers = [];
+    const expIfRes = window.MICA.apply([
+      { op: 'set_top_config', topName: 'if_exp_top' },
+      { op: 'instantiate', module: 'if_src', name: 'u_s1' },
+      { op: 'expand_interface', mode: 'single', target: 'u_s1.m_if', name: 'unwrap_s1' },
+      { op: 'instantiate', module: 'if_src', name: 'u_s2' },
+      { op: 'instantiate', module: 'if_dst', name: 'u_d2' },
+      { op: 'expand_interface', mode: 'dual', src: 'u_s2.m_if', dst: 'u_d2.s_if' },
+    ]);
+    const ifLint = window.MICA.getErrors();
+    const ifExport = window.MICA.exportArtifacts({ format: 'sv' });
+
+    return {
+      afterClkConns,
+      cdcWarned,
+      pbeCount: pbeHits.length,
+      custOk: custRes.ok,
+      hasCustomProtoGroup: !!cmGrp && cmGrp.portCount === 4 && !!csGrp && Array.isArray(cmInfo.clocks),
+      busConnected: busRes.ok && busOp?.connected === 4 && Array.isArray(busOp?.unmatchedSrc),
+      spareTied,
+      rolledBackCustom,
+      expIfOk: expIfRes.ok && expIfRes.opResults?.length === 2,
+      ifBlocking: ifLint.blocking.length,
+      ifSvValid: ifExport.ok && ifExport.sv.includes('module unwrap_s1') && ifExport.sv.includes('assign '),
+    };
+  });
+
+  expect(res.afterClkConns).toBe(2);
+  expect(res.cdcWarned).toBe(true);
+  expect(res.pbeCount).toBeGreaterThanOrEqual(2);
+  expect(res.custOk).toBe(true);
+  expect(res.hasCustomProtoGroup).toBe(true);
+  expect(res.busConnected).toBe(true);
+  expect(res.spareTied).toBe(true);
+  expect(res.rolledBackCustom).toBe(true);
+  expect(res.expIfOk).toBe(true);
+  expect(res.ifBlocking).toBe(0);
+  expect(res.ifSvValid).toBe(true);
+});
+
+test('v3.5 audit regressions: blank click focus reset, wrapper IDs, local layout, removeFile defines, and api.js P1 fixes', async ({ page }) => {
+  await page.goto('');
+  const res = await page.evaluate(() => {
+    window.MICA.loadFiles([
+      { name: 'defs.vh', content: '`define MY_W 16\n' },
+      { name: 'keep.sv', content: 'module blk_a (input logic [`MY_W-1:0] din, output logic [`MY_W-1:0] dout, input logic a, input logic b, input logic c); endmodule\n' },
+      { name: 'drop.sv', content: 'module drop_mod (input logic x); endmodule\n' },
+    ]);
+    // P1-05: removeFile preserves defines from defs.vh
+    removeFile('drop.sv');
+    const defineKept = parser.defines['MY_W'] === '16';
+
+    // P1-03 + P1-04 + P1-06 + P1-09 + P1-10
+    const app = window.MICA.apply([
+      { op: 'instantiate', module: 'blk_a', name: 'u_a1', x: 100, y: 100 },
+      { op: 'instantiate', module: 'blk_a', name: 'u_a2', x: 400, y: 100 },
+      { op: 'instantiate', module: 'blk_a', name: 'u_a3', x: 100, y: 360 },
+      { op: 'connect', src: 'u_a1.dout', dst: 'u_a2.din' },
+      { op: 'tie', target: 'u_a1.din', value: "16'hA5A5" },
+      { op: 'create_user_module', name: 'um_auto', ports: [{ name: 'i', direction: 'input' }, { name: 'o', direction: 'output' }] },
+      { op: 'wrap', name: 'sub_w', instanceName: 'u_sub_w', instances: ['u_a1', 'u_a2'] },
+    ]);
+    const tieKindU = Object.values(instances).find(i => i.instanceName === 'u_a1')._tiesKind.din === 'U';
+    const umUndefContent = Object.values(instances).find(i => i.moduleName === 'um_auto')._userContent === undefined;
+    const dupUmBlocked = window.MICA.apply([
+      { op: 'create_user_module', name: 'um_auto', ports: [{ name: 'i', direction: 'input' }] },
+    ]).ok === false;
+
+    // UI addWrapperBox after MCP wrap produces unique wrapper IDs
+    const u3 = Object.values(instances).find(i => i.instanceName === 'u_a3');
+    selectedId = u3.id; multiSelected.clear();
+    addWrapperBox();
+    const wrapIds = wrappers.map(w => w.id);
+    const uniqueWrapIds = new Set(wrapIds).size === wrapIds.length;
+
+    // P1-04: local layout of u_a1 + u_a2 keeps both inside u_sub_w
+    const u1 = Object.values(instances).find(i => i.instanceName === 'u_a1');
+    const u2 = Object.values(instances).find(i => i.instanceName === 'u_a2');
+    selectedId = null; selectedWrapper = null;
+    multiSelected = new Set([u1.id, u2.id]);
+    autoLayoutCanvas();
+    const subW = wrappers.find(w => w.instanceName === 'u_sub_w');
+    const stayedInWrap = subW.instances.has(u1.id) && subW.instances.has(u2.id);
+
+    // P1-10: exportArtifacts({ topName }) syncs .sv and .mica.json
+    const exp = window.MICA.exportArtifacts({ topName: 'override_top' });
+    const topSynced = exp.ok && exp.sv.includes('module override_top') && exp.micaJson?.wrapMeta?.moduleName === 'override_top';
+
+    // P1-01: blank canvas click clears selection & focus-dim
+    selectInstance(u1.id);
+    renderAllConnections();
+    const dimmedBefore = document.getElementById('conn-svg').classList.contains('focus-dim');
+    const wrapRect = canvasWrap.getBoundingClientRect();
+    const bx = wrapRect.left + 5, by = wrapRect.top + 5;
+    canvasWrap.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: bx, clientY: by }));
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: bx, clientY: by }));
+    renderAllConnections();
+    const clearedAfterBlank = !selectedId && multiSelected.size === 0 && !selectedWrapper && !document.getElementById('conn-svg').classList.contains('focus-dim');
+
+    return {
+      defineKept,
+      appOk: app.ok,
+      tieKindU,
+      umUndefContent,
+      dupUmBlocked,
+      uniqueWrapIds,
+      stayedInWrap,
+      topSynced,
+      dimmedBefore,
+      clearedAfterBlank,
+    };
+  });
+
+  expect(res.defineKept).toBe(true);
+  expect(res.appOk).toBe(true);
+  expect(res.tieKindU).toBe(true);
+  expect(res.umUndefContent).toBe(true);
+  expect(res.dupUmBlocked).toBe(true);
+  expect(res.uniqueWrapIds).toBe(true);
+  expect(res.stayedInWrap).toBe(true);
+  expect(res.topSynced).toBe(true);
+  expect(res.dimmedBefore).toBe(true);
+  expect(res.clearedAfterBlank).toBe(true);
+});
+
+test('v3.5 Round 2 audit fixes (P1-01..P1-04, P2-14)', async ({ page }) => {
+  await page.goto('');
+
+  const res = await page.evaluate(() => {
+    // P1-01: instantiate tall cards + layout in same MICA.apply -> no vertical overlap
+    window.MICA.loadFiles([{
+      name: 'r2.sv',
+      content: `
+interface bus_if;
+  logic req;
+  logic ack;
+  modport master(output req, input ack);
+  modport slave(input req, output ack);
+endinterface
+module tall_a (
+  input logic p0, input logic p1, input logic p2, input logic p3,
+  input logic p4, input logic p5, input logic p6, input logic p7,
+  output logic [31:0] wide_o
+); endmodule
+module sink_b (input logic [7:0] byte_i); endmodule
+module if_m (bus_if.master m0, bus_if.master m1); endmodule
+module if_s (bus_if.slave s0, bus_if.slave s1); endmodule
+`,
+    }]);
+    const app1 = window.MICA.apply([
+      { op: 'instantiate', module: 'tall_a', name: 'u_t0' },
+      { op: 'instantiate', module: 'tall_a', name: 'u_t1' },
+      { op: 'instantiate', module: 'sink_b', name: 'u_sink' },
+      { op: 'layout' },
+    ]);
+    const t0 = Object.values(instances).find(i => i.instanceName === 'u_t0');
+    const t1 = Object.values(instances).find(i => i.instanceName === 'u_t1');
+    const d0 = document.getElementById('inst-' + t0.id);
+    const d1 = document.getElementById('inst-' + t1.id);
+    const r0 = d0.getBoundingClientRect(), r1 = d1.getBoundingClientRect();
+    const noOverlap = !(r0.left < r1.right && r0.right > r1.left && r0.top < r1.bottom && r0.bottom > r1.top);
+
+    // P1-02: group_op create stealing port from 2-port auto group dissolves leftover 1-port auto group
+    t0.portGroups = [{ name: 'AUTO_G', origin: 'auto', locked: false, portNames: ['p0', 'p1'] }];
+    t0.ungroupedPorts = ['p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'wide_o'];
+    window.MICA.apply([
+      { op: 'group_op', action: 'create', instance: 'u_t0', group: 'USR_G', ports: ['p0', 'p2'] },
+    ]);
+    const autoDissolved = !t0.portGroups.some(g => g.name === 'AUTO_G') && t0.ungroupedPorts.includes('p1');
+
+    // P1-03: exportWrapperSubtree with outgoing srcSlice keeps full [31:0] width in wrapMeta.ports
+    window.MICA.apply([
+      { op: 'connect', src: 'u_t0.wide_o', dst: 'u_sink.byte_i', srcSlice: '[7:0]' },
+      { op: 'wrap', name: 'sub_t0', instanceName: 'u_sub_t0', instances: ['u_t0'] },
+    ]);
+    const w0 = wrappers.find(w => w.instanceName === 'u_sub_t0');
+    let capturedJson = null;
+    const origZip = fflate.zipSync;
+    fflate.zipSync = (files, opts) => {
+      const jf = files['sub_t0.mica.json'];
+      if (jf) capturedJson = JSON.parse(new TextDecoder().decode(jf));
+      return origZip(files, opts);
+    };
+    try { exportWrapperSubtree(w0.id); } finally { fflate.zipSync = origZip; }
+    const widePort = capturedJson?.wrapMeta?.ports?.find(p => p.name.includes('wide_o'));
+    const fullWidthPreserved = widePort?.width === '[31:0]';
+
+    // P2-14: batchAlign keeps wrapped instances inside wrapper and expands wrapper
+    w0.instances.add(t1.id);
+    selectedId = t0.id; multiSelected = new Set([t1.id]);
+    batchAlign('top');
+    const wrapKept = w0.instances.has(t0.id) && w0.instances.has(t1.id);
+
+    // P1-04: Phase C already-wired scalar interface does not block free interface pair
+    window.MICA.apply([
+      { op: 'instantiate', module: 'if_m', name: 'u_ifm' },
+      { op: 'instantiate', module: 'if_s', name: 'u_ifs' },
+      { op: 'connect', src: 'u_ifm.m0', dst: 'u_ifs.s0' },
+    ]);
+    const preview = window.MICA.matchPreview({ instances: ['u_ifm', 'u_ifs'] });
+    const allEdges = [...(preview.high || []), ...(preview.medium || [])];
+    const wiredFreeIf = preview.ok && allEdges.some(p =>
+      (p.src === 'u_ifm.m1' && p.dst === 'u_ifs.s1') || (p.src === 'u_ifs.s1' && p.dst === 'u_ifm.m1')
+    );
+
+    return { app1Ok: app1.ok, noOverlap, autoDissolved, fullWidthPreserved, wrapKept, wiredFreeIf };
+  });
+
+  expect(res.app1Ok).toBe(true);
+  expect(res.noOverlap).toBe(true);
+  expect(res.autoDissolved).toBe(true);
+  expect(res.fullWidthPreserved).toBe(true);
+  expect(res.wrapKept).toBe(true);
+  expect(res.wiredFreeIf).toBe(true);
+});
