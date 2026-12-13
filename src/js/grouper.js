@@ -387,10 +387,20 @@ class PortGrouper {
     // ===== Layer 2: Deterministic Protocol Recognition =====
     if (!opts.heuristicOnly && activeEntries.length >= 1) {
       const absorbedClocks = new Set();
-      const protoGroups = this._detectProtocolGroups(activeEntries, layoutStyle, splitChannels, result.clocks, absorbedClocks);
+      const entryByName = new Map(activeEntries.map(e => [e.p.name, e]));
+      const protoGroups = this._detectProtocolGroups(activeEntries, layoutStyle, splitChannels, result.clocks, absorbedClocks, evalParams);
       for (const g of protoGroups) {
-        result.groups.push(g);
-        for (const pn of g.portNames) assignedPorts.add(pn);
+        const splitRes = this._tryAutoSplitFlattenedGroup(g, entryByName, evalParams);
+        if (splitRes) {
+          for (const sg of splitRes.slotGroups) {
+            result.groups.push(sg);
+            for (const pn of sg.portNames) assignedPorts.add(pn);
+          }
+          // Leftover sideband ports are intentionally left unassigned so they fall back to ungrouped
+        } else {
+          result.groups.push(g);
+          for (const pn of g.portNames) assignedPorts.add(pn);
+        }
       }
       if (absorbedClocks.size > 0) {
         result.clocks = result.clocks.filter(p => !absorbedClocks.has(p.name));
@@ -462,7 +472,7 @@ class PortGrouper {
   }
 
   // ===== Layer 2 Implementation =====
-  _detectProtocolGroups(entries, layoutStyle, splitChannels, clockPorts = [], absorbedClocks = null) {
+  _detectProtocolGroups(entries, layoutStyle, splitChannels, clockPorts = [], absorbedClocks = null, evalParams = {}) {
     const compiled = this._ensureCompiled();
     const candidates = [];
     const clockList = clockPorts || [];
@@ -569,7 +579,7 @@ class PortGrouper {
         }
         const allowSingle = !!matchedGlobalClk;
         if (b.items.length < 2 && !allowSingle) continue;
-        const scored = this._scoreProtocolCandidate(protoName, comp, b, layoutStyle, allResidualSignals, allowSingle);
+        const scored = this._scoreProtocolCandidate(protoName, comp, b, layoutStyle, allResidualSignals, allowSingle, evalParams);
         if (scored) {
           if (matchedGlobalClk) matchedSingleClks.add(matchedGlobalClk.port.name);
           scored.matchedGlobalClk = matchedGlobalClk;
@@ -790,7 +800,222 @@ class PortGrouper {
     return { rDir, role };
   }
 
-  _evalWidthScore(items, pdef) {
+  // [v3.6 1.1] Flattened bus slot count detection (Path A: symbolic factor; Path B: protocol anchor ratios)
+  _detectFlatSlotCount(items, pdef, evalParams = {}) {
+    if (!items || items.length < 2) return null;
+    // Path A: >= 70% of ports contain the same outer factor parameter P in raw width / 2D packed / unpacked dim
+    const paramHits = new Map();
+    const _extractOuterParams = expr => {
+      const cands = new Set();
+      let s = String(expr || '').replace(/\s+/g, '');
+      // Strip matching outer parens around (expr)-1 or (expr)
+      let hi = s.replace(/:0$/, '');
+      if (/^\(.+\)-1$/.test(hi)) hi = hi.slice(1, -3);
+      else if (/^\(.+\)$/.test(hi)) hi = hi.slice(1, -1);
+      else hi = hi.replace(/-1$/, '');
+      if (/^\(.+\)$/.test(hi)) hi = hi.slice(1, -1);
+      let pm;
+      if ((pm = hi.match(/^([A-Za-z_]\w*)$/))) cands.add(pm[1]);
+      if ((pm = hi.match(/^([A-Za-z_]\w*)\*/))) cands.add(pm[1]);
+      if ((pm = hi.match(/\*([A-Za-z_]\w*)$/))) cands.add(pm[1]);
+      return cands;
+    };
+    for (const it of items) {
+      const pObj = it.entry?.p;
+      if (!pObj) continue;
+      const cands = new Set();
+      const dims = pObj.dimensions || [];
+      if (dims.length > 0) {
+        for (const p of _extractOuterParams(dims[0])) cands.add(p);
+      }
+      const w = String(pObj.width || '').trim();
+      const firstBr = w.match(/^\[\s*([^\]]+)\s*\]/);
+      if (firstBr) {
+        for (const p of _extractOuterParams(firstBr[1])) cands.add(p);
+      }
+      for (const p of cands) paramHits.set(p, (paramHits.get(p) || 0) + 1);
+    }
+    const threshA = Math.ceil(items.length * 0.7);
+    let bestParam = null, bestParamN = 0, bestParamCnt = 0;
+    for (const [pName, cnt] of paramHits.entries()) {
+      if (cnt < threshA) continue;
+      const rawVal = evalParams?.[pName];
+      const n = typeof _resolveExpr === 'function' ? _resolveExpr(String(rawVal ?? ''), evalParams || {}) : (Number.isInteger(Number(rawVal)) ? Number(rawVal) : null);
+      if (n != null && Number.isInteger(n) && n >= 2 && cnt > bestParamCnt) {
+        bestParam = pName; bestParamN = n; bestParamCnt = cnt;
+      }
+    }
+    if (bestParam && bestParamN >= 2) {
+      return { N: bestParamN, slotCountParam: bestParam, source: 'param' };
+    }
+
+    // Path B: protocol fixed-width anchor ratios (>= 3 anchors, >= 1 scalar 1-bit anchor)
+    const wSpec = pdef?.width || {};
+    const ratioCounts = new Map(); // N -> { total, hasScalar }
+    for (const it of items) {
+      const spec = wSpec[it.sig];
+      const specBits = spec === '1' ? 1 : (typeof spec === 'number' && spec >= 1 ? spec : null);
+      if (specBits == null) continue;
+      const bits = it.entry?.meta?.bits;
+      if (bits == null || bits < specBits * 2 || bits % specBits !== 0) continue;
+      const ratio = bits / specBits;
+      if (!Number.isInteger(ratio) || ratio < 2) continue;
+      const cur = ratioCounts.get(ratio) || { total: 0, hasScalar: false };
+      cur.total++;
+      if (specBits === 1) cur.hasScalar = true;
+      ratioCounts.set(ratio, cur);
+    }
+    let bestN = 0, bestTot = 0;
+    for (const [ratio, info] of ratioCounts.entries()) {
+      if (info.total >= 3 && info.hasScalar && info.total > bestTot) {
+        bestN = ratio; bestTot = info.total;
+      }
+    }
+    if (bestN >= 2) {
+      return { N: bestN, slotCountParam: null, source: 'anchor' };
+    }
+    return null;
+  }
+
+  // [v3.6 1.1] Build N virtual slot groups (SLOT0..SLOT(N-1)) without mutating physical inst.ports
+  splitGroupIntoSlots(grp, ports, evalParams = {}, opts = {}) {
+    const N = Number(opts.slotCount || 0);
+    if (!grp || !Number.isInteger(N) || N < 2) return null;
+    const order = opts.order === 'msb' ? 'msb' : 'lsb';
+    const slotCountParam = opts.slotCountParam ?? grp.slotMeta?.slotCountParam ?? null;
+    const portByName = new Map((ports || []).map(p => [p.name, p]));
+    const parentGroup = grp.slotMeta?.parentGroup || grp.name;
+
+    const divPorts = [];
+    const leftover = [];
+    for (const pn of (grp.portNames || [])) {
+      const p = portByName.get(pn);
+      if (!p) continue;
+      const bits = typeof portWidthBits === 'function' ? portWidthBits(p, evalParams) : (p._meta?.bits ?? null);
+      const isUnpacked = (p.dimensions || []).length > 0;
+      if (isUnpacked) {
+        // Unpacked array: check first dimension == N (range like S_COUNT-1:0 or count S_COUNT)
+        const d0Str = String(p.dimensions[0] || '');
+        const d0 = (typeof _rangeBits === 'function' ? _rangeBits(d0Str, evalParams) : null)
+          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(d0Str, evalParams) : null);
+        if (d0 === N) { divPorts.push({ p, w: 1, mode: 'unpacked' }); continue; }
+      }
+      // Check 2D packed array (e.g. [3:0][31:0]) where outer packed dim == N
+      const packedBrackets = [];
+      if (p.width) {
+        const bre = /\[([^\]]+)\]/g; let bm;
+        while ((bm = bre.exec(p.width)) !== null) packedBrackets.push(bm[1].trim());
+      }
+      if (packedBrackets.length >= 2) {
+        const p0 = (typeof _rangeBits === 'function' ? _rangeBits(packedBrackets[0], evalParams) : null)
+          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(packedBrackets[0], evalParams) : null);
+        if (p0 === N) { divPorts.push({ p, w: 1, mode: 'packed2d' }); continue; }
+      }
+      if (bits != null && bits >= N && bits % N === 0) {
+        divPorts.push({ p, w: bits / N, mode: 'packed1d' });
+      } else {
+        leftover.push(pn);
+      }
+    }
+    if (divPorts.length < 2) return null;
+
+    const slotGroups = [];
+    const divNames = divPorts.map(x => x.p.name);
+    for (let i = 0; i < N; i++) {
+      const idx = order === 'msb' ? (N - 1 - i) : i;
+      const portSlices = {};
+      let sliceMode = 'packed1d';
+      for (const { p, w, mode } of divPorts) {
+        if (mode === 'unpacked' || mode === 'packed2d') {
+          sliceMode = mode;
+          portSlices[p.name] = `[${idx}]`;
+        } else {
+          portSlices[p.name] = w === 1 ? `[${idx}]` : `[${(idx + 1) * w - 1}:${idx * w}]`;
+        }
+      }
+      const subSigMap = {};
+      for (const pn of divNames) if (grp.sigMap?.[pn]) subSigMap[pn] = grp.sigMap[pn];
+      slotGroups.push({
+        name: `${parentGroup}_SLOT${i}`,
+        role: grp.role || null,
+        protocol: grp.protocol || null,
+        family: grp.family || null,
+        origin: opts.origin || grp.origin || 'auto',
+        locked: !!opts.locked,
+        residualKey: grp.residualKey || '',
+        portNames: [...divNames],
+        sigMap: subSigMap,
+        slotMeta: {
+          parentGroup,
+          slotIndex: i,
+          slotCount: N,
+          slotCountParam,
+          order,
+          sliceMode,
+          portSlices,
+        },
+      });
+    }
+    return { slotGroups, leftover };
+  }
+
+  _tryAutoSplitFlattenedGroup(grp, entryByName, evalParams = {}) {
+    if (!grp || !grp.protocol || grp.slotMeta) return null;
+    const pdef = this.protocols[grp.protocol];
+    if (!pdef) return null;
+    const items = [];
+    const ports = [];
+    for (const pn of (grp.portNames || [])) {
+      const e = entryByName.get(pn);
+      if (!e) continue;
+      ports.push(e.p);
+      const sig = grp.sigMap?.[pn];
+      if (sig) items.push({ entry: e, sig });
+    }
+    if (items.length < 2) return null;
+    // Gate 1: detect candidate N >= 2
+    const flat = this._detectFlatSlotCount(items, pdef, evalParams);
+    if (!flat || flat.N < 2) return null;
+    const N = flat.N;
+    // Gate 2: >= 80% ports divisible by N (or outer unpacked/packed2d dim == N); at most 2 sideband ports peeled off
+    let nonDiv = 0;
+    for (const p of ports) {
+      let ok = false;
+      if ((p.dimensions || []).length > 0) {
+        const d0Str = String(p.dimensions[0] || '');
+        const d0 = (typeof _rangeBits === 'function' ? _rangeBits(d0Str, evalParams) : null)
+          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(d0Str, evalParams) : null);
+        if (d0 === N) ok = true;
+      }
+      if (!ok && p.width) {
+        const br = []; const bre = /\[([^\]]+)\]/g; let bm;
+        while ((bm = bre.exec(p.width)) !== null) br.push(bm[1].trim());
+        if (br.length >= 2) {
+          const p0 = (typeof _rangeBits === 'function' ? _rangeBits(br[0], evalParams) : null)
+            ?? (typeof _resolveExpr === 'function' ? _resolveExpr(br[0], evalParams) : null);
+          if (p0 === N) ok = true;
+        }
+      }
+      if (!ok) {
+        const bits = typeof portWidthBits === 'function' ? portWidthBits(p, evalParams) : (p._meta?.bits ?? null);
+        if (bits != null && bits >= N && bits % N === 0) ok = true;
+      }
+      if (!ok) nonDiv++;
+    }
+    if (nonDiv > 2 || (nonDiv / Math.max(1, ports.length)) > 0.2) return null;
+    // Gate 3: protocol width score improves from < 0.5 (flat) to >= 0.85 (per-slot)
+    const rawScore = this._evalWidthScore(items, pdef, 1);
+    const slotScore = this._evalWidthScore(items, pdef, N);
+    if (rawScore >= 0.5 || slotScore < 0.85) return null;
+    return this.splitGroupIntoSlots(grp, ports, evalParams, {
+      slotCount: N,
+      slotCountParam: flat.slotCountParam,
+      order: 'lsb',
+      origin: 'auto',
+    });
+  }
+
+  _evalWidthScore(items, pdef, divisor = 1) {
     const wSpec = pdef.width || {};
     let totalW = 0, earnedW = 0;
     const bySig = new Map();
@@ -799,10 +1024,16 @@ class PortGrouper {
     for (const it of items) {
       const spec = wSpec[it.sig];
       if (spec == null) continue;
-      const bits = it.entry.meta.bits;
+      const rawBits = it.entry.meta.bits;
+      const bits = rawBits == null ? null : (divisor > 1 ? (rawBits % divisor === 0 ? rawBits / divisor : -1) : rawBits);
       if (bits == null) {
         totalW += 1;
         earnedW += 0.7; // neutral for unresolved parameter
+        continue;
+      }
+      if (bits < 0) {
+        totalW += 1;
+        earnedW -= 0.5;
         continue;
       }
       if (spec === '1') {
@@ -814,7 +1045,8 @@ class PortGrouper {
         earnedW += (bits === spec ? 1.5 : -0.75);
       } else if (spec === 'D/8') {
         const dataSig = ['wdata', 'pwdata', 'hwdata', 'tdata', 'wb_dat_o', 'sram_wdata', 'dfi_wrdata', 'mdata', 'atdata'].find(k => bySig.has(k));
-        const wdataBits = dataSig ? bySig.get(dataSig).meta.bits : null;
+        const rawDataBits = dataSig ? bySig.get(dataSig).meta.bits : null;
+        const wdataBits = rawDataBits == null ? null : (divisor > 1 ? (rawDataBits % divisor === 0 ? rawDataBits / divisor : null) : rawDataBits);
         totalW += 1;
         if (wdataBits != null && wdataBits === bits * 8) earnedW += 1.2;
         else if (wdataBits == null) earnedW += 0.7;
@@ -829,7 +1061,7 @@ class PortGrouper {
     return Math.max(0, Math.min(1.2, earnedW / totalW));
   }
 
-  _scoreProtocolCandidate(protoName, comp, bucket, layoutStyle, allResidualSignals, allowSingle = false) {
+  _scoreProtocolCandidate(protoName, comp, bucket, layoutStyle, allResidualSignals, allowSingle = false, evalParams = {}) {
     const pdef = comp.pdef;
     const items = bucket.items;
     const reqSet = new Set(comp.nonGlobalRequired);
@@ -853,8 +1085,16 @@ class PortGrouper {
     const { rDir, role } = this._evalDirectionScore(items, pdef);
     if (rDir < 0.6) return null;
 
-    // Width consistency
-    const rWidth = this._evalWidthScore(items, pdef);
+    // Width consistency ([v3.6 1.1] try per-slot width evaluation for flattened multi-slot buses)
+    let rWidth = this._evalWidthScore(items, pdef, 1);
+    let flatDiv = 1;
+    if (rWidth < 0.5) {
+      const flat = this._detectFlatSlotCount(items, pdef, evalParams);
+      if (flat && flat.N >= 2) {
+        const flatW = this._evalWidthScore(items, pdef, flat.N);
+        if (flatW >= 0.85) { rWidth = flatW; flatDiv = flat.N; }
+      }
+    }
 
     // Position compactness & short-protocol false-positive guard (T09)
     let rPos = 1.0;
@@ -892,6 +1132,11 @@ class PortGrouper {
     }
     const hasAny = list => list.some(s => siblingSigs.has(s));
 
+    const _effBits = it => {
+      const b = it.entry?.meta?.bits;
+      if (b == null) return null;
+      return (flatDiv > 1 && b % flatDiv === 0) ? (b / flatDiv) : b;
+    };
     if (protoName === 'AXI4-Lite') {
       if (hasAny(['awlen', 'arlen', 'wlast', 'rlast', 'awburst', 'arburst', 'awsize', 'arsize', 'wid'])) {
         pIllegal += 30;
@@ -900,10 +1145,11 @@ class PortGrouper {
       if (hasAny(['wid'])) pIllegal += 30;
       if (hasAny(['awdomain', 'awsnoop', 'ardomain', 'arsnoop', 'acvalid'])) pIllegal += 25;
       if (hasAny(['awtrace', 'awloop', 'awidunq', 'awmmusid', 'awtagop', 'awchunkv'])) pIllegal += 20;
-      // Check AXI3 width markers (awlen=4 or awlock=2)
+      // Check AXI3 width markers (awlen=4 or awlock=2) using per-slot width when flattened
       for (const it of items) {
-        if ((it.sig === 'awlen' || it.sig === 'arlen') && it.entry.meta.bits === 4) pIllegal += 15;
-        if ((it.sig === 'awlock' || it.sig === 'arlock') && it.entry.meta.bits === 2) pIllegal += 15;
+        const eb = _effBits(it);
+        if ((it.sig === 'awlen' || it.sig === 'arlen') && eb === 4) pIllegal += 15;
+        if ((it.sig === 'awlock' || it.sig === 'arlock') && eb === 2) pIllegal += 15;
       }
     } else if (protoName === 'AXI3') {
       if (hasAny(['awqos', 'awregion', 'arqos', 'arregion', 'awdomain', 'awsnoop', 'awtrace', 'awidunq'])) {
@@ -911,10 +1157,11 @@ class PortGrouper {
       }
       let hasAxi3Marker = hasAny(['wid']);
       for (const it of items) {
-        if ((it.sig === 'awlen' || it.sig === 'arlen') && it.entry.meta.bits === 8) pIllegal += 15;
-        if ((it.sig === 'awlock' || it.sig === 'arlock') && it.entry.meta.bits === 1) pIllegal += 10;
-        if ((it.sig === 'awlen' || it.sig === 'arlen') && it.entry.meta.bits === 4) hasAxi3Marker = true;
-        if ((it.sig === 'awlock' || it.sig === 'arlock') && it.entry.meta.bits === 2) hasAxi3Marker = true;
+        const eb = _effBits(it);
+        if ((it.sig === 'awlen' || it.sig === 'arlen') && eb === 8) pIllegal += 15;
+        if ((it.sig === 'awlock' || it.sig === 'arlock') && eb === 1) pIllegal += 10;
+        if ((it.sig === 'awlen' || it.sig === 'arlen') && eb === 4) hasAxi3Marker = true;
+        if ((it.sig === 'awlock' || it.sig === 'arlock') && eb === 2) hasAxi3Marker = true;
       }
       // Without explicit AXI3 markers (wid / 4-bit len / 2-bit lock), prefer AXI4 on ties
       if (!hasAxi3Marker) pIllegal += 1.5;

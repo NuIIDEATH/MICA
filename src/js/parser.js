@@ -1,7 +1,7 @@
 // ====== parser.js ======
 // ============================================================
 class VerilogParser{
-  constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={}}
+  constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.missingIncludes=[];this._lastLineMap=null;}
   setDefines(text){
     this.userDefines={};
     for(const raw of String(text||'').split(/[\n,;]+/)){
@@ -37,12 +37,84 @@ class VerilogParser{
     }
     return a.join('');
   }
-  _preprocess(content){
-    const defs=Object.assign({},this.defines,this.userDefines);
+  _findIncludeFile(incPath){
+    const norm=String(incPath||'').trim().replace(/\\/g,'/');
+    if(!norm)return null;
+    if(Object.prototype.hasOwnProperty.call(this.sourceFiles,norm))return {key:norm,content:this.sourceFiles[norm]};
+    const base=norm.split('/').pop();
+    let suffixHit=null,baseHit=null;
+    for(const [k,v] of Object.entries(this.sourceFiles||{})){
+      const nk=k.replace(/\\/g,'/');
+      if(nk===norm)return {key:k,content:v};
+      if(!suffixHit&&nk.endsWith('/'+norm))suffixHit={key:k,content:v};
+      if(!baseHit&&nk.split('/').pop()===base)baseHit={key:k,content:v};
+    }
+    return suffixHit||baseHit;
+  }
+  _expandMacrosInLine(line,defs){
+    const _DIRS=new Set(['define','undef','ifdef','ifndef','elsif','else','endif','include','timescale','default_nettype','celldefine','endcelldefine','resetall','pragma','line','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
+    let exp=line;
+    for(let pass=0;pass<8&&exp.includes('`');pass++){
+      let changed=false,res='',i=0;
+      while(i<exp.length){
+        if(exp[i]==='`'&&exp[i+1]==='`'){res+='``';i+=2;continue;}
+        if(exp[i]==='`'){
+          const m=exp.slice(i+1).match(/^([A-Za-z_]\w*)/);
+          if(m){
+            const nm=m[1];
+            if(!_DIRS.has(nm)&&Object.prototype.hasOwnProperty.call(defs,nm)){
+              const def=defs[nm];
+              if(def&&typeof def==='object'&&Array.isArray(def.params)){
+                let p=i+1+nm.length;
+                while(p<exp.length&&(exp[p]===' '||exp[p]==='\t'))p++;
+                if(exp[p]==='('){
+                  const end=this._findBalanced(exp,p,'(',')');
+                  if(end>=0){
+                    const rawArgs=this._splitComma(exp.substring(p+1,end));
+                    let body=String(def.body||'').replace(/\r?\n/g,' ');
+                    if(def.params.length>0){
+                      const pMap=Object.create(null);
+                      for(let ai=0;ai<def.params.length;ai++){
+                        pMap[def.params[ai]]=rawArgs[ai]!==undefined?rawArgs[ai]:'';
+                      }
+                      const pRe=new RegExp(`(?<![\\w$])(${def.params.map(pn=>pn.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&')).join('|')})(?![\\w$])`,'g');
+                      body=body.replace(pRe,(_,k)=>pMap[k]);
+                    }
+                    body=body.replace(/``/g,'');
+                    res+=body;
+                    i=end+1;
+                    changed=true;
+                    continue;
+                  }
+                }
+              }else{
+                res+=String(def).replace(/\r?\n/g,' ');
+                i+=1+nm.length;
+                changed=true;
+                continue;
+              }
+            }
+          }
+        }
+        res+=exp[i++];
+      }
+      exp=res.replace(/``/g,'');
+      if(!changed)break;
+    }
+    return exp;
+  }
+  _preprocess(content,includeStack=new Set(),origLineOverride=null){
+    const stripped=this._stripCommentsPreserve(content);
     const out=[];
+    const lineMap=[];
     const stack=[];
     const active=()=>stack.every(s=>s.active);
-    for(const line of content.match(/[^\n]*\n|[^\n]*$/g)||[]){
+    const getDefs=()=>Object.assign({},this.defines,this.userDefines);
+    const lines=stripped.match(/[^\n]*\n|[^\n]*$/g)||[];
+    for(let li=0;li<lines.length;li++){
+      const line=lines[li];
+      const origLn=origLineOverride!=null?origLineOverride:(li+1);
+      const defs=getDefs();
       const dm=line.match(/^\s*`(ifdef|ifndef|elsif|else|endif)\b\s*(\w+)?/);
       if(dm){
         const op=dm[1];
@@ -62,10 +134,114 @@ class VerilogParser{
           top.matched=true;
         }else if(op==='endif'&&stack.length){stack.pop();}
         out.push(this._blankPreserve(line));
-      }else{
-        out.push(active()?line:this._blankPreserve(line));
+        lineMap.push(origLn);
+        continue;
       }
+      if(!active()){
+        out.push(this._blankPreserve(line));
+        lineMap.push(origLn);
+        continue;
+      }
+      // [v3.6 P1-09 + P2-06] Handle `define (including multiline \ continuations) and `undef dynamically, blanking them from RTL output
+      const rawLine=line.replace(/\r?\n$/,'');
+      const defFnM=rawLine.match(/^\s*`define\s+(\w+)\(([^)]*)\)(?:\s*(.*))?$/);
+      const defObjM=!defFnM?rawLine.match(/^\s*`define\s+(\w+)(?:\s+(.*))?$/):null;
+      if(defFnM||defObjM){
+        let body=defFnM?(defFnM[3]||'').trim():((defObjM[2]||'1').trim()||'1');
+        out.push(this._blankPreserve(line));
+        lineMap.push(origLn);
+        while(body.endsWith('\\')&&li+1<lines.length){
+          li++;
+          const nextLine=lines[li];
+          const nextOrig=origLineOverride!=null?origLineOverride:(li+1);
+          body=body.slice(0,-1).trim()+' '+nextLine.replace(/\r?\n$/,'').trim();
+          out.push(this._blankPreserve(nextLine));
+          lineMap.push(nextOrig);
+        }
+        if(defFnM){
+          const mParams=defFnM[2].split(',').map(s=>s.trim().replace(/=.*$/,'').trim()).filter(Boolean);
+          this.defines[defFnM[1]]={params:mParams,body};
+        }else{
+          this.defines[defObjM[1]]=body||'1';
+        }
+        continue;
+      }
+      const undefM=rawLine.match(/^\s*`undef\s+(\w+)/);
+      if(undefM){
+        delete this.defines[undefM[1]];
+        out.push(this._blankPreserve(line));
+        lineMap.push(origLn);
+        continue;
+      }
+      const incM=line.match(/^\s*`include\s+"([^"]+)"/);
+      if(incM){
+        const incName=incM[1];
+        const found=this._findIncludeFile(incName);
+        if(found&&!includeStack.has(found.key)){
+          const nextStack=new Set(includeStack);
+          nextStack.add(found.key);
+          this._parseDefines(this._stripCommentsPreserve(found.content));
+          const sub=this._preprocess(found.content,nextStack,origLn);
+          const subLines=sub.match(/[^\n]*\n|[^\n]*$/g)||[];
+          let pushedAny=false;
+          for(const sl of subLines){
+            if(sl===''&&subLines.length>1)continue;
+            out.push(sl);
+            lineMap.push(origLn);
+            pushedAny=true;
+          }
+          if(pushedAny&&!out[out.length-1].endsWith('\n')){
+            out[out.length-1]+='\n';
+          }
+        }else if(!found){
+          if(!this.missingIncludes.includes(incName)){
+            this.missingIncludes.push(incName);
+            if(typeof logMsg==='function')logMsg(`[Parser] Missing include: "${incName}"`);
+          }
+          out.push(this._blankPreserve(line));
+          lineMap.push(origLn);
+        }else{
+          out.push(this._blankPreserve(line));
+          lineMap.push(origLn);
+        }
+        continue;
+      }
+      let exp=line;
+      if(Object.keys(defs).length>0&&exp.includes('`')&&!/^\s*`(?:define|undef|include|timescale|default_nettype|pragma|line)\b/.test(exp)){
+        // [v3.6 P1-09] Support multi-line function-like macro invocations
+        const extraLines=[];
+        let combined=exp;
+        const _hasUnclosedFnMacro=str=>{
+          const re=/`([A-Za-z_]\w*)\s*\(/g;let mm;
+          while((mm=re.exec(str))!==null){
+            const d=defs[mm[1]];
+            if(d&&typeof d==='object'&&Array.isArray(d.params)){
+              const openIdx=mm.index+mm[0].length-1;
+              if(this._findBalanced(str,openIdx,'(',')')<0)return true;
+            }
+          }
+          return false;
+        };
+        while(_hasUnclosedFnMacro(combined)&&li+1<lines.length){
+          li++;
+          const nl=lines[li];
+          const nOrig=origLineOverride!=null?origLineOverride:(li+1);
+          extraLines.push(nOrig);
+          combined=combined.replace(/\r?\n$/,' ')+nl;
+        }
+        exp=this._expandMacrosInLine(combined,defs);
+        out.push(exp);
+        lineMap.push(origLn);
+        for(const eOrig of extraLines){
+          out.push('\n');
+          lineMap.push(eOrig);
+        }
+        continue;
+      }
+      out.push(exp);
+      lineMap.push(origLn);
     }
+    if(origLineOverride===null)this._lastLineMap=lineMap;
     return out.join('');
   }
   parseFile(filename,content){
@@ -80,6 +256,90 @@ class VerilogParser{
     }
     if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   }
+  getStruct(typeName){
+    if(!typeName)return null;
+    const t=String(typeName).trim();
+    if(this.structs[t])return this.structs[t];
+    if(t.includes('::')){
+      const bare=t.split('::').pop();
+      if(this.structs[bare])return this.structs[bare];
+    }
+    return null;
+  }
+  _parseStructs(clean,pkgName=null,evalParams={}){
+    const re=/\btypedef\s+struct\s+packed(?:\s+(?:signed|unsigned))?\s*\{/g;
+    let m;
+    while((m=re.exec(clean))!==null){
+      const openIdx=m.index+m[0].length-1;
+      const closeIdx=this._findBalanced(clean,openIdx,'{','}');
+      if(closeIdx<0)continue;
+      const tail=clean.slice(closeIdx+1);
+      const nmM=tail.match(/^\s*(\w+)\s*;/);
+      if(!nmM)continue;
+      const typeName=nmM[1];
+      const body=clean.substring(openIdx+1,closeIdx);
+      const fields=[];
+      const stmts=body.split(';').map(s=>s.trim()).filter(Boolean);
+      const paramsCtx={...(pkgName&&this.packages[pkgName]?this.packages[pkgName]:{}),...(evalParams||{})};
+      for(const stmt of stmts){
+        const fm=stmt.match(/^(?:(?:logic|bit|reg|wire|int|integer|byte|shortint|longint|[\w:]+)(?:\s+|(?=\[)))*(?:(?:signed|unsigned)(?:\s+|(?=\[)))?((?:\[[^\]]+\]\s*)*)(.+)$/);
+        if(!fm)continue;
+        // Extract explicit custom type if first token is not a builtin keyword
+        const headTok=stmt.match(/^([\w:]+)/)?.[1]||'logic';
+        const isBuiltin=/^(?:logic|bit|reg|wire|signed|unsigned|int|integer|byte|shortint|longint)$/.test(headTok);
+        const fType=isBuiltin?'':headTok;
+        const wStr=(fm[1]||'').replace(/\s+/g,'');
+        const namesPart=fm[2]||'';
+        for(const rawNm of this._splitComma(namesPart)){
+          const nmMatch=rawNm.match(/^(\w+)\s*((?:\[[^\]]+\]\s*)*)$/);
+          if(!nmMatch)continue;
+          const fName=nmMatch[1];
+          const dims=[];
+          const dre=/\[([^\]]+)\]/g;let dm;
+          while((dm=dre.exec(nmMatch[2]||''))!==null)dims.push(dm[1].trim());
+          let fBits=1;
+          if(fType){
+            const subSt=this.getStruct(fType);
+            fBits=subSt?(subSt.totalBits!=null?subSt.totalBits:null):null;
+          }else if(headTok==='int'||headTok==='integer')fBits=32;
+          else if(headTok==='byte')fBits=8;
+          else if(headTok==='shortint')fBits=16;
+          else if(headTok==='longint')fBits=64;
+          if(wStr){
+            const wRe=/\[([^\]]+)\]/g;let wm;
+            while((wm=wRe.exec(wStr))!==null){
+              const rb=typeof _rangeBits==='function'?_rangeBits(wm[1],paramsCtx):null;
+              if(rb!=null&&fBits!=null)fBits*=rb;
+              else{
+                const sv=typeof _resolveExpr==='function'?_resolveExpr(wm[1],paramsCtx):null;
+                if(sv!=null&&sv>0&&fBits!=null)fBits*=sv;else fBits=null;
+              }
+            }
+          }
+          for(const d of dims){
+            const db=typeof _rangeBits==='function'?_rangeBits(d,paramsCtx):null;
+            if(db!=null&&fBits!=null)fBits*=db;
+            else{
+              const sv=typeof _resolveExpr==='function'?_resolveExpr(d,paramsCtx):null;
+              if(sv!=null&&sv>0&&fBits!=null)fBits*=sv;else fBits=null;
+            }
+          }
+          fields.push({name:fName,type:fType,width:wStr,dimensions:dims,bits:fBits,offset:0});
+        }
+      }
+      // Compute LSB-up packed offsets (SV packed struct: last field is LSB 0)
+      let acc=0,allKnown=true;
+      for(let i=fields.length-1;i>=0;i--){
+        fields[i].offset=acc;
+        if(typeof fields[i].bits==='number')acc+=fields[i].bits;
+        else allKnown=false;
+      }
+      const def={name:typeName,pkgName,fields,totalBits:allKnown?acc:null};
+      this.structs[typeName]=def;
+      if(pkgName)this.structs[`${pkgName}::${typeName}`]=def;
+      re.lastIndex=closeIdx+1+nmM[0].length;
+    }
+  }
   _parsePackages(clean){
     const pkgRe=/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?(\w+)\s*;([\s\S]*?)endpackage\b/g;
     let m;
@@ -93,6 +353,7 @@ class VerilogParser{
           if(p&&p.name)this.packages[pkgName][p.name]=p.default||p.value||'';
         }
       }
+      this._parseStructs(body,pkgName,this.packages[pkgName]);
     }
   }
   _parseDefines(content){
@@ -120,6 +381,16 @@ class VerilogParser{
         continue;
       }
       if(!active())continue;
+      const fm=raw.match(/^\s*`define\s+(\w+)\(([^)]*)\)(?:\s*(.*))?$/);
+      if(fm){
+        let body=(fm[3]||'').replace(/\/\/.*$/,'').trim();
+        while(body.endsWith('\\')&&i+1<lines.length){
+          body=body.slice(0,-1).trim()+' '+lines[++i].replace(/\n$/,'').trim();
+        }
+        const mParams=fm[2].split(',').map(s=>s.trim().replace(/=.*$/,'').trim()).filter(Boolean);
+        this.defines[fm[1]]={params:mParams,body};
+        continue;
+      }
       const m=raw.match(/^\s*`define\s+(\w+)(?:\s+(.*))?$/);
       if(!m)continue;
       let val=(m[2]||'1').replace(/\/\/.*$/,'').trim()||'1';
@@ -139,6 +410,25 @@ class VerilogParser{
   }
   _parseModules(filename,content,originalContent=content){
     const clean=this._stripCommentsPreserve(content);
+    // [v3.6 P1-08] Mask package...endpackage blocks so global _parseStructs never clobbers package-scoped structs
+    const cleanNoPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>this._blankPreserve(s));
+    this._parseStructs(cleanNoPkg,null,{});
+    const _buildLS=s=>{const ls=[0];for(let i=0;i<s.length;i++)if(s[i]==='\n')ls.push(i+1);return ls;};
+    const _idxToLine=(ls,idx)=>{let lo=0,hi=ls.length-1;while(lo<=hi){const mid=(lo+hi)>>1;if(ls[mid]<=idx)lo=mid+1;else hi=mid-1;}return Math.max(1,hi+1);};
+    const prepLS=_buildLS(clean);
+    const origLS=_buildLS(originalContent);
+    const lineMap=Array.isArray(this._lastLineMap)&&this._lastLineMap.length>=prepLS.length-1?this._lastLineMap:null;
+    const _prepIdxToOrigLine=idx=>{
+      const pLn=_idxToLine(prepLS,idx);
+      return lineMap&&lineMap[pLn-1]!=null?lineMap[pLn-1]:pLn;
+    };
+    const _origRange=(startIdx,endIdx)=>{
+      const sLine=_prepIdxToOrigLine(startIdx);
+      const eLine=_prepIdxToOrigLine(endIdx);
+      const sPos=origLS[Math.min(sLine-1,origLS.length-1)]||0;
+      const ePos=eLine<origLS.length?origLS[eLine]:originalContent.length;
+      return {sPos,text:originalContent.substring(sPos,ePos).replace(/\r?\n$/,'')};
+    };
     const knownInterfaces=new Set(Object.values(this.modules).filter(m=>m.isInterface).map(m=>m.name));
     {
       const ire=/\binterface\s+(?:(?:automatic|static)\s+)?(\w+)/g;let im;
@@ -224,14 +514,16 @@ class VerilogParser{
           }
         }
       }
-      // Extract Layer 0 static features: line boundaries, layout style, and P2 body scan
+      // Extract Layer 0 static features: line boundaries (1:1 mapped via prepLS -> lineMap -> origLS), layout style, and P2 body scan
+      for(const p of ports){if(p._srcIdx!=null)p._lineNo=_prepIdxToOrigLine(p._srcIdx);}
       const sourceGroups=this._extractPortLayout(originalContent,ports);
       const layoutStyle=this._detectLayoutStyle(ports);
       this._scanModuleBody(bodyStr,ports);
       const prevMod=this.modules[key];
       const prevWrap=Object.values(this.modules).find(x=>x.isWrap&&x.name===modName);
+      const modSrc=_origRange(m.index,endMod+8);
       this.modules[key]={name:modName,filename,params,ports,imports,key,sourceGroups,layoutStyle,
-        source:originalContent.substring(m.index,endMod+9),srcPos:m.index};
+        source:modSrc.text,srcPos:modSrc.sPos};
       const wrapSrc=prevWrap||(prevMod?.wrapData?prevMod:null);
       if(wrapSrc){
         this.modules[key].wrapData=wrapSrc.wrapData;
@@ -250,88 +542,127 @@ class VerilogParser{
       if(typeof corpus!=='undefined'&&corpus&&typeof corpus.updateModule==='function'){
         corpus.updateModule(key,this.modules[key]);
       }
-      // If overwriting or merging a Wrap module into .sv, migrate all instances using this module ([audit P0-7])
+      // [v3.6 2.1] Structured IP Reload Diff & Re-bind
       if((isOverwrite||prevWrap)&&typeof instances!=='undefined'&&instances){
+        const affectedInsts=Object.values(instances).filter(inst=>inst.moduleKey===key);
+        const diff=this.computeModulePortDiff(prevMod?.ports||prevWrap?.ports||[],ports);
+        const autoRebinds={};
+        if(this._reloadOpts?.autoRebind&&diff.removed.length>0&&diff.added.length>0&&affectedInsts.length>0){
+          const sug=this.suggestPortRebinds(affectedInsts[0],diff.removed,diff.added);
+          for(const [oldNm,info] of Object.entries(sug)){
+            if(info.best&&info.score>=70)autoRebinds[oldNm]=info.best;
+          }
+          if(Object.keys(autoRebinds).length>0){
+            for(const inst of affectedInsts)this.applyPortRebindMap(inst,autoRebinds);
+          }
+        }
+        if(Array.isArray(this._lastReloadDiffs)&&(diff.added.length||diff.removed.length||diff.widthChanged.length||diff.dirChanged.length)){
+          this._lastReloadDiffs.push({
+            module:modName,
+            added:diff.added.map(p=>p.name),
+            removed:diff.removed.map(p=>p.name),
+            widthChanged:diff.widthChanged,
+            dirChanged:diff.dirChanged,
+            rebindsApplied:autoRebinds,
+          });
+        }
+        const hasWiredRemoved=diff.removed.some(rp=>affectedInsts.some(inst=>
+          (typeof connections!=='undefined'&&connections.some(c=>(c.srcInst===inst.id&&c.srcPort===rp.name)||(c.dstInst===inst.id&&c.dstPort===rp.name)))||
+          !!inst._ties?.[rp.name]||!!inst._exposeTop?.[rp.name]||!!inst._sliceTopTies?.[rp.name]
+        ));
         const newPorts=new Set(ports.map(p=>p.name));
         const newParamDefs={};
         for(const p of params)if(!p.isLocal)newParamDefs[p.name]=p.default||p.value||'';
         const oldParamDefs={};
         for(const p of (prevMod?.params||prevWrap?.params||[]))if(!p.isLocal)oldParamDefs[p.name]=p.default||p.value||'';
-        for(const [id,inst] of Object.entries(instances)){
-          if(inst.moduleKey!==key)continue;
-          const oldPorts=new Set(inst.ports.map(p=>p.name));
-          // Sync inst.params: prune removed, update unchanged defaults, add new params
-          const nextParams={};
-          for(const [pk,defVal] of Object.entries(newParamDefs)){
-            const curVal=inst.params?.[pk];
-            if(curVal===undefined||curVal===oldParamDefs[pk])nextParams[pk]=defVal;
-            else nextParams[pk]=curVal;
+        const finalizeReload=rmap=>{
+          if(rmap&&Object.keys(rmap).length>0){
+            for(const inst of affectedInsts)this.applyPortRebindMap(inst,rmap);
           }
-          inst.params=nextParams;
-          // Migrate port groups
-          inst.portGroups=inst.portGroups.filter(g=>{
-            g.portNames=g.portNames.filter(n=>newPorts.has(n));
-            return g.portNames.length>=2||(g.portNames.length>0&&g._userCreated);
-          });
-          // Migrate clocks/resets
-          inst.clocks=inst.clocks.filter(n=>newPorts.has(n));
-          inst.resets=inst.resets.filter(n=>newPorts.has(n));
-          inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>newPorts.has(n));
-          inst.clockGroups=inst.clockGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
-          inst.resetGroups=inst.resetGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
-          // Migrate ties
-          const newTies={};
-          for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}
-          inst._ties=newTies;
-          inst._tiesKind=Object.fromEntries(Object.entries(inst._tiesKind||{}).filter(([k])=>newPorts.has(k)));
-          // Migrate connections ([mica4 3.4] collect dropped connections for reload summary)
-          const dropped=[];
-          if(typeof connections!=='undefined'){
-            for(const c of connections.filter(c=>c.srcInst===id||c.dstInst===id)){
-              const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];
-              const srcOk=srcInst?(c.srcInst===id?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;
-              const dstOk=dstInst?(c.dstInst===id?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;
-              if(!srcOk||!dstOk){
-                dropped.push(`${srcInst?.instanceName||c.srcInst}.${c.srcPort} → ${dstInst?.instanceName||c.dstInst}.${c.dstPort}`);
-                if(typeof selectedConnId!=='undefined'&&selectedConnId===c.id)selectedConnId=null;
-                connections=connections.filter(x=>x.id!==c.id);
-                if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
+          for(const [id,inst] of Object.entries(instances)){
+            if(inst.moduleKey!==key)continue;
+            const oldPorts=new Set(inst.ports.map(p=>p.name));
+            // Sync inst.params: prune removed, update unchanged defaults, add new params
+            const nextParams={};
+            for(const [pk,defVal] of Object.entries(newParamDefs)){
+              const curVal=inst.params?.[pk];
+              if(curVal===undefined||curVal===oldParamDefs[pk])nextParams[pk]=defVal;
+              else nextParams[pk]=curVal;
+            }
+            inst.params=nextParams;
+            // Migrate port groups
+            inst.portGroups=inst.portGroups.filter(g=>{
+              g.portNames=g.portNames.filter(n=>newPorts.has(n));
+              return g.portNames.length>=2||(g.portNames.length>0&&g._userCreated);
+            });
+            // Migrate clocks/resets
+            inst.clocks=inst.clocks.filter(n=>newPorts.has(n));
+            inst.resets=inst.resets.filter(n=>newPorts.has(n));
+            inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>newPorts.has(n));
+            inst.clockGroups=inst.clockGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
+            inst.resetGroups=inst.resetGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
+            // Migrate ties
+            const newTies={};
+            for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}
+            inst._ties=newTies;
+            inst._tiesKind=Object.fromEntries(Object.entries(inst._tiesKind||{}).filter(([k])=>newPorts.has(k)));
+            // Migrate connections ([mica4 3.4] collect dropped connections for reload summary)
+            const dropped=[];
+            if(typeof connections!=='undefined'){
+              for(const c of connections.filter(c=>c.srcInst===id||c.dstInst===id)){
+                const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];
+                const srcOk=srcInst?(c.srcInst===id?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;
+                const dstOk=dstInst?(c.dstInst===id?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;
+                if(!srcOk||!dstOk){
+                  dropped.push(`${srcInst?.instanceName||c.srcInst}.${c.srcPort} → ${dstInst?.instanceName||c.dstInst}.${c.dstPort}`);
+                  if(typeof selectedConnId!=='undefined'&&selectedConnId===c.id)selectedConnId=null;
+                  connections=connections.filter(x=>x.id!==c.id);
+                  if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
+                }
               }
             }
+            if(dropped.length>0){
+              if(typeof logMsg==='function')for(const line of dropped)logMsg('[Reload] Dropped: '+line);
+              if(typeof toast==='function')toast(`Reloaded ${modName}: ${dropped.length} connection(s) dropped (see Log)`,'info',4000);
+            }
+            if(inst._exposeTop){
+              for(const k of Object.keys(inst._exposeTop))if(!newPorts.has(k))delete inst._exposeTop[k];
+            }
+            if(inst._constSlices){
+              for(const k of Object.keys(inst._constSlices))if(!newPorts.has(k))delete inst._constSlices[k];
+            }
+            if(inst._dstDefaultFill){
+              for(const k of Object.keys(inst._dstDefaultFill))if(!newPorts.has(k))delete inst._dstDefaultFill[k];
+            }
+            if(inst._sliceTopTies){
+              for(const k of Object.keys(inst._sliceTopTies))if(!newPorts.has(k))delete inst._sliceTopTies[k];
+            }
+            // Update ports with clk/rst detection and [D8] invalidateMeta + [v3 #12] sync layoutStyle
+            inst.layoutStyle=layoutStyle;
+            inst.ports=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])],cooccurInsts:[...(p.cooccurInsts||[])],isClk:typeof grouper!=='undefined'?grouper._isClock(p.name):false,isRst:typeof grouper!=='undefined'?grouper._isReset(p.name):false}));
+            inst.invalidateMeta?.();
+            for(const p of inst.ports){
+              if(oldPorts.has(p.name))continue;
+              if(inst.portGroups.some(g=>g.portNames.includes(p.name)))continue;
+              if(p.isClk)inst.clocks.push(p.name);
+              else if(p.isRst)inst.resets.push(p.name);
+              else inst.ungroupedPorts.push(p.name);
+            }
+            inst.clocks=[...new Set(inst.clocks)];
+            inst.resets=[...new Set(inst.resets)];
+            const assignedPorts=new Set([
+              ...inst.portGroups.flatMap(g=>g.portNames),
+              ...inst.clocks,
+              ...inst.resets,
+            ]);
+            inst.ungroupedPorts=inst.ungroupedPorts.filter(name=>!assignedPorts.has(name));
+            inst.ungroupedPorts=[...new Set(inst.ungroupedPorts)];
           }
-          if(dropped.length>0){
-            if(typeof logMsg==='function')for(const line of dropped)logMsg('[Reload] Dropped: '+line);
-            if(typeof toast==='function')toast(`Reloaded ${modName}: ${dropped.length} connection(s) dropped (see Log)`,'info',4000);
-          }
-          if(inst._exposeTop){
-            for(const k of Object.keys(inst._exposeTop))if(!newPorts.has(k))delete inst._exposeTop[k];
-          }
-          if(inst._constSlices){
-            for(const k of Object.keys(inst._constSlices))if(!newPorts.has(k))delete inst._constSlices[k];
-          }
-          if(inst._dstDefaultFill){
-            for(const k of Object.keys(inst._dstDefaultFill))if(!newPorts.has(k))delete inst._dstDefaultFill[k];
-          }
-          // Update ports with clk/rst detection and [D8] invalidateMeta + [v3 #12] sync layoutStyle
-          inst.layoutStyle=layoutStyle;
-          inst.ports=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])],cooccurInsts:[...(p.cooccurInsts||[])],isClk:typeof grouper!=='undefined'?grouper._isClock(p.name):false,isRst:typeof grouper!=='undefined'?grouper._isReset(p.name):false}));
-          inst.invalidateMeta?.();
-          for(const p of inst.ports){
-            if(oldPorts.has(p.name))continue;
-            if(inst.portGroups.some(g=>g.portNames.includes(p.name)))continue;
-            if(p.isClk)inst.clocks.push(p.name);
-            else if(p.isRst)inst.resets.push(p.name);
-            else inst.ungroupedPorts.push(p.name);
-          }
-          inst.clocks=[...new Set(inst.clocks)];
-          inst.resets=[...new Set(inst.resets)];
-          const assignedPorts=new Set([
-            ...inst.portGroups.flatMap(g=>g.portNames),
-            ...inst.clocks,
-            ...inst.resets,
-          ]);
-          inst.ungroupedPorts=inst.ungroupedPorts.filter(name=>!assignedPorts.has(name));
-          inst.ungroupedPorts=[...new Set(inst.ungroupedPorts)];
+        };
+        if(!this._reloadOpts?.silent&&!this._reloadOpts?.autoRebind&&hasWiredRemoved&&diff.added.length>0&&typeof showReloadDiffModal==='function'){
+          showReloadDiffModal(modName,affectedInsts,diff,finalizeReload);
+        }else{
+          finalizeReload(null);
         }
       }
     }
@@ -381,8 +712,88 @@ class VerilogParser{
       const bodyPorts=this._parseBodyPortDecls(bodyStr,pos,knownInterfaces);
       if(bodyPorts.length>0){const pm={};for(const p of ports)pm[p.name]=p;for(const bp of bodyPorts){if(pm[bp.name])Object.assign(pm[bp.name],bp);}}
       const ifSignals=this._parseInterfaceSignals(bodyStr);
-      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,ifSignals,key,isInterface:true,modports,source:originalContent.substring(m.index,endIf+13),srcPos:m.index};
+      const ifSrc=_origRange(m.index,endIf+12);
+      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,ifSignals,key,isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
     }
+  }
+  computeModulePortDiff(oldPorts,newPorts){
+    const oldMap=new Map((oldPorts||[]).map(p=>[p.name,p]));
+    const newMap=new Map((newPorts||[]).map(p=>[p.name,p]));
+    const added=[],removed=[],widthChanged=[],dirChanged=[];
+    for(const [nm,np] of newMap.entries()){
+      if(!oldMap.has(nm)){added.push(np);continue;}
+      const op=oldMap.get(nm);
+      if((op.width||'')!==(np.width||''))widthChanged.push({name:nm,oldWidth:op.width||'',newWidth:np.width||''});
+      if(op.direction!==np.direction)dirChanged.push({name:nm,oldDir:op.direction,newDir:np.direction});
+    }
+    for(const [nm,op] of oldMap.entries()){
+      if(!newMap.has(nm))removed.push(op);
+    }
+    return {added,removed,widthChanged,dirChanged};
+  }
+  suggestPortRebinds(inst,removedPorts,addedPorts){
+    const out={};
+    const usedAdded=new Set();
+    const flipDir=d=>d==='input'?'output':(d==='output'?'input':d);
+    for(const rp of (removedPorts||[])){
+      const cands=[];
+      for(const ap of (addedPorts||[])){
+        if(ap.direction!==rp.direction)continue;
+        let score=0;
+        if(typeof matcher!=='undefined'&&typeof matcher.scorePortPair==='function'){
+          const dummyAdded={...ap,direction:flipDir(ap.direction)};
+          const res=matcher.scorePortPair(inst,rp,inst,dummyAdded,{});
+          score=isFinite(res.score)?res.score:0;
+        }
+        // Boost close lexical renames (e.g. tx_data -> tx_dat, aw_addr -> awaddr)
+        const aL=rp.name.toLowerCase(),bL=ap.name.toLowerCase();
+        let lcp=0;const minL=Math.min(aL.length,bL.length);
+        while(lcp<minL&&aL[lcp]===bL[lcp])lcp++;
+        const aFlat=aL.replace(/_/g,''),bFlat=bL.replace(/_/g,'');
+        const flatMatch=aFlat===bFlat?92:0;
+        const pfxScore=Math.round((lcp/Math.max(1,Math.max(aL.length,bL.length)))*85)+((rp.width||'')===(ap.width||'')?10:0);
+        score=Math.max(score,flatMatch,pfxScore);
+        cands.push({name:ap.name,score});
+      }
+      cands.sort((a,b)=>b.score-a.score);
+      const top=cands.find(c=>!usedAdded.has(c.name)&&c.score>=70)||null;
+      if(top)usedAdded.add(top.name);
+      out[rp.name]={best:top?top.name:'',score:top?top.score:(cands[0]?.score||0),candidates:cands};
+    }
+    return out;
+  }
+  applyPortRebindMap(inst,renameMap){
+    if(!inst||!renameMap)return;
+    const entries=Object.entries(renameMap).filter(([o,n])=>o&&n&&o!==n);
+    if(!entries.length)return;
+    const map=new Map(entries);
+    if(typeof connections!=='undefined'){
+      for(const c of connections){
+        if(c.srcInst===inst.id&&map.has(c.srcPort))c.srcPort=map.get(c.srcPort);
+        if(c.dstInst===inst.id&&map.has(c.dstPort))c.dstPort=map.get(c.dstPort);
+      }
+    }
+    for(const prop of ['_ties','_tiesKind','_exposeTop','_constSlices','_dstDefaultFill','_sliceTopTies']){
+      if(!inst[prop])continue;
+      for(const [o,n] of entries){
+        if(Object.prototype.hasOwnProperty.call(inst[prop],o)){
+          inst[prop][n]=inst[prop][o];
+          delete inst[prop][o];
+        }
+      }
+    }
+    for(const g of (inst.portGroups||[])){
+      g.portNames=(g.portNames||[]).map(pn=>map.get(pn)||pn);
+      if(g.sigMap){
+        for(const [o,n] of entries){if(g.sigMap[o]){g.sigMap[n]=g.sigMap[o];delete g.sigMap[o];}}
+      }
+      if(g.slotMeta?.portSlices){
+        for(const [o,n] of entries){if(g.slotMeta.portSlices[o]){g.slotMeta.portSlices[n]=g.slotMeta.portSlices[o];delete g.slotMeta.portSlices[o];}}
+      }
+    }
+    inst.clocks=(inst.clocks||[]).map(pn=>map.get(pn)||pn);
+    inst.resets=(inst.resets||[]).map(pn=>map.get(pn)||pn);
+    inst.ungroupedPorts=(inst.ungroupedPorts||[]).map(pn=>map.get(pn)||pn);
   }
   _findEndmodule(str,start){
     const re=/endmodule\b/g;re.lastIndex=start;
@@ -706,7 +1117,7 @@ class VerilogParser{
     // Assign declIndex and 1-based lineNo in declaration order
     for(let i=0;i<ports.length;i++){
       ports[i].declIndex=i;
-      ports[i].lineNo=ports[i]._srcIdx!=null?idxToLine(ports[i]._srcIdx):i+1;
+      ports[i].lineNo=ports[i]._lineNo!=null?ports[i]._lineNo:(ports[i]._srcIdx!=null?idxToLine(ports[i]._srcIdx):i+1);
       ports[i].inlineComment=this._extractInlineComment(lines[ports[i].lineNo-1]||'');
     }
     // Check leading banner lines right before the first port (up to 4 lines back inside port list)

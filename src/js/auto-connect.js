@@ -35,7 +35,7 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
   saveSnapshot();
   let total = 0;
   for (const e of res.high) {
-    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true });
+    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
     const tags = [...e.reasons, ...e.warnings].join(', ');
     logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
     total++;
@@ -53,7 +53,7 @@ function autoConnectPair(sa, da) {
   const res = matcher.matchInstances([sa, da], { existingConns: connections });
   let total = 0;
   for (const e of res.high) {
-    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true });
+    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
     const tags = [...e.reasons, ...e.warnings].join(', ');
     logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
     total++;
@@ -99,9 +99,9 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
         <input type="checkbox" class="ac-cand-cb" data-idx="${idx}" data-cat="${escHtml(cat)}" data-high="${isHigh ? '1' : '0'}" ${isHigh ? 'checked' : ''} style="margin:0;cursor:pointer">
         <span style="min-width:30px;text-align:center;font-weight:600;color:${isHigh ? 'var(--success)' : 'var(--warning)'};font-size:10px">${c.score}</span>
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-          <b>${escHtml(c.srcInstName)}</b>.${escHtml(c.srcPort)}
+          <b>${escHtml(c.srcInstName)}</b>.${escHtml(c.srcPort)}${c.srcSlice ? `<span style="color:var(--accent2)">${escHtml(c.srcSlice)}</span>` : ''}
           <span style="color:var(--accent)">→</span>
-          <b>${escHtml(c.dstInstName)}</b>.${escHtml(c.dstPort)}
+          <b>${escHtml(c.dstInstName)}</b>.${escHtml(c.dstPort)}${c.dstSlice ? `<span style="color:var(--accent2)">${escHtml(c.dstSlice)}</span>` : ''}
         </span>
         ${widthBadge}
         <span style="display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end">${reasonTags} ${warnTags}</span>
@@ -166,11 +166,12 @@ function _applyAutoConnectCandidates(btn) {
     if (!e) continue;
     const dstP = instances[e.dstInstId]?.getPort?.(e.dstPort);
     if (dstP?.direction === 'input') {
-      const dk = `${e.dstInstId}::${e.dstPort}`;
-      if (appliedDstInputs.has(dk)) continue;
+      const baseKey = `${e.dstInstId}::${e.dstPort}`;
+      const dk = e.dstSlice ? `${baseKey}::${e.dstSlice}` : baseKey;
+      if (appliedDstInputs.has(dk) || (!e.dstSlice && appliedDstInputs.has(baseKey))) continue;
       appliedDstInputs.add(dk);
     }
-    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true });
+    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
     const sInst = instances[e.srcInstId], dInst = instances[e.dstInstId];
     if (sInst && dInst) matcher.learnConnection(sInst, e.srcPort, dInst, e.dstPort);
     const tags = [...e.reasons, ...e.warnings].join(', ');

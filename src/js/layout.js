@@ -3,7 +3,7 @@
 // ============================================================
 function _fitView(){
   const ids=Object.keys(instances);
-  if(ids.length===0&&wrappers.length===0){zoom=1;panX=0;panY=0;applyTransform();renderAllConnections();return;}
+  if(ids.length===0&&wrappers.length===0){zoom=1;panX=0;panY=0;applyTransform();if(typeof renderMinimap==='function')renderMinimap();return;}
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   for(const id of ids){
     if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(id))continue;
@@ -29,7 +29,7 @@ function _fitView(){
   const rawZoom=Math.min(vpW/(maxX-minX),vpH/(maxY-minY),2);
   zoom=(isFinite(rawZoom)&&rawZoom>0)?Math.max(0.1,rawZoom):1;
   panX=(vpW-zoom*(maxX+minX))/2;panY=(vpH-zoom*(maxY+minY))/2;
-  applyTransform();renderAllConnections();
+  applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 }
 // ============================================================
 // PURE JS RECURSIVE LAYERED AUTO-LAYOUT (v3.3 Sugiyama)

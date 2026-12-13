@@ -233,8 +233,22 @@ class ConnectionMatcher {
     return checkDir(instA, metaA, instB, metaB) || checkDir(instB, metaB, instA, metaA);
   }
 
+  // [v3.6 1.1 + P1-06] Evaluate effective bit width of a port slice (handling unpacked / 2D packed / 1D slices)
+  _sliceBits(sliceStr, port = null, evalParams = {}) {
+    if (!sliceStr) return null;
+    if (port && typeof _slicePortShape === 'function' && typeof portWidthBits === 'function') {
+      const sh = _slicePortShape(port, sliceStr, evalParams || {});
+      const b = portWidthBits({ ...port, width: sh.width, dimensions: sh.dimensions }, evalParams || {});
+      if (b != null) return b;
+    }
+    const m = String(sliceStr).trim().match(/^\[\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?\]$/);
+    if (!m) return null;
+    if (m[2] == null) return 1;
+    return Math.abs(parseInt(m[1], 10) - parseInt(m[2], 10)) + 1;
+  }
+
   // ===== Section 6.1 + [D1]: Hard Gates =====
-  checkHardGates(instA, portA, instB, portB) {
+  checkHardGates(instA, portA, instB, portB, ctx = {}) {
     if (!portA || !portB) return { ok: false, reason: 'missing_port' };
 
     // 1. Direction gate
@@ -289,9 +303,15 @@ class ConnectionMatcher {
       return { ok: false, reason: 'type_mismatch' };
     }
 
-    // 4. Scalar vs Bus isolation (1-bit control vs >1-bit bus)
-    if ((mA.isScalar && mB.bits != null && mB.bits > 1) ||
-        (mB.isScalar && mA.bits != null && mA.bits > 1)) {
+    // 4. Scalar vs Bus isolation (1-bit control vs >1-bit bus; [v3.6 1.1] use per-slot slice width if present)
+    const sliceA = ctx?.grpA?.slotMeta?.portSlices?.[portA.name] || null;
+    const sliceB = ctx?.grpB?.slotMeta?.portSlices?.[portB.name] || null;
+    const effBitsA = sliceA ? (this._sliceBits(sliceA, portA, instA.getEvalParams?.() || {}) ?? mA.bits) : mA.bits;
+    const effBitsB = sliceB ? (this._sliceBits(sliceB, portB, instB.getEvalParams?.() || {}) ?? mB.bits) : mB.bits;
+    const effScalarA = sliceA ? (effBitsA === 1) : mA.isScalar;
+    const effScalarB = sliceB ? (effBitsB === 1) : mB.isScalar;
+    if ((effScalarA && effBitsB != null && effBitsB > 1) ||
+        (effScalarB && effBitsA != null && effBitsA > 1)) {
       return { ok: false, reason: 'scalar_vs_bus' };
     }
 
@@ -436,7 +456,7 @@ class ConnectionMatcher {
 
   // ===== Section 6.3 + [D4/D6]: Explainable Linear Feature Scoring =====
   scorePortPair(instA, portA, instB, portB, ctx = {}) {
-    const gate = this.checkHardGates(instA, portA, instB, portB);
+    const gate = this.checkHardGates(instA, portA, instB, portB, ctx);
     if (!gate.ok) return { score: -Infinity, reasons: [gate.reason], warnings: [] };
 
     if (portA.direction === 'interface') {
@@ -593,14 +613,18 @@ class ConnectionMatcher {
       reasons.push(`inst(${ctx.instPrefixCrossHit})`);
     }
 
-    // 5. Width exact (+10) or multi-bit width mismatch soft penalty (-15)
-    if (mA.bits != null && mB.bits != null) {
-      if (mA.bits === mB.bits) {
+    // 5. Width exact (+10) or multi-bit width mismatch soft penalty (-15) ([v3.6 1.1] slot-aware effective bits)
+    const sA = ctx.grpA?.slotMeta?.portSlices?.[portA.name] || null;
+    const sB = ctx.grpB?.slotMeta?.portSlices?.[portB.name] || null;
+    const bitsA = sA ? (this._sliceBits(sA, portA, instA.getEvalParams?.() || {}) ?? mA.bits) : mA.bits;
+    const bitsB = sB ? (this._sliceBits(sB, portB, instB.getEvalParams?.() || {}) ?? mB.bits) : mB.bits;
+    if (bitsA != null && bitsB != null) {
+      if (bitsA === bitsB) {
         score += 10;
-        reasons.push(`${mA.bits}b`);
-      } else if (mA.bits > 1 && mB.bits > 1) {
+        reasons.push(`${bitsA}b`);
+      } else if (bitsA > 1 && bitsB > 1) {
         score -= 15;
-        warnings.push(`${mA.bits}b→${mB.bits}b`);
+        warnings.push(`${bitsA}b→${bitsB}b`);
       }
     }
 
@@ -783,8 +807,21 @@ class ConnectionMatcher {
     const blockedA = opts.blockedA || this._getBlockedInputs(instA, existingConns);
     const blockedB = opts.blockedB || this._getBlockedInputs(instB, existingConns);
 
-    const portsA = (grpA.portNames || []).filter(n => !blockedA.has(n)).map(n => instA.getPort(n)).filter(Boolean);
-    const portsB = (grpB.portNames || []).filter(n => !blockedB.has(n)).map(n => instB.getPort(n)).filter(Boolean);
+    const isSlotBlocked = (instObj, grpObj, pn, blockedSet) => {
+      const sl = grpObj?.slotMeta?.portSlices?.[pn] || null;
+      if (!sl) return blockedSet.has(pn);
+      if (blockedSet.has(pn) || blockedSet.has(`${pn}::${sl}`)) return true;
+      const isIn = instObj.getPort(pn)?.direction === 'input';
+      if (isIn && ((instObj._constSlices?.[pn] || []).some(x => x.slice === sl) || (instObj._sliceTopTies?.[pn] || []).some(x => x.slice === sl))) return true;
+      for (const c of existingConns) {
+        if (c.dstInst === instObj.id && c.dstPort === pn && (c.dstSlice || null) === sl) {
+          if (isIn) return true;
+        }
+      }
+      return false;
+    };
+    const portsA = (grpA.portNames || []).filter(n => !isSlotBlocked(instA, grpA, n, blockedA)).map(n => instA.getPort(n)).filter(Boolean);
+    const portsB = (grpB.portNames || []).filter(n => !isSlotBlocked(instB, grpB, n, blockedB)).map(n => instB.getPort(n)).filter(Boolean);
     if (!portsA.length || !portsB.length) return { high: [], medium: [], all: [], avgScore: 0, matchedRatio: 0 };
 
     const affixesA = this._computeGroupAffixes(instA, grpA.portNames);
@@ -810,7 +847,9 @@ class ConnectionMatcher {
     for (const { i, j, detail } of solved) {
       usedA.add(portsA[i].name);
       usedB.add(portsB[j].name);
-      matched.push(this._orientEdge(instA, portsA[i], instB, portsB[j], detail, grpA.name, grpB.name, grpCat));
+      const slA = grpA.slotMeta?.portSlices?.[portsA[i].name] || null;
+      const slB = grpB.slotMeta?.portSlices?.[portsB[j].name] || null;
+      matched.push(this._orientEdge(instA, portsA[i], instB, portsB[j], detail, grpA.name, grpB.name, grpCat, slA, slB));
     }
 
     // [P2] Round 2 BP: Group -> Port exclusive context bonus for 1..2 leftover ports in locked high-conf group
@@ -829,7 +868,9 @@ class ConnectionMatcher {
       );
       for (const { i, j, detail } of r2Solved) {
         const capped = { ...detail, score: Math.min(79, detail.score) };
-        matched.push(this._orientEdge(instA, remA[i], instB, remB[j], capped, grpA.name, grpB.name, grpCat));
+        const slA = grpA.slotMeta?.portSlices?.[remA[i].name] || null;
+        const slB = grpB.slotMeta?.portSlices?.[remB[j].name] || null;
+        matched.push(this._orientEdge(instA, remA[i], instB, remB[j], capped, grpA.name, grpB.name, grpCat, slA, slB));
       }
     }
 
@@ -840,13 +881,17 @@ class ConnectionMatcher {
     return { high, medium, all: matched, avgScore, matchedRatio, crossHit };
   }
 
-  _orientEdge(instA, portA, instB, portB, detail, grpAName, grpBName, category) {
+  _orientEdge(instA, portA, instB, portB, detail, grpAName, grpBName, category, sliceA = null, sliceB = null) {
     let srcInst = instA, srcPort = portA, dstInst = instB, dstPort = portB;
+    let srcSlice = sliceA || null, dstSlice = sliceB || null;
     if (portA.direction === 'input' && portB.direction === 'output') {
       srcInst = instB; srcPort = portB; dstInst = instA; dstPort = portA;
+      srcSlice = sliceB || null; dstSlice = sliceA || null;
     }
     const sm = ensurePortMeta(srcPort, srcInst.getEvalParams?.() || {});
     const dm = ensurePortMeta(dstPort, dstInst.getEvalParams?.() || {});
+    const effSrcBits = srcSlice ? (this._sliceBits(srcSlice, srcPort, srcInst.getEvalParams?.() || {}) ?? sm.bits) : sm.bits;
+    const effDstBits = dstSlice ? (this._sliceBits(dstSlice, dstPort, dstInst.getEvalParams?.() || {}) ?? dm.bits) : dm.bits;
     let cat = category;
     if (!cat) {
       if (sm.infraKind === 'clk' || sm.infraKind === 'rst' || dm.infraKind === 'clk' || dm.infraKind === 'rst') cat = 'clkrst';
@@ -857,12 +902,14 @@ class ConnectionMatcher {
       srcInstName: srcInst.instanceName,
       srcPort: srcPort.name,
       srcDir: srcPort.direction,
-      srcBits: sm.bits,
+      srcBits: effSrcBits,
+      srcSlice,
       dstInstId: dstInst.id,
       dstInstName: dstInst.instanceName,
       dstPort: dstPort.name,
       dstDir: dstPort.direction,
-      dstBits: dm.bits,
+      dstBits: effDstBits,
+      dstSlice,
       score: detail.score,
       rawScore: detail.rawScore,
       reasons: detail.reasons || [],
@@ -913,10 +960,13 @@ class ConnectionMatcher {
     return false;
   }
 
-  // [D5 + audit C4] Hub / Matrix / Crossbar role detection (dedup channel-split WR/RD siblings by residualKey)
+  // [D5 + audit C4 + v3.6 P2-07] Hub / Matrix / Crossbar role detection (dedup channel-split WR/RD siblings by residualKey)
   _isHubInstance(inst) {
     if (!inst) return false;
     if (_HUB_NAME_RE.test(inst.moduleName || '') || _HUB_NAME_RE.test(inst.instanceName || '')) {
+      return true;
+    }
+    if ((inst.portGroups || []).some(g => g.slotMeta && g.slotMeta.slotCount >= 2)) {
       return true;
     }
     const famKeys = new Map();
@@ -979,13 +1029,15 @@ class ConnectionMatcher {
     }
     const usedGroupKeys = new Set();
     const emittedPairs = new Set();
-    // [mica4 P1-11 + audit C8 + mican P2-11] Pre-populate emittedPairs and usedScalarIf (allowing monitor attachment)
+    // [mica4 P1-11 + audit C8 + mican P2-11 + v3.6 P1-07] Pre-populate emittedPairs and usedScalarIf (slice-aware)
     for (const ec of (existingConns || [])) {
-      emittedPairs.add(`${ec.srcInst}.${ec.srcPort}->${ec.dstInst}.${ec.dstPort}`);
+      const sSl = ec.srcSlice || '';
+      const dSl = ec.dstSlice || '';
+      emittedPairs.add(`${ec.srcInst}.${ec.srcPort}${sSl}->${ec.dstInst}.${ec.dstPort}${dSl}`);
       const sp = _getInst(ec.srcInst)?.getPort?.(ec.srcPort);
       const dp = _getInst(ec.dstInst)?.getPort?.(ec.dstPort);
       if (sp && dp && (sp.direction === 'inout' || sp.direction === 'interface' || dp.direction === 'inout' || dp.direction === 'interface')) {
-        emittedPairs.add(`${ec.dstInst}.${ec.dstPort}->${ec.srcInst}.${ec.srcPort}`);
+        emittedPairs.add(`${ec.dstInst}.${ec.dstPort}${dSl}->${ec.srcInst}.${ec.srcPort}${sSl}`);
       }
       if (!ec.dstSlice && !ec.srcSlice && !_isMonIf(ec.srcInst, ec.srcPort) && !_isMonIf(ec.dstInst, ec.dstPort)) {
         if (_isScalarNonMonIf(ec.srcInst, ec.srcPort)) usedScalarIf.get(ec.srcInst)?.add(ec.srcPort);
@@ -994,12 +1046,16 @@ class ConnectionMatcher {
     }
 
     const addEdgeIfFree = (edge, bucket) => {
-      const pairKey = `${edge.srcInstId}.${edge.srcPort}->${edge.dstInstId}.${edge.dstPort}`;
-      const revKey = `${edge.dstInstId}.${edge.dstPort}->${edge.srcInstId}.${edge.srcPort}`;
+      const sSl = edge.srcSlice || '';
+      const dSl = edge.dstSlice || '';
+      const pairKey = `${edge.srcInstId}.${edge.srcPort}${sSl}->${edge.dstInstId}.${edge.dstPort}${dSl}`;
+      const revKey = `${edge.dstInstId}.${edge.dstPort}${dSl}->${edge.srcInstId}.${edge.srcPort}${sSl}`;
       if (emittedPairs.has(pairKey) || ((edge.srcDir === 'inout' || edge.srcDir === 'interface') && emittedPairs.has(revKey))) return false;
       const involvesMonIf = _isMonIf(edge.srcInstId, edge.srcPort) || _isMonIf(edge.dstInstId, edge.dstPort);
-      if (edge.dstDir === 'input' && usedInputs.get(edge.dstInstId)?.has(edge.dstPort)) return false;
-      if (edge.srcDir === 'input' && usedInputs.get(edge.srcInstId)?.has(edge.srcPort)) return false;
+      const dstKey = dSl ? `${edge.dstPort}::${dSl}` : edge.dstPort;
+      const srcKey = sSl ? `${edge.srcPort}::${sSl}` : edge.srcPort;
+      if (edge.dstDir === 'input' && (usedInputs.get(edge.dstInstId)?.has(edge.dstPort) || (dSl && usedInputs.get(edge.dstInstId)?.has(dstKey)))) return false;
+      if (edge.srcDir === 'input' && (usedInputs.get(edge.srcInstId)?.has(edge.srcPort) || (sSl && usedInputs.get(edge.srcInstId)?.has(srcKey)))) return false;
       if (!involvesMonIf) {
         if (_isScalarNonMonIf(edge.dstInstId, edge.dstPort) && usedScalarIf.get(edge.dstInstId)?.has(edge.dstPort)) return false;
         if (_isScalarNonMonIf(edge.srcInstId, edge.srcPort) && usedScalarIf.get(edge.srcInstId)?.has(edge.srcPort)) return false;
@@ -1007,8 +1063,8 @@ class ConnectionMatcher {
       emittedPairs.add(pairKey);
       if (edge.srcDir === 'inout' || edge.srcDir === 'interface') emittedPairs.add(revKey);
       if (bucket === high) {
-        if (edge.dstDir === 'input') usedInputs.get(edge.dstInstId)?.add(edge.dstPort);
-        if (edge.srcDir === 'input') usedInputs.get(edge.srcInstId)?.add(edge.srcPort);
+        if (edge.dstDir === 'input') usedInputs.get(edge.dstInstId)?.add(dstKey);
+        if (edge.srcDir === 'input') usedInputs.get(edge.srcInstId)?.add(srcKey);
         if (!involvesMonIf && _isScalarNonMonIf(edge.dstInstId, edge.dstPort)) usedScalarIf.get(edge.dstInstId)?.add(edge.dstPort);
         if (!involvesMonIf && _isScalarNonMonIf(edge.srcInstId, edge.srcPort)) usedScalarIf.get(edge.srcInstId)?.add(edge.srcPort);
       }
@@ -1048,17 +1104,44 @@ class ConnectionMatcher {
 
     // ===== Phase B: Round 1 & Round 2 Group <-> Port Bidirectional Matching (with D5 Hub Bias) =====
     const seedGroupPairs = new Set();
+    // Track per-group external peer wire counts so already-occupied point-to-point bus groups
+    // (e.g. u_fifo.S_AXI already wired to u_dma) are not backwards-paired with another peer (u_bridge.M_AXIL).
+    const grpPeerCounts = new Map(); // "instId::grpName" -> Map<otherInstId, count>
+    const _getInstById = id => sortedInsts.find(x => x.id === id) || (typeof instances !== 'undefined' && instances ? instances[id] : null);
+    const recordGrpPeer = (instObj, portName, portSlice, otherInstId, otherPortName, otherSlice) => {
+      if (!instObj || !otherInstId || otherInstId === instObj.id) return;
+      const g = (instObj.portGroups || []).find(gr => gr.portNames.includes(portName) && (!gr.slotMeta || (gr.slotMeta.portSlices?.[portName] || null) === (portSlice || null)));
+      if (!g) return;
+      // [micav P2-04] Exclude passive monitor peers so attaching a monitor never locks out master/slave bus groups
+      const otherInst = _getInstById(otherInstId);
+      const otherGrp = otherInst ? (otherInst.portGroups || []).find(gr => gr.portNames.includes(otherPortName) && (!gr.slotMeta || (gr.slotMeta.portSlices?.[otherPortName] || null) === (otherSlice || null))) : null;
+      if (otherGrp?.role === 'monitor') return;
+      const gk = `${instObj.id}::${g.name}`;
+      let pm = grpPeerCounts.get(gk);
+      if (!pm) { pm = new Map(); grpPeerCounts.set(gk, pm); }
+      pm.set(otherInstId, (pm.get(otherInstId) || 0) + 1);
+    };
     for (const c of existingConns) {
       const iA = sortedInsts.find(x => x.id === c.srcInst);
       const iB = sortedInsts.find(x => x.id === c.dstInst);
+      if (iA) recordGrpPeer(iA, c.srcPort, c.srcSlice, c.dstInst, c.dstPort, c.dstSlice);
+      if (iB) recordGrpPeer(iB, c.dstPort, c.dstSlice, c.srcInst, c.srcPort, c.srcSlice);
       if (!iA || !iB) continue;
-      const gA = iA.portGroups.find(g => g.portNames.includes(c.srcPort));
-      const gB = iB.portGroups.find(g => g.portNames.includes(c.dstPort));
+      const gA = iA.portGroups.find(g => g.portNames.includes(c.srcPort) && (!g.slotMeta || (g.slotMeta.portSlices?.[c.srcPort] || null) === (c.srcSlice || null)));
+      const gB = iB.portGroups.find(g => g.portNames.includes(c.dstPort) && (!g.slotMeta || (g.slotMeta.portSlices?.[c.dstPort] || null) === (c.dstSlice || null)));
       if (gA && gB) {
         seedGroupPairs.add(`${iA.id}::${gA.name}|${iB.id}::${gB.name}`);
         seedGroupPairs.add(`${iB.id}::${gB.name}|${iA.id}::${gA.name}`);
       }
     }
+    const isOccupiedByOther = (instId, grpName, peerInstId) => {
+      const pm = grpPeerCounts.get(`${instId}::${grpName}`);
+      if (!pm) return false;
+      for (const [otherId, cnt] of pm.entries()) {
+        if (otherId !== peerInstId && cnt >= 2) return true;
+      }
+      return false;
+    };
 
     const groupCandidates = [];
     for (let i = 0; i < sortedInsts.length; i++) {
@@ -1076,6 +1159,9 @@ class ConnectionMatcher {
         for (let gi = 0; gi < grpsA.length; gi++) {
           for (let gj = 0; gj < grpsB.length; gj++) {
             const gA = grpsA[gi], gB = grpsB[gj];
+            if (gA.role !== 'monitor' && gB.role !== 'monitor') {
+              if (isOccupiedByOther(instA.id, gA.name, instB.id) || isOccupiedByOther(instB.id, gB.name, instA.id)) continue;
+            }
             if (gA.protocol && gB.protocol) {
               const famA = gA.family || (typeof grouper !== 'undefined' ? grouper.protocols[gA.protocol]?.family : gA.protocol);
               const famB = gB.family || (typeof grouper !== 'undefined' ? grouper.protocols[gB.protocol]?.family : gB.protocol);
@@ -1142,7 +1228,7 @@ class ConnectionMatcher {
     for (const inst of sortedInsts) {
       const s = new Set();
       for (const g of (inst.portGroups || [])) {
-        if (usedGroupKeys.has(`${inst.id}::${g.name}`)) {
+        if (usedGroupKeys.has(`${inst.id}::${g.name}`) || g.slotMeta) {
           for (const pn of g.portNames) s.add(pn);
         }
       }
@@ -1162,6 +1248,13 @@ class ConnectionMatcher {
         const clkDomA = this._getInstClkNet(instA, existingConns);
         const clkDomB = this._getInstClkNet(instB, existingConns);
         const solved = this._solveBipartite(instA, freeA, instB, freeB, (pA, pB) => {
+          // [micav P1-01] Block Phase C leakage from occupied non-monitor bus groups skipped in Phase B
+          const gA = (instA.portGroups || []).find(gr => gr.portNames.includes(pA.name));
+          const gB = (instB.portGroups || []).find(gr => gr.portNames.includes(pB.name));
+          if ((gA && gA.role !== 'monitor' && gB?.role !== 'monitor' && isOccupiedByOther(instA.id, gA.name, instB.id)) ||
+              (gB && gB.role !== 'monitor' && gA?.role !== 'monitor' && isOccupiedByOther(instB.id, gB.name, instA.id))) {
+            return { score: -Infinity, reasons: ['group_occupied'], warnings: [] };
+          }
           if (!_isMonIf(instA.id, pA.name) && !_isMonIf(instB.id, pB.name)) {
             if ((_isScalarNonMonIf(instA.id, pA.name) && usedScalarIf.get(instA.id)?.has(pA.name)) ||
                 (_isScalarNonMonIf(instB.id, pB.name) && usedScalarIf.get(instB.id)?.has(pB.name))) {

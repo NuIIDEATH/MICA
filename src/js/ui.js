@@ -121,6 +121,32 @@ document.addEventListener('contextmenu',e=>{
       // Connected but no connection found — fall through
     }
   }
+  // Right-click on a packed struct port → offer Expand Struct (Unpack/Pack)
+  const portSlot=e.target.closest('.port-slot');
+  if(portSlot&&!portDot?.closest('.port-slot')?.querySelector('.port-dot.connected')){
+    const dot=portSlot.querySelector('.port-dot[data-port]');
+    const instDom=portSlot.closest('.instance');
+    const id=instDom?.dataset?.instId;
+    const pn=dot?.dataset?.port;
+    const instObj=id?instances[id]:null;
+    const pObj=instObj?.getPort?.(pn);
+    if(pObj&&pObj.type&&typeof parser!=='undefined'&&parser.getStruct?.(pObj.type)&&!pObj.width&&!(pObj.dimensions||[]).length&&pObj.direction!=='inout'){
+      e.preventDefault();
+      if(typeof guardReadOnly==='function'&&guardReadOnly())return;
+      selectInstance(id);
+      if(ctxMenu)ctxMenu.remove();
+      ctxMenu=document.createElement('div');ctxMenu.className='ctx-menu';
+      ctxMenu.style.left=e.clientX+'px';ctxMenu.style.top=e.clientY+'px';
+      ctxMenu.innerHTML=`<div class="ctx-item" data-action="expandstruct">📦 Expand Struct "${escHtml(pn)}" (${escHtml(pObj.type)})</div>`;
+      ctxMenu.addEventListener('click',ev=>{
+        if(ev.target.dataset.action==='expandstruct'&&typeof expandStructPortUI==='function')expandStructPortUI(id,pn);
+        ctxMenu.remove();ctxMenu=null;
+      });
+      document.body.appendChild(ctxMenu);
+      setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu){ctxMenu.remove();ctxMenu=null;}},{once:true}),10);
+      return;
+    }
+  }
   // First check if right-clicking a group header
   const grpHdr=e.target.closest('.group-header[data-group]');
   if(grpHdr){
@@ -144,7 +170,13 @@ document.addEventListener('contextmenu',e=>{
         saveSnapshot();
         const inst=instances[id];if(inst){
           const g=inst.portGroups.find(x=>x.name===gn);
-          if(g){inst.ungroupedPorts.push(...g.portNames);inst.portGroups=inst.portGroups.filter(x=>x.name!==gn);}
+          if(g){
+            inst.portGroups=inst.portGroups.filter(x=>x.name!==gn);
+            const stillGrouped=new Set(inst.portGroups.flatMap(x=>x.portNames||[]));
+            for(const pn of g.portNames){
+              if(!stillGrouped.has(pn)&&!inst.ungroupedPorts.includes(pn))inst.ungroupedPorts.push(pn);
+            }
+          }
           syncGroupsToSameModule(inst);
         }
         renderAllInstances();updateProps();
@@ -349,6 +381,7 @@ let confDefines='';
 let confTopParams=[];
 let confWireFocus='dim'; // dim | off | hide
 let confClkRstStyle='stub'; // stub | dim | normal
+let confWireStyle='bezier'; // bezier | orthogonal
 function _parseTopParamsText(text){
   const out=[];
   for(const raw of String(text||'').split(/\r?\n/)){
@@ -600,12 +633,13 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
   if('defines' in s)confDefines=s.defines;
   if('wireFocus' in s)confWireFocus=s.wireFocus;
   if('clkRstStyle' in s)confClkRstStyle=s.clkRstStyle;
+  if('wireStyle' in s)confWireStyle=s.wireStyle;
   if('theme' in s)applyTheme(s.theme); // last — applyTheme triggers _saveConf, must run after all values set
 }catch(e){}
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
   localStorage.setItem('mica_conf',JSON.stringify(o));
 }
 function toggleConfGrid(v){
@@ -629,7 +663,7 @@ function previewConfTheme(theme,button){
   }
 }
 function _confState(){
-  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutDir,confWireFocus,confClkRstStyle,confLooseGroups,
+  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutDir,confWireFocus,confClkRstStyle,confWireStyle,confLooseGroups,
     minimapVisible,
     confTightThresh,confLooseThresh,confDbscanThresh,confUserModName,confUserModTrunc,confUserModPad,
     confTopMode,confExportMode,confCustomName,confTopPrefixI,confTopPrefixO,confTopSuffixI,confTopSuffixO,
@@ -639,7 +673,7 @@ function _restoreConfState(s){
   if(!s)return;
   confTopName=s.confTopName;confTheme=s.confTheme;confShowGrid=s.confShowGrid;
   confLayoutDensity=s.confLayoutDensity;confLayoutDir=s.confLayoutDir||'lr';
-  confWireFocus=s.confWireFocus||'dim';confClkRstStyle=s.confClkRstStyle||'stub';
+  confWireFocus=s.confWireFocus||'dim';confClkRstStyle=s.confClkRstStyle||'stub';confWireStyle=s.confWireStyle||'bezier';
   confLooseGroups=s.confLooseGroups;confTightThresh=s.confTightThresh;
   confLooseThresh=s.confLooseThresh;confDbscanThresh=s.confDbscanThresh;
   confUserModName=s.confUserModName;confUserModTrunc=s.confUserModTrunc;
@@ -665,7 +699,7 @@ function _resetConfForm(){
   confTopName='soc_top';confTopMode='inst';confCustomName='';
   confExportMode='auto';confTheme='dark';
   confLayoutDensity='normal';confLayoutDir='lr';
-  confWireFocus='dim';confClkRstStyle='stub';
+  confWireFocus='dim';confClkRstStyle='stub';confWireStyle='bezier';
   confLooseGroups=false;confTightThresh=0.5;confLooseThresh=0.15;confDbscanThresh=0.65;
   confUserModName='user_mod';confUserModTrunc='trunc_low';confUserModPad='pad0_high';
   confTopPrefixI=confTopPrefixO=confTopSuffixI=confTopSuffixO=false;
@@ -707,8 +741,10 @@ function _commitConfDialog(btn){
         if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
       }
     }
-    parser.defines={};parser.sourceFiles={};parser.packages={};
-    for(const [name,text] of Object.entries(sources)){
+    parser.defines={};parser.sourceFiles={};parser.packages={};parser.structs={};parser.missingIncludes=[];
+    const orderedEntries=Object.entries(sources);
+    if(typeof _micaFileOrder==='function')orderedEntries.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
+    for(const [name,text] of orderedEntries){
       if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
       parser.parseFile(name,text);
     }
@@ -781,6 +817,11 @@ function showConfDialog(){
             <option value="stub" ${confClkRstStyle==='stub'?'selected':''}>Net Stubs</option>
             <option value="dim" ${confClkRstStyle==='dim'?'selected':''}>Dimmed</option>
             <option value="normal" ${confClkRstStyle==='normal'?'selected':''}>Normal</option>
+          </select></div>
+          <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Wire Style</div>
+          <select id="conf-wire-style" onchange="confWireStyle=this.value;renderAllConnectionsRaf()" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+            <option value="bezier" ${confWireStyle==='bezier'?'selected':''}>Bezier</option>
+            <option value="orthogonal" ${confWireStyle==='orthogonal'?'selected':''}>Orthogonal</option>
           </select></div>
         </div>
       </div>

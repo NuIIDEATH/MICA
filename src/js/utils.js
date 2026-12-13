@@ -2,6 +2,75 @@
 // ============================================================
 function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function _escJsAttr(s){return escHtml(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"));}
+// [v3.6 2.1 + P0-03] Queued IP Reload Diff & Re-bind Modal (defers cleanup until Apply/Skip)
+const _reloadDiffQueue=[];
+let _reloadDiffActive=false;
+function _drainReloadDiffQueue(){
+  if(_reloadDiffActive||!_reloadDiffQueue.length)return;
+  _reloadDiffActive=true;
+  const item=_reloadDiffQueue.shift();
+  const {modName,instList,diff,onFinalize}=item;
+  let finalized=false;
+  const finish=(rmap,reboundCnt=0)=>{
+    if(finalized)return;
+    finalized=true;
+    if(typeof onFinalize==='function')onFinalize(rmap);
+    if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+    if(typeof renderAllInstances==='function')renderAllInstances();
+    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+    if(typeof updateProps==='function')updateProps();
+    if(typeof scanErrors==='function')scanErrors();
+    if(reboundCnt>0)toast(`Re-bound ${reboundCnt} renamed port(s) on ${modName}`,'success');
+    _reloadDiffActive=false;
+    _drainReloadDiffQueue();
+  };
+  if(typeof showModal!=='function'||!instList?.length){finish(null);return;}
+  const sug=parser.suggestPortRebinds(instList[0],diff.removed,diff.added);
+  const rows=diff.removed.map(rp=>{
+    const info=sug[rp.name]||{best:'',candidates:[]};
+    const opts=[`<option value="">— Drop connection/tie —</option>`]
+      .concat(diff.added.filter(ap=>ap.direction===rp.direction).map(ap=>{
+        const sc=info.candidates.find(c=>c.name===ap.name)?.score||0;
+        return `<option value="${escHtml(ap.name)}" ${info.best===ap.name?'selected':''}>${escHtml(ap.name)}${sc?` (${sc})`:''}</option>`;
+      })).join('');
+    return `<tr><td style="padding:3px 6px;font-family:monospace;color:var(--danger)">${escHtml(rp.name)}</td><td style="padding:3px 6px">→</td><td style="padding:3px 6px"><select data-rebind-old="${escHtml(rp.name)}" style="width:100%;font-size:11px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:2px 4px">${opts}</select></td></tr>`;
+  }).join('');
+  const body=`<div style="font-size:11px;margin-bottom:8px">Module <b>${escHtml(modName)}</b> reloaded (+${diff.added.length} added, -${diff.removed.length} removed, ${diff.widthChanged.length} width changed, ${diff.dirChanged.length} dir changed).</div>
+    <table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="text-align:left;padding:3px 6px">Removed Port</th><th></th><th style="text-align:left;padding:3px 6px">Re-bind To</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const actions=`<button class="mica-btn accent" id="btn-rebind-apply">✅ Apply Re-bind</button><button class="mica-btn ghost" id="btn-rebind-skip">Skip</button>`;
+  const ov=showModal(`🔄 IP Reload Diff & Re-bind: ${modName}`,body,actions);
+  document.getElementById('btn-rebind-apply')?.addEventListener('click',function(){
+    const overlay=this.closest('.modal-overlay');
+    const rmap={};
+    overlay?.querySelectorAll('select[data-rebind-old]').forEach(sel=>{if(sel.value)rmap[sel.dataset.rebindOld]=sel.value;});
+    const cnt=Object.keys(rmap).length;
+    if(cnt>0&&typeof saveSnapshot==='function')saveSnapshot({includeParser:true});
+    overlay?.remove();
+    finish(cnt>0?rmap:null,cnt);
+  });
+  document.getElementById('btn-rebind-skip')?.addEventListener('click',function(){
+    this.closest('.modal-overlay')?.remove();
+    finish(null,0);
+  });
+  if(ov){
+    const obs=new MutationObserver(()=>{if(!document.body.contains(ov)){obs.disconnect();finish(null,0);}});
+    obs.observe(document.body,{childList:true});
+  }
+}
+function showReloadDiffModal(modName,instList,diff,onFinalize){
+  _reloadDiffQueue.push({modName,instList,diff,onFinalize});
+  _drainReloadDiffQueue();
+}
+function _micaFileOrder(nm,txt){
+  if(/\.(?:svh|vh)$/i.test(nm))return 0;
+  if(/\.json$/i.test(nm))return 4;
+  const s=String(txt||'');
+  const hasMod=/\bmodule\b/.test(s);
+  const hasIf=/\binterface\b/.test(s);
+  if(!hasMod&&!hasIf&&(/`define\b/.test(s)||/\bpackage\b/.test(s)))return 1;
+  if(!hasMod&&hasIf)return 2;
+  return 3;
+}
 function highlightSV(el,code){
   if(!el)return;
   if(!code){el.innerHTML='<span class="no-content">No source available.</span>';return;}
@@ -167,6 +236,7 @@ function loadWrapJsonObject(data,filename){
       for(const k of Object.keys(inst._exposeTop||{}))if(!newPorts.has(k))delete inst._exposeTop[k];
       for(const k of Object.keys(inst._constSlices||{}))if(!newPorts.has(k))delete inst._constSlices[k];
       for(const k of Object.keys(inst._dstDefaultFill||{}))if(!newPorts.has(k))delete inst._dstDefaultFill[k];
+      for(const k of Object.keys(inst._sliceTopTies||{}))if(!newPorts.has(k))delete inst._sliceTopTies[k];
       if(inst.clockGroups)inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
       if(inst.resetGroups)inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
       const nextParams={};
@@ -216,9 +286,19 @@ function loadFiles(files){
     r.onerror=()=>res({name:f.name,text:null});
     r.readAsText(f);
   }));
-  const _fileOrder=nm=>/\.(?:vh|svh)$/i.test(nm)?0:/\.json$/i.test(nm)?2:1;
+  const _fileOrder=(nm,txt)=>{
+    if(/\.(?:vh|svh)$/i.test(nm))return 0;
+    if(/\.json$/i.test(nm))return 4;
+    const s=String(txt||'');
+    const hasDef=/^\s*`define\b/m.test(s)||/\bpackage\s+\w+/m.test(s);
+    const hasIf=/^\s*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+    const hasMod=/^\s*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+    if(hasDef&&!hasMod&&!hasIf)return 1;
+    if(hasIf&&!hasMod)return 2;
+    return 3;
+  };
   Promise.all(readProms).then(items=>{
-    items.sort((a,b)=>_fileOrder(a.name)-_fileOrder(b.name));
+    items.sort((a,b)=>_fileOrder(a.name,a.text)-_fileOrder(b.name,b.text));
     let okCount=0,failCount=0;
     for(const {name,text} of items){
       if(text==null){failCount++;continue;}
@@ -317,11 +397,18 @@ function removeFile(fn){
   }
   parser.defines={};
   parser.packages={};
-  for(const [fName,code] of Object.entries(parser.sourceFiles||{})){
+  parser.structs={};
+  parser.missingIncludes=[];
+  for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
     if(/\.json$/i.test(fName))continue;
     if(typeof parser._parseDefines==='function')parser._parseDefines(parser._stripCommentsPreserve(code||''));
     const pre=parser._preprocess(code||'');
-    if(typeof parser._parsePackages==='function')parser._parsePackages(parser._stripCommentsPreserve(pre));
+    const cleanPre=parser._stripCommentsPreserve(pre);
+    if(typeof parser._parsePackages==='function')parser._parsePackages(cleanPre);
+    if(typeof parser._parseStructs==='function'){
+      const noPkg=cleanPre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
+      parser._parseStructs(noPkg,null,{});
+    }
   }
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();
@@ -356,11 +443,18 @@ function clearAllFiles(){
   selModKeys.clear();
   parser.defines={};
   parser.packages={};
-  for(const [fName,code] of Object.entries(parser.sourceFiles||{})){
+  parser.structs={};
+  parser.missingIncludes=[];
+  for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
     if(/\.json$/i.test(fName))continue;
     if(typeof parser._parseDefines==='function')parser._parseDefines(parser._stripCommentsPreserve(code||''));
     const pre=parser._preprocess(code||'');
-    if(typeof parser._parsePackages==='function')parser._parsePackages(parser._stripCommentsPreserve(pre));
+    const cleanPre=parser._stripCommentsPreserve(pre);
+    if(typeof parser._parsePackages==='function')parser._parsePackages(cleanPre);
+    if(typeof parser._parseStructs==='function'){
+      const noPkg=cleanPre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
+      parser._parseStructs(noPkg,null,{});
+    }
   }
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();

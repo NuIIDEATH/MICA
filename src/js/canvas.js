@@ -143,18 +143,17 @@ function placeWaypoint(srcInstId,srcPortName,x,y){
     if(!sDom)return;
     const wr=canvasWrap.getBoundingClientRect();
     const dots=sDom.querySelectorAll('.port-dot[data-port]');
-    let bestDist=Infinity,bestR=null;
-    const sc=_wpScreen(wp.x,wp.y);
+    let bestDist=Infinity,bestPt=null;
     for(const d of dots){
       if(d.dataset.port===wp.srcPortName){
         const r=d.getBoundingClientRect();
-        const cx=r.left+r.width/2,cy=r.top+r.height/2;
-        const dx=cx-(wr.left+sc.x),dy=cy-(wr.top+sc.y);
+        const cx=(r.left+r.width/2-wr.left-panX)/zoom,cy=(r.top+r.height/2-wr.top-panY)/zoom;
+        const dx=cx-wp.x,dy=cy-wp.y;
         const dist=dx*dx+dy*dy;
-        if(dist<bestDist){bestDist=dist;bestR=r;}
+        if(dist<bestDist){bestDist=dist;bestPt={x:cx,y:cy};}
       }
     }
-    if(bestR){const sx=bestR.left+bestR.width/2-wr.left,sy=bestR.top+bestR.height/2-wr.top;line.setAttribute('d',`M${sx},${sy} C${(sx+sc.x)/2},${sy} ${(sx+sc.x)/2},${sc.y} ${sc.x},${sc.y}`);}
+    if(bestPt){const sx=bestPt.x,sy=bestPt.y;line.setAttribute('d',`M${sx},${sy} C${(sx+wp.x)/2},${sy} ${(sx+wp.x)/2},${wp.y} ${wp.x},${wp.y}`);}
   };
   wp.updateLine();
   // Events
@@ -258,8 +257,8 @@ function startInstDrag(inst,e){
     }
   });
 }
-function startConnDrag(instId,portName,e){
-  connDrag={srcInstId:instId,srcPortName:portName,startSX:e.clientX,startSY:e.clientY,hasMoved:false};
+function startConnDrag(instId,portName,e,slice=null){
+  connDrag={srcInstId:instId,srcPortName:portName,srcSlice:slice||null,startSX:e.clientX,startSY:e.clientY,hasMoved:false};
   const line=document.createElementNS('http://www.w3.org/2000/svg','path');
   line.setAttribute('stroke','var(--accent2)');
   line.setAttribute('fill','none');line.setAttribute('stroke-dasharray','5 3');
@@ -323,10 +322,9 @@ function startBusDrag(instId,groupName,e){
         if(hdr){
           const wr=canvasWrap.getBoundingClientRect();
           const hr=hdr.getBoundingClientRect();
-          const sx=hr.left+hr.width/2-wr.left,sy=hr.top+hr.height/2-wr.top;
+          const sx=(hr.left+hr.width/2-wr.left-panX)/zoom,sy=(hr.top+hr.height/2-wr.top-panY)/zoom;
           const cvx=parseFloat(d.style.left)+7,cvy=parseFloat(d.style.top)+7;
-          const sc=_wpScreen(cvx,cvy);
-          if(!isNaN(sc.x))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+sc.x)/2},${sy} ${(sx+sc.x)/2},${sc.y} ${sc.x},${sc.y}`);
+          if(!isNaN(cvx))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+cvx)/2},${sy} ${(sx+cvx)/2},${cvy} ${cvx},${cvy}`);
           if(!d._guideLine.parentNode){const sel=getSelectedIds();(sel.has(d._busSrc)?selConnSvg:connSvg).appendChild(d._guideLine);}
         }
       }
@@ -350,24 +348,24 @@ function startBusDrag(instId,groupName,e){
   }
   if(connDrag&&connDrag.tempLine){
     connDrag.hasMoved=true;
-    const r=canvasWrap.getBoundingClientRect();
-    const sx=connDrag.startSX-r.left,sy=connDrag.startSY-r.top;
-    const ex=e.clientX-r.left,ey=e.clientY-r.top,mx=(sx+ex)/2;
-    connDrag.tempLine.setAttribute('d',`M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`);
+    const p0=screenToCanvas(connDrag.startSX,connDrag.startSY);
+    const p1=screenToCanvas(e.clientX,e.clientY);
+    const mx=(p0.x+p1.x)/2;
+    connDrag.tempLine.setAttribute('d',`M${p0.x},${p0.y} C${mx},${p0.y} ${mx},${p1.y} ${p1.x},${p1.y}`);
   }
   if(busDrag&&busDrag.tempLine){
     if(Math.hypot(e.clientX-busDrag.startSX,e.clientY-busDrag.startSY)>4)busDrag.hasMoved=true;
     if(busDrag.hasMoved){
-      const r=canvasWrap.getBoundingClientRect();
-      const sx=busDrag.startSX-r.left,sy=busDrag.startSY-r.top;
-      const ex=e.clientX-r.left,ey=e.clientY-r.top,mx=(sx+ex)/2;
-      busDrag.tempLine.setAttribute('d',`M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`);
+      const p0=screenToCanvas(busDrag.startSX,busDrag.startSY);
+      const p1=screenToCanvas(e.clientX,e.clientY);
+      const mx=(p0.x+p1.x)/2;
+      busDrag.tempLine.setAttribute('d',`M${p0.x},${p0.y} C${mx},${p0.y} ${mx},${p1.y} ${p1.x},${p1.y}`);
     }
   }
   if(dragInfo&&dragInfo.type==='canvas'){
     panX+=e.clientX-dragInfo.startSX;panY+=e.clientY-dragInfo.startSY;
     dragInfo.startSX=e.clientX;dragInfo.startSY=e.clientY;
-    applyTransform();renderAllConnectionsRaf();
+    applyTransform();if(typeof renderMinimap==='function')renderMinimap();
   }
 });
 document.addEventListener('mouseup',e=>{
@@ -494,7 +492,7 @@ document.addEventListener('mouseup',e=>{
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
-            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true});
+            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:srcGrp?null:(connDrag.srcSlice||null)});
             if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
               if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
             }
@@ -522,8 +520,10 @@ document.addEventListener('mouseup',e=>{
     }
     if(targetDot&&targetDot.dataset.port){
       const idom=targetDot.closest('.instance');const did=idom?.dataset?.instId;
-      if(did&&(did!==connDrag.srcInstId||targetDot.dataset.port!==connDrag.srcPortName)){
-        addConnection(connDrag.srcInstId,connDrag.srcPortName,did,targetDot.dataset.port);
+      const dstSl=targetDot.dataset.slice||null;
+      const srcSl=connDrag.srcSlice||null;
+      if(did&&(did!==connDrag.srcInstId||targetDot.dataset.port!==connDrag.srcPortName||dstSl!==srcSl)){
+        addConnection(connDrag.srcInstId,connDrag.srcPortName,did,targetDot.dataset.port,{srcSlice:srcSl,dstSlice:dstSl});
         deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName);
         renderAllInstances();renderAllConnectionsRaf();updateProps();
       }
@@ -705,12 +705,12 @@ document.addEventListener('mouseup',e=>{
         const hdr=sDom?.querySelector(`.group-header[data-group="${CSS.escape(busDrag.srcGroupName)}"]`);
         if(hdr){
           const hr=hdr.getBoundingClientRect();
-          const sx=hr.left+hr.width/2-r2.left,sy=hr.top+hr.height/2-r2.top;
+          const sx=(hr.left+hr.width/2-r2.left-panX)/zoom,sy=(hr.top+hr.height/2-r2.top-panY)/zoom;
           const line=document.createElementNS('http://www.w3.org/2000/svg','path');
           line.setAttribute('stroke','var(--success)');
           line.setAttribute('fill','none');line.setAttribute('stroke-dasharray','6 3');
           line.classList.add('waypoint-line');
-          line.setAttribute('d',`M${sx},${sy} C${(sx+wx)/2},${sy} ${(sx+wx)/2},${wy} ${wx},${wy}`);
+          line.setAttribute('d',`M${sx},${sy} C${(sx+cvx)/2},${sy} ${(sx+cvx)/2},${cvy} ${cvx},${cvy}`);
           const sel=getSelectedIds();
           (sel.has(busDrag.srcInstId)?selConnSvg:connSvg).appendChild(line);
           dot._guideLine=line;
@@ -769,10 +769,9 @@ function updateAllWaypoints(){
       if(hdr){
         const wr=canvasWrap.getBoundingClientRect();
         const hr=hdr.getBoundingClientRect();
-        const sx=hr.left+hr.width/2-wr.left,sy=hr.top+hr.height/2-wr.top;
+        const sx=(hr.left+hr.width/2-wr.left-panX)/zoom,sy=(hr.top+hr.height/2-wr.top-panY)/zoom;
         const cvx=parseFloat(d.style.left)+7,cvy=parseFloat(d.style.top)+7;
-        const sc=_wpScreen(cvx,cvy);
-        if(!isNaN(sc.x))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+sc.x)/2},${sy} ${(sx+sc.x)/2},${sc.y} ${sc.x},${sc.y}`);
+        if(!isNaN(cvx))d._guideLine.setAttribute('d',`M${sx},${sy} C${(sx+cvx)/2},${sy} ${(sx+cvx)/2},${cvy} ${cvx},${cvy}`);
       }
     }
   }
@@ -791,5 +790,5 @@ canvasWrap.addEventListener('wheel',e=>{
     // Vertical pan
     panX-=e.deltaX;panY-=e.deltaY;
   }
-  applyTransform();renderAllConnectionsRaf();
+  applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 },{passive:false});

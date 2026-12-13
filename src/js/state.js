@@ -373,10 +373,12 @@ function captureState(opts={}){
     snap.sourceFiles=JSON.parse(JSON.stringify(parser.sourceFiles));
     snap.parserDefines=JSON.parse(JSON.stringify(parser.defines));
     snap.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
+    snap.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
+    snap.missingIncludes=[...(parser.missingIncludes||[])];
   }
   // [D8] Strip derived memory-only caches (_meta, _diffPair) from snapshots/exports
   const stripPortDerived=p=>{const c={...p};delete c._meta;delete c._diffPair;return c;};
-  const stripGrpDerived=g=>({...g,portNames:[...(g.portNames||[])]});
+  const stripGrpDerived=g=>({...g,portNames:[...(g.portNames||[])],...(g.slotMeta?{slotMeta:JSON.parse(JSON.stringify(g.slotMeta))}:{})});
   for(const [id,inst] of Object.entries(instances)){
     snap.instances[id]={
       id:inst.id, moduleKey:inst.moduleKey, moduleName:inst.moduleName,
@@ -387,6 +389,7 @@ function captureState(opts={}){
       _exposeTop:{...(inst._exposeTop||{})},
       _dstDefaultFill:{...(inst._dstDefaultFill||{})},
       _constSlices:JSON.parse(JSON.stringify(inst._constSlices||{})),
+      _sliceTopTies:JSON.parse(JSON.stringify(inst._sliceTopTies||{})),
       clockGroups:inst.clockGroups?inst.clockGroups.map(stripGrpDerived):null,
       resetGroups:inst.resetGroups?inst.resetGroups.map(stripGrpDerived):null,
       _clkOpen:inst._clkOpen,_rstOpen:inst._rstOpen,_clkCollapsed:inst._clkCollapsed,_rstCollapsed:inst._rstCollapsed,
@@ -453,6 +456,8 @@ function _restoreSnapshot(snap){
     parser.sourceFiles=JSON.parse(JSON.stringify(snap.sourceFiles||{}));
     parser.defines=JSON.parse(JSON.stringify(snap.parserDefines||{}));
     parser.packages=JSON.parse(JSON.stringify(snap.parserPackages||{}));
+    parser.structs=JSON.parse(JSON.stringify(snap.parserStructs||{}));
+    parser.missingIncludes=[...(snap.missingIncludes||[])];
     if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
   }
   if(typeof matcher!=='undefined'&&matcher)matcher.restoreRules(snap.pbeRules||null);
@@ -470,6 +475,7 @@ function _restoreSnapshot(snap){
     inst._exposeTop={...(idata._exposeTop||{})};
     inst._dstDefaultFill={...(idata._dstDefaultFill||{})};
     inst._constSlices=JSON.parse(JSON.stringify(idata._constSlices||{}));
+    inst._sliceTopTies=JSON.parse(JSON.stringify(idata._sliceTopTies||{}));
     inst.clockGroups=idata.clockGroups?JSON.parse(JSON.stringify(idata.clockGroups)):null;
     inst.resetGroups=idata.resetGroups?JSON.parse(JSON.stringify(idata.resetGroups)):null;
     inst._clkOpen=idata._clkOpen;inst._rstOpen=idata._rstOpen;inst._clkCollapsed=idata._clkCollapsed;inst._rstCollapsed=idata._rstCollapsed;
@@ -543,13 +549,13 @@ function exitWrapDrillDown(){
   updateUndoButtons();
   _renderDrillBreadcrumb();
 }
-function unpackWrapToLocal(instId){
+function unpackWrapToLocal(instId,opts={}){
   if(guardReadOnly())return null;
   const inst=instances[instId];
   const mod=inst?parser.modules[inst.moduleKey]:null;
   if(!inst||!mod?.wrapData){if(typeof toast==='function')toast('Cannot unpack: no Wrap JSON','error');return null;}
   const wd=JSON.parse(JSON.stringify(mod.wrapData));
-  saveSnapshot({includeParser:true});
+  if(!opts.skipSnapshot)saveSnapshot({includeParser:true});
   // 1. Merge child modules, sourceFiles, defines & packages (remap colliding __user__:: keys)
   const modKeyRemap={};
   for(const [k,m] of Object.entries(wd.modules||{})){
@@ -566,6 +572,7 @@ function unpackWrapToLocal(instId){
   for(const [fn,code] of Object.entries(wd.sourceFiles||{})){if(!parser.sourceFiles[fn])parser.sourceFiles[fn]=code;}
   if(wd.parserDefines)Object.assign(parser.defines,wd.parserDefines);
   if(wd.parserPackages)Object.assign(parser.packages||{},wd.parserPackages);
+  if(wd.parserStructs)Object.assign(parser.structs||{},wd.parserStructs);
   // 2. Instantiate child instances with remapped unique IDs and offset positions
   const idMap={};
   const newInstIds=[];
@@ -602,6 +609,7 @@ function unpackWrapToLocal(instId){
       _exposeTop:{},
       _dstDefaultFill:{...(d._dstDefaultFill||{})},
       _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
+      _sliceTopTies:{},
       _userContent:d._userContent
     });
     if(Array.isArray(d.ports))ni.ports=JSON.parse(JSON.stringify(d.ports));

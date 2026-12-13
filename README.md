@@ -16,9 +16,15 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🖱️ Drag-and-Drop Instantiation** — Drag modules from the sidebar onto the canvas to instantiate them. Resize, reposition, and organize instances freely.
 
-- **🧠 Intelligent Auto-Grouping** — Deterministic protocol recognition (AXI3/4/5, ACE5, APB, AHB, Wishbone, I2C, SPI, UART, SWD, etc.) with residual-signature bucketing, width/direction disambiguation, differential pair protection, and 4-axis non-protocol grouping.
+- **🧠 Intelligent Auto-Grouping & Flattened Bus Slot Splitting** — Deterministic protocol recognition (AXI3/4/5, ACE5, APB, AHB, Wishbone, I2C, SPI, UART, SWD, etc.) with residual-signature bucketing, width/direction disambiguation, differential pair protection, 4-axis non-protocol grouping, and automatic/manual **virtual slot splitting** (`SLOT0..N-1`) for flattened N-port interconnect/crossbar buses (e.g. `S_COUNT*ADDR_WIDTH`) with `LSB`/`MSB` order toggle and slice-aware wiring.
 
 - **⚡ One-Click Auto-Connect** — Unified `ConnectionMatcher` with hard gates, 1-to-N clock/reset broadcast, Hub/Crossbar topology bias, Dry-Run preview confirmation modal, and PBE online rule mining.
+
+- **📐 Canvas-Space SVG & Orthogonal Obstacle-Avoiding Routing** — Wires render in canvas world space (`vector-effect: non-scaling-stroke`) for zero-redraw 60 FPS pan/zoom; switch between `Bezier` and `Orthogonal` obstacle-avoiding rounded routing under `Conf → Display`.
+
+- **🔄 IP Reload Diff & Re-bind Wizard** — Reloading updated RTL modules detects added/removed/width-changed/dir-changed ports and opens an interactive re-bind modal (or MCP `autoRebind: true`) to migrate existing wires, ties, and groups without silent data loss.
+
+- **📦 Packed Structs, Function-Like Macros & `` `include ``** — Parses `typedef struct packed` (including `package`-scoped structs) with one-click `Expand Struct` (unpack/pack User Module generation), function-like macros `` `define M(a,b) `` with token pasting, and `` `include `` resolution with missing-include lint warnings.
 
 - **✂️ Slice, Invert & Quick-Fix** — Supports `srcSlice`/`dstSlice` bit-slicing (including multi-IRQ vector aggregation), `invert` (`~`) polarity negation with canvas bubble indicator, custom `netName`, and one-click `Invert` / `Slice` / `Splice` remediation from the Errors panel.
 
@@ -36,7 +42,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **📦 Unified `.mica.json` Wrap & Read-Only Drill-Down** — Export defaults to `<top>.zip` bundling `*.sv` + dual-purpose `<top>.mica.json`. Drop `.mica.json` onto the sidebar to instantiate as a Wrap module with `JSON` badges, Pin-Through hover tooltips, read-only hierarchy drill-down with `Source RTL` viewing (`Esc` to return), and one-click `Unpack to Local Wrapper`.
 
-- **📤 SystemVerilog & ZIP Export** — Export to a `<top>.zip` (`*.sv` + `.mica.json`) or single `.sv` file with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, `package` parameter resolution, unpacked/interface array slicing, `Preview RTL`, `Export Wrapper`, and pre-export blocking error gate.
+- **📤 SystemVerilog, ZIP & Downstream Artifact Export** — Export to a `<top>.zip` (`*.sv`, `.mica.json`, `<top>.f` filelist, `<top>_connectivity.md`, `connectivity_manifest.json`) or single `.sv` file with selective top-level parameter preservation (`confTopParams`), SV-2012 `import pkg::*;` header passthrough, `package` parameter resolution, unpacked/interface array slicing, `Preview RTL`, `Export Wrapper`, and pre-export blocking error gate.
 
 - **📊 CSV / TSV Batch Netlist & Multi-Select Interconnect Workbench** — Bulk import/export connections via CSV or Excel TSV (including same-instance self-loops) with Dry-Run validation; select multiple instances to align/distribute without overlap, inspect/stage cross-module connections, toggle `🏷 Tied` visibility in `🧶 Unconnected Ports`, batch-tie ports from the unified pool, and edit common parameters.
 
@@ -62,7 +68,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🔌 Multi-Select & Batch Operations** — Ctrl+click to select multiple instances or modules. Batch drag, auto-group, auto-connect.
 
-- **🤖 Declarative Kernel API (`window.MICA`) & MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including staged `categories` auto-connect, dynamic custom protocols, group batch ops, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs`, `--open` / `--headless`) exposing 8 tools (`mica_status`, `mica_load_files`, `mica_inspect`, `mica_get_instance`, `mica_match_preview`, `mica_apply`, `mica_lint`, `mica_export`). Dormant with zero network activity when opened directly offline.
+- **🤖 Declarative Kernel API (`window.MICA` v3.6) & MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including staged `categories` auto-connect, flattened bus `split_slots`/`merge_slots`, `expand_struct`, `tie_ports`, `set_const_slices`, `edit_wrapper`, `unpack_wrap`, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs`, `--open` / `--headless`) exposing **9 tools** (`mica_status`, `mica_load_files`, `mica_inspect`, `mica_get_instance`, `mica_match_preview`, `mica_apply`, `mica_lint`, `mica_export`, `mica_workspace`). Dormant with zero network activity when opened directly offline.
 
 - **🚀 Zero Dependencies** — Single-file HTML with pure JS recursive Sugiyama layered auto-layout. Everything inlined: Prism.js and fflate ZIP compression. Works offline after first load.
 
@@ -97,6 +103,60 @@ npm test         # Build, then run Playwright desktop/mobile smoke tests
 | `scripts/build.mjs` | Zero-dependency single-file bundler |
 | `scripts/mica-mcp.mjs` | Zero-dependency companion MCP stdio + HTTP/SSE server (not bundled into HTML) |
 | `dist/MICA.html` | Generated standalone release |
+
+## 🤖 MCP Integration
+
+MICA ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mjs`) bridging stdio JSON-RPC 2.0 to the live `window.MICA` engine over a local HTTP/SSE channel.
+
+### Client Configuration
+
+```json
+{
+  "mcpServers": {
+    "mica": {
+      "command": "node",
+      "args": [
+        "/abs/path/to/MICA/scripts/mica-mcp.mjs",
+        "--headless",
+        "--root",
+        "/abs/path/to/your/rtl-workspace"
+      ]
+    }
+  }
+}
+```
+
+### CLI Options
+
+| Flag | Description |
+| --- | --- |
+| `--headless` | Auto-launch headless Chromium via Playwright (ideal for unattended agent runs) |
+| `--open` | Open the live MICA canvas in your default browser for interactive co-editing |
+| `--src` | Serve modular `src/MICA.html` instead of bundled `dist/MICA.html` |
+| `--port <n>` | Bind the local HTTP/SSE bridge to a fixed port (default: ephemeral `127.0.0.1:0`) |
+| `--root <dir>` | Restrict local file read/write access to `<dir>` (default: current working directory) |
+
+### Available Tools (9)
+
+| Tool | Purpose |
+| --- | --- |
+| `mica_status` | Check browser bridge connection, canvas counts, and error summary |
+| `mica_load_files` | Load local `.vh`/`.svh`/`.v`/`.sv`/`.json` RTL files (auto-sorted headers → packages → interfaces → modules → wraps; supports `autoRebind: true` for IP reload diff migration) |
+| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config, and connection count |
+| `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), clocks/resets, ties, and connections for target instance(s) |
+| `mica_match_preview` | Dry-run `ConnectionMatcher` (`high` / `medium` edges with `srcSlice`/`dstSlice` + scores/warnings) without mutating canvas |
+| `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `auto_connect`, `connect`, `connect_bus`, `tie`, `tie_ports`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `group_op` incl. `split_slots`/`merge_slots`, `expand_interface`, `expand_struct`, `create_user_module`, `wrap`, `edit_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
+| `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include `` & slice bounds/overlap) and return structured blocking errors & warnings |
+| `mica_export` | Export `.sv` / `.mica.json` / `.zip` + optional `extras` (`filelist`, `connectivity`, `manifest`) to `outDir`, or omit `outDir` to return generated SV inline |
+| `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json` workspace, or save the current workspace to disk |
+
+### Recommended Agent Workflow
+
+1. `mica_load_files` → `mica_apply([{ op: "instantiate", ... }])` → `mica_inspect`
+2. `mica_apply([{ op: "auto_connect", categories: ["clkrst"] }])` to activate runtime CDC detection
+3. `mica_apply([{ op: "connect_bus" | "auto_connect", categories: ["protocol"] }])`
+4. `mica_match_preview` to inspect medium candidates & CDC/width warnings, then apply manual `connect` / `tie_group` / `promote_group_to_top` / `wrap` / `layout`
+5. `mica_lint` (confirm 0 blocking errors) → `mica_export`
 
 ## 📸 Screenshots
 

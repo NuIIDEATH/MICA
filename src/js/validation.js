@@ -58,6 +58,11 @@ function collectErrors(){
         if(!topNames[expTop])topNames[expTop]=[];
         topNames[expTop].push({instId:id,portName:p.name,dir:'output'});
       }
+      for(const st of (inst._sliceTopTies?.[p.name]||[])){
+        if(!st?.topName)continue;
+        if(!topNames[st.topName])topNames[st.topName]=[];
+        topNames[st.topName].push({instId:id,portName:p.name+(st.slice||''),dir:p.direction});
+      }
     }
   }
   for(const [tn,refs] of Object.entries(topNames)){
@@ -164,7 +169,15 @@ function collectErrors(){
       // [audit P1-7] Bit-selecting a 1-bit scalar is illegal in SV-2012 (VCS/Verilator/DC)
       return {valid:false};
     }
-    const totalBits=hasUnresolvedDim?null:remDims.reduce((acc,x)=>acc*x,1);
+    let baseBits=1;
+    if(port?.type&&typeof parser!=='undefined'&&typeof parser.getStruct==='function'){
+      const st=parser.getStruct(port.type);
+      if(st){
+        if(typeof st.totalBits==='number'&&st.totalBits>0)baseBits=st.totalBits;
+        else hasUnresolvedDim=true;
+      }
+    }
+    const totalBits=hasUnresolvedDim?null:remDims.reduce((acc,x)=>acc*x,baseBits);
     return {valid:true,outOfBounds:false,totalBits,dimRanges};
   }
   function _dimRangesOverlap(rA,rB){
@@ -183,10 +196,16 @@ function collectErrors(){
     if(!dstMap[key])dstMap[key]=[];
     dstMap[key].push(c);
   }
-  // [v3.1 2.4] Include ports with constSlices even when wire count < 2
+  // [v3.1 2.4 + v3.6 P1-19] Include ports with constSlices or input sliceTopTies even when wire count < 2
   for(const [iid,inst] of Object.entries(instances)){
     for(const [pn,list] of Object.entries(inst._constSlices||{})){
       if(Array.isArray(list)&&list.length>0){
+        const key=iid+'::'+pn;
+        if(!dstMap[key])dstMap[key]=[];
+      }
+    }
+    for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
+      if(Array.isArray(list)&&list.length>0&&inst.getPort(pn)?.direction==='input'){
         const key=iid+'::'+pn;
         if(!dstMap[key])dstMap[key]=[];
       }
@@ -197,15 +216,17 @@ function collectErrors(){
     const di=instances[dstId];
     const dpPort=di?.getPort(dp);
     const constSlices=(di?._constSlices?.[dp]||[]).filter(cs=>cs&&cs.slice);
-    const totalDrivers=conns.length+constSlices.length;
+    const sliceTopDrvs=dpPort?.direction==='input'?(di?._sliceTopTies?.[dp]||[]).filter(st=>st&&st.slice&&st.topName):[];
+    const totalDrivers=conns.length+constSlices.length+sliceTopDrvs.length;
     if(totalDrivers<2)continue;
     if(dpPort?.direction==='inout'||dpPort?.direction==='interface')continue;
-    // [D9 + mica5 P1 #14 + v3.1 2.4] Multi-dimensional slice overlap check (wires + constSlices)
+    // [D9 + mica5 P1 #14 + v3.1 2.4] Multi-dimensional slice overlap check (wires + constSlices + sliceTopTies)
     if(conns.every(c=>c.dstSlice)){
       const dpParams=di?di.getEvalParams():{};
       const parsed=[
         ...conns.map(c=>_parseMultiSlice(dpPort,c.dstSlice,dpParams)),
         ...constSlices.map(cs=>_parseMultiSlice(dpPort,cs.slice,dpParams)),
+        ...sliceTopDrvs.map(st=>_parseMultiSlice(dpPort,st.slice,dpParams)),
       ];
       let hasOverlap=false;
       for(let i=0;i<parsed.length&&!hasOverlap;i++){
@@ -220,6 +241,7 @@ function collectErrors(){
     const srcs=[
       ...conns.map(c=>{const si=instances[c.srcInst];return (si?.instanceName||'?')+'.'+c.srcPort+(c.dstSlice?`→${c.dstSlice}`:'');}),
       ...constSlices.map(cs=>`${cs.value||'const'}→${cs.slice}`),
+      ...sliceTopDrvs.map(st=>`top:${st.topName}→${st.slice}`),
     ].join(', ');
     errors.push({type:'multidrv',msg:`Multi-driver: ${di?.instanceName||'?'}.${dp} ← [${srcs}]`,conn:conns[0]||null,instId:dstId,portName:dp});
   }
@@ -285,11 +307,10 @@ function collectErrors(){
       errors.push({type:'width',msg:`${mismatch==='extra dim'?'Dim count mismatch':'Width mismatch'}: ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
     }
   }
-  // 3.5b [mica3 #6] Validate _constSlices syntax and bounds
+  // 3.5b [mica3 #6 + v3.6 P1-19] Validate _constSlices and _sliceTopTies syntax and bounds
   for(const [iid,inst] of Object.entries(instances)){
-    if(!inst._constSlices)continue;
     const ep=inst.getEvalParams();
-    for(const [pn,list] of Object.entries(inst._constSlices)){
+    for(const [pn,list] of Object.entries(inst._constSlices||{})){
       const port=inst.getPort(pn);
       if(!port||!Array.isArray(list))continue;
       const fullB=portWidthBits(port,ep);
@@ -300,6 +321,20 @@ function collectErrors(){
           errors.push({type:'width',msg:`Invalid constSlice "${cs.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
         }else if(parsed.outOfBounds){
           errors.push({type:'width',msg:`Out-of-bounds constSlice ${cs.slice} on ${inst.instanceName}.${pn} (${port.width||fullB+'b'})`,instId:iid,portName:pn});
+        }
+      }
+    }
+    for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
+      const port=inst.getPort(pn);
+      if(!port||!Array.isArray(list))continue;
+      const fullB=portWidthBits(port,ep);
+      for(const st of list){
+        if(!st||!st.slice)continue;
+        const parsed=_parseMultiSlice(port,st.slice,ep);
+        if(!parsed||!parsed.valid){
+          errors.push({type:'width',msg:`Invalid sliceTopTie "${st.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
+        }else if(parsed.outOfBounds){
+          errors.push({type:'width',msg:`Out-of-bounds sliceTopTie ${st.slice} on ${inst.instanceName}.${pn} (${port.width||fullB+'b'})`,instId:iid,portName:pn});
         }
       }
     }
@@ -399,7 +434,8 @@ function collectErrors(){
         continue;
       }
       const hasConst=(inst._constSlices?.[p.name]||[]).some(cs=>cs&&cs.slice&&cs.value);
-      if(!conned.has(p.name)&&!inst._ties[p.name]&&!hasConst){
+      const hasSliceTop=(inst._sliceTopTies?.[p.name]||[]).some(st=>st&&st.slice&&st.topName);
+      if(!conned.has(p.name)&&!inst._ties[p.name]&&!hasConst&&!hasSliceTop){
         errors.push({type:p.direction==='output'?'unconn-out':'unconn-in',msg:`Unconnected ${p.direction}: ${inst.instanceName}.${p.name}`,instId:id,portName:p.name});
       }
     }
@@ -431,6 +467,12 @@ function collectErrors(){
       }
     }
   }
+  // 8. [v3.6 P1-19] Missing `include warnings
+  if(typeof parser!=='undefined'&&Array.isArray(parser.missingIncludes)){
+    for(const inc of parser.missingIncludes){
+      errors.push({type:'include',severity:'warning',msg:`Missing \`include file: "${inc}"`});
+    }
+  }
   return errors;
 }
 function scanErrors(){
@@ -453,6 +495,7 @@ function scanErrors(){
     {type:'type',icon:'🔤',label:'Type Mismatch'},
     {type:'unconn-out',icon:'🔼',label:'Unconnected Outputs'},
     {type:'unconn-in',icon:'🔽',label:'Unconnected Inputs'},
+    {type:'include',icon:'📄',label:'Missing Includes'},
     {type:'wrap',icon:'📦',label:'Wrapper Conflicts'}
   ];
   let h='';

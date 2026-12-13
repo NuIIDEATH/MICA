@@ -94,9 +94,9 @@ function autoConnectGroup(si,sg,di,dg){
   if(res.high.length>0){
     saveSnapshot();
     for(const e of res.high){
-      addConnection(e.srcInstId,e.srcPort,e.dstInstId,e.dstPort,{skipSnapshot:true,fromAutoConnect:true});
+      addConnection(e.srcInstId,e.srcPort,e.dstInstId,e.dstPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:e.srcSlice||null,dstSlice:e.dstSlice||null});
       const tags=[...e.reasons,...e.warnings].join(', ');
-      logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
+      logMsg(`  ${e.srcInstName}.${e.srcPort}${e.srcSlice||''} → ${e.dstInstName}.${e.dstPort}${e.dstSlice||''} [${tags}] (${e.score})`);
       c++;
     }
     refreshConnectionWarnings();
@@ -234,16 +234,25 @@ function renderPortSections(inst,dp,conn){
     if(dirClass==='input')dirClass='in';
     else if(dirClass==='output')dirClass='out';
     else if(dirClass==='interface')dirClass='inout';
-    const isC=conn.has(p.name);
+    const sl=p._slotSlice||null;
+    let isC=false;
+    if(sl){
+      isC=connections.some(c=>(c.srcInst===inst.id&&c.srcPort===p.name&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===p.name&&(c.dstSlice===sl||!c.dstSlice)))
+        ||(inst._constSlices?.[p.name]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[p.name]||[]).some(x=>x.slice===sl)||!!inst._ties?.[p.name];
+    }else{
+      isC=conn.has(p.name);
+    }
     const typeClass=isC?'':(p.isClk?'clk':(p.isRst?'rst':''));
     const tieLabel=_tieIcon(inst,p);
     const pinMap=typeof parser!=='undefined'?parser.modules[inst.moduleKey]?.wrapMeta?.pinMap:null;
     const pinTargets=pinMap?.[p.name];
     const pinTitle=pinTargets?.length?` title="↳ ${escHtml(pinTargets.join(', '))}"`:'';
+    const sliceAttr=sl?` data-slice="${escHtml(sl)}"`:'';
+    const sliceBadge=sl?`<span class="port-dims" style="color:var(--accent2)">${escHtml(sl)}</span>`:'';
     h+=`<div class="port-slot ${collapsedClass}"${pinTitle}>
-      <span class="port-dot ${dirClass} ${typeClass} ${isC?'connected':''} side-left" data-port="${escHtml(p.name)}" data-dir="${p.direction}" data-side="left"></span>
-      <span class="port-name"${pinTitle}>${escHtml(p.name)}</span><span class="port-dims">${(p.dimensions||[]).map(d=>'['+escHtml(d)+']').join('')}${tieLabel}</span><span class="port-width">${p.ifType?escHtml(p.ifType)+'.':''}${p.ifModport?escHtml(p.ifModport)+' ':''}${p.type?escHtml(p.type)+' ':''}${p.width?escHtml(p.width):''}</span>
-      <span class="port-dot side-right" data-port="${escHtml(p.name)}" data-dir="${p.direction}" data-side="right"></span></div>`;
+      <span class="port-dot ${dirClass} ${typeClass} ${isC?'connected':''} side-left" data-port="${escHtml(p.name)}"${sliceAttr} data-dir="${p.direction}" data-side="left"></span>
+      <span class="port-name"${pinTitle}>${escHtml(p.name)}</span>${sliceBadge}<span class="port-dims">${(p.dimensions||[]).map(d=>'['+escHtml(d)+']').join('')}${tieLabel}</span><span class="port-width">${p.ifType?escHtml(p.ifType)+'.':''}${p.ifModport?escHtml(p.ifModport)+' ':''}${p.type?escHtml(p.type)+' ':''}${p.width?escHtml(p.width):''}</span>
+      <span class="port-dot side-right" data-port="${escHtml(p.name)}"${sliceAttr} data-dir="${p.direction}" data-side="right"></span></div>`;
   }
   return h;
 }
@@ -258,7 +267,7 @@ function bindInstanceEvents(div,inst){
     el.addEventListener('mousedown',e=>{
       e.stopPropagation();e.preventDefault();
       if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
-      startConnDrag(inst.id,dot.dataset.port,e);
+      startConnDrag(inst.id,dot.dataset.port,e,dot.dataset.slice||null);
     });
   });
   div.querySelectorAll('.group-header').forEach(hdr=>{
@@ -353,8 +362,12 @@ function renderAllInstances(){
   liftSelectedInstance(selectedId);
   
   for(const mid of multiSelected){const d=document.getElementById('inst-'+mid);if(d)d.classList.add('multi-selected');}
-  // Force reflow before updating waypoint lines
+  // Force reflow before caching port offsets and updating waypoint lines
   instancesLayer.offsetHeight;
+  for(const [id,inst] of Object.entries(instances)){
+    const dom=document.getElementById('inst-'+id);
+    if(dom&&typeof cacheInstancePortOffsets==='function')cacheInstancePortOffsets(inst,dom);
+  }
   for(const wp of waypoints){
     if(wp.updateLine)wp.updateLine();
     // Also force re-append the line to SVG (it may have been removed by renderAllConnections)
@@ -761,6 +774,65 @@ function _gpAddChecked(){
     ctx._acCands=[];ctx._acChecked=new Set();
     _gpFilterConns();
   }
+// [v3.6 3.1] Cache per-instance port & group-header relative canvas offsets (eliminates per-wire getBoundingClientRect)
+function cacheInstancePortOffsets(inst,dom){
+  if(!inst||!dom)return;
+  const z=(typeof zoom==='number'&&zoom>0)?zoom:1;
+  const card=dom.getBoundingClientRect();
+  if(!card.width&&!card.height)return;
+  const ports={},groups={},sections={};
+  dom.querySelectorAll('[data-port]').forEach(dot=>{
+    const pn=dot.dataset.port;if(!pn)return;
+    const r=dot.getBoundingClientRect();
+    if(!r.width&&!r.height)return;
+    const ox=(r.left+r.width/2-card.left)/z,oy=(r.top+r.height/2-card.top)/z;
+    const sl=dot.dataset.slice||'';
+    if(sl){
+      const sk=pn+'::'+sl;
+      if(!ports[sk])ports[sk]={};
+      if(dot.classList.contains('side-left')){ports[sk].lx=ox;ports[sk].ly=oy;}
+      else if(dot.classList.contains('side-right')){ports[sk].rx=ox;ports[sk].ry=oy;}
+    }
+    if(!ports[pn])ports[pn]={};
+    if(dot.classList.contains('side-left')){if(ports[pn].lx==null){ports[pn].lx=ox;ports[pn].ly=oy;}}
+    else if(dot.classList.contains('side-right')){if(ports[pn].rx==null){ports[pn].rx=ox;ports[pn].ry=oy;}}
+  });
+  dom.querySelectorAll('.group-header[data-group]').forEach(hdr=>{
+    const gn=hdr.dataset.group;if(!gn)return;
+    const r=hdr.getBoundingClientRect();
+    if(!r.width&&!r.height)return;
+    groups[gn]={cx:(r.left+r.width/2-card.left)/z,cy:(r.top+r.height/2-card.top)/z};
+  });
+  dom.querySelectorAll('.group-header[data-section]').forEach(hdr=>{
+    const sc=hdr.dataset.section;if(!sc)return;
+    const r=hdr.getBoundingClientRect();
+    if(!r.width&&!r.height)return;
+    sections[sc]={cy:(r.top+r.height/2-card.top)/z};
+  });
+  inst._portOffsets={ports,groups,sections,w:card.width/z,h:card.height/z};
+}
+// [v3.6 3.2] Rounded orthogonal path builder (90-degree corners with quadratic Bezier radius r)
+function _buildRoundedOrthoPath(pts,r=6){
+  const clean=[];
+  for(const p of pts){
+    if(!clean.length||Math.hypot(p.x-clean[clean.length-1].x,p.y-clean[clean.length-1].y)>0.5)clean.push(p);
+  }
+  if(clean.length<2)return '';
+  let d=`M${clean[0].x.toFixed(1)},${clean[0].y.toFixed(1)}`;
+  for(let i=1;i<clean.length-1;i++){
+    const prev=clean[i-1],cur=clean[i],next=clean[i+1];
+    const v1x=cur.x-prev.x,v1y=cur.y-prev.y,l1=Math.hypot(v1x,v1y);
+    const v2x=next.x-cur.x,v2y=next.y-cur.y,l2=Math.hypot(v2x,v2y);
+    const cr=Math.min(r,l1/2,l2/2);
+    if(cr<0.5){d+=` L${cur.x.toFixed(1)},${cur.y.toFixed(1)}`;continue;}
+    const ax=cur.x-(v1x/l1)*cr,ay=cur.y-(v1y/l1)*cr;
+    const bx=cur.x+(v2x/l2)*cr,by=cur.y+(v2y/l2)*cr;
+    d+=` L${ax.toFixed(1)},${ay.toFixed(1)} Q${cur.x.toFixed(1)},${cur.y.toFixed(1)} ${bx.toFixed(1)},${by.toFixed(1)}`;
+  }
+  const last=clean[clean.length-1];
+  d+=` L${last.x.toFixed(1)},${last.y.toFixed(1)}`;
+  return d;
+}
 function renderAllConnections(){
   // Preserve temp lines and reusable marker definitions during active drags.
   const tempNodes=[];
@@ -795,6 +867,80 @@ function renderAllConnections(){
     }else{connSvg.appendChild(n);}
   }
   const wr=canvasWrap.getBoundingClientRect();
+  const z=(typeof zoom==='number'&&zoom>0)?zoom:1;
+  const _toCvX=sx=>(sx-wr.left-panX)/z;
+  const _toCvY=sy=>(sy-wr.top-panY)/z;
+  const wireStyle=typeof confWireStyle!=='undefined'?confWireStyle:'bezier';
+  const instBoxes=[];
+  if(wireStyle==='orthogonal'){
+    for(const [id,ins] of Object.entries(instances)){
+      if(_getOuterCollapsedWrapper(id))continue;
+      const bw=ins._portOffsets?.w||220,bh=ins._portOffsets?.h||80;
+      instBoxes.push({id,x1:ins.x-8,y1:ins.y-8,x2:ins.x+bw+8,y2:ins.y+bh+8});
+    }
+    // [v3.6 P2-02] Include collapsed black-box wrappers as obstacle boxes
+    if(typeof wrappers!=='undefined'&&Array.isArray(wrappers)){
+      for(const w of wrappers){
+        if(!w.collapsed)continue;
+        // Skip if nested inside another collapsed parent wrapper
+        let hidden=false,pid=w.parent;const seen=new Set();
+        while(pid&&!seen.has(pid)){seen.add(pid);const pw=wrappers.find(x=>x.id===pid);if(!pw)break;if(pw.collapsed){hidden=true;break;}pid=pw.parent;}
+        if(hidden)continue;
+        const wDom=document.getElementById(w.id);
+        const wrRect=wDom?wDom.getBoundingClientRect():null;
+        const bw=wrRect&&wrRect.width?wrRect.width/z:Math.min(w.w||220,260);
+        const bh=wrRect&&wrRect.height?wrRect.height/z:44;
+        instBoxes.push({id:w.id,x1:w.x-8,y1:w.y-8,x2:w.x+bw+8,y2:w.y+bh+8});
+      }
+    }
+  }
+  const channelTracks=new Map();
+  const _routeOrtho=(sx,sy,ex,ey,sDir,dDir,isSelf,srcId,dstId)=>{
+    const stub=16;
+    if(isSelf){
+      const rx=Math.max(sx,ex)+32;
+      return _buildRoundedOrthoPath([{x:sx,y:sy},{x:rx,y:sy},{x:rx,y:ey},{x:ex,y:ey}],6);
+    }
+    const p1x=sx+sDir*stub,p2x=ex+dDir*stub;
+    const chKey=srcId<dstId?`${srcId}|${dstId}`:`${dstId}|${srcId}`;
+    const idx=channelTracks.get(chKey)||0;
+    channelTracks.set(chKey,idx+1);
+    const trackOff=((idx%2===0?1:-1)*Math.ceil(idx/2))*8;
+    const sWrapId=_getOuterCollapsedWrapper(srcId)?.id||srcId;
+    const dWrapId=_getOuterCollapsedWrapper(dstId)?.id||dstId;
+    const segHitsBox=(x1,y1,x2,y2)=>{
+      const lx=Math.min(x1,x2),rx=Math.max(x1,x2),ty=Math.min(y1,y2),by=Math.max(y1,y2);
+      for(const b of instBoxes){
+        if(b.id===srcId||b.id===dstId||b.id===sWrapId||b.id===dWrapId)continue;
+        if(rx>b.x1&&lx<b.x2&&by>b.y1&&ty<b.y2)return b;
+      }
+      return null;
+    };
+    if((sDir===1&&p1x<p2x)||(sDir===-1&&p1x>p2x)){
+      const xMid=(p1x+p2x)/2+trackOff;
+      if(!segHitsBox(p1x,sy,xMid,sy)&&!segHitsBox(xMid,sy,xMid,ey)&&!segHitsBox(xMid,ey,p2x,ey)){
+        return _buildRoundedOrthoPath([{x:sx,y:sy},{x:p1x,y:sy},{x:xMid,y:sy},{x:xMid,y:ey},{x:p2x,y:ey},{x:ex,y:ey}],6);
+      }
+    }
+    const sBox=instBoxes.find(b=>b.id===sWrapId),dBox=instBoxes.find(b=>b.id===dWrapId);
+    const spanL=Math.min(p1x,p2x),spanR=Math.max(p1x,p2x);
+    let minObsY=Math.min(sy,ey,sBox?sBox.y1:sy,dBox?dBox.y1:ey);
+    let maxObsY=Math.max(sy,ey,sBox?sBox.y2:sy,dBox?dBox.y2:ey);
+    for(const b of instBoxes){
+      if(b.id===srcId||b.id===dstId||b.id===sWrapId||b.id===dWrapId)continue;
+      if(spanR>b.x1&&spanL<b.x2&&maxObsY>b.y1&&minObsY<b.y2){
+        if(b.y1<minObsY)minObsY=b.y1;
+        if(b.y2>maxObsY)maxObsY=b.y2;
+      }
+    }
+    const topY=minObsY-24-Math.abs(trackOff);
+    const botY=maxObsY+24+Math.abs(trackOff);
+    const midY=(sy+ey)/2;
+    const detourY=Math.abs(midY-topY)<=Math.abs(botY-midY)?topY:botY;
+    return _buildRoundedOrthoPath([
+      {x:sx,y:sy},{x:p1x,y:sy},{x:p1x,y:detourY},{x:p2x,y:detourY},{x:p2x,y:ey},{x:ex,y:ey}
+    ],6);
+  };
   if(!connSvg.querySelector('defs.marker-defs')||!selConnSvg.querySelector('defs.marker-defs')){
     connSvg.querySelectorAll('defs.marker-defs').forEach(d=>d.remove());
     selConnSvg.querySelectorAll('defs.marker-defs').forEach(d=>d.remove());
@@ -824,9 +970,19 @@ function renderAllConnections(){
     connSvg.appendChild(buildDefs('normal'));
     selConnSvg.appendChild(buildDefs('selected'));
   }
-  // Helper: find which group a port belongs to (returns group or null)
-  function portGroup(instId,portName){
+  // Helper: find which group a port belongs to (slice-aware for virtual slot groups)
+  function portGroup(instId,portName,slice=null){
     const inst=instances[instId];if(!inst)return null;
+    if(slice){
+      for(const g of inst.portGroups){
+        if(g.portNames.length<2)continue;
+        if(g.slotMeta&&g.portNames.includes(portName)&&g.slotMeta.portSlices?.[portName]===slice)return g;
+      }
+    }
+    for(const g of inst.portGroups){
+      if(g.portNames.length<2)continue;
+      if(!g.slotMeta&&g.portNames.includes(portName))return g;
+    }
     for(const g of inst.portGroups){
       if(g.portNames.length<2)continue;
       if(g.portNames.includes(portName))return g;
@@ -867,8 +1023,8 @@ function renderAllConnections(){
   const groupedConnIds=new Set();
   for(const c of connections){
     if(connDrag&&connDrag.srcInstId===c.srcInst&&connDrag.srcPortName===c.srcPort)continue;
-    const sg=portGroup(c.srcInst,c.srcPort);
-    const dg=portGroup(c.dstInst,c.dstPort);
+    const sg=portGroup(c.srcInst,c.srcPort,c.srcSlice||null);
+    const dg=portGroup(c.dstInst,c.dstPort,c.dstSlice||null);
     const sameGrpSelf=c.srcInst===c.dstInst&&sg&&dg&&sg.name===dg.name;
     if(!sameGrpSelf&&!_getOuterCollapsedWrapper(c.srcInst)&&!_getOuterCollapsedWrapper(c.dstInst)&&sg&&dg&&sg._collapsed&&dg._collapsed){
       // Both ends are in collapsed groups → bundle (order-agnostic key)
@@ -898,18 +1054,18 @@ function renderAllConnections(){
     const sCard=sDom.getBoundingClientRect(),dCard=dDom.getBoundingClientRect();
     const isSelf=b.srcInst===b.dstInst;
     let sx,sy,ex,ey,pathD;
-    sy=sr.top+sr.height/2-wr.top;ey=dr.top+dr.height/2-wr.top;
+    sy=_toCvY(sr.top+sr.height/2);ey=_toCvY(dr.top+dr.height/2);
     if(isSelf){
-      sx=sCard.right-wr.left-4;ex=sCard.right-wr.left-4;
+      sx=_toCvX(sCard.right)-4;ex=_toCvX(sCard.right)-4;
       const offx=Math.max(48,Math.abs(ey-sy)*0.45);
-      pathD=`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
+      pathD=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,1,1,true,b.srcInst,b.dstInst):`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
     }else{
       const srcIsLeft=(sCard.left+sCard.width/2)<(dCard.left+dCard.width/2);
-      sx=srcIsLeft?sCard.right-wr.left-4:sCard.left-wr.left+4;
-      ex=srcIsLeft?dCard.left-wr.left+4:dCard.right-wr.left-4;
+      sx=srcIsLeft?_toCvX(sCard.right)-4:_toCvX(sCard.left)+4;
+      ex=srcIsLeft?_toCvX(dCard.left)+4:_toCvX(dCard.right)-4;
       const offx=Math.max(30,Math.abs(ex-sx)*0.2);
       const sDir=sx<ex?1:-1,dDir=sx<ex?-1:1;
-      pathD=`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
+      pathD=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,sDir,dDir,false,b.srcInst,b.dstInst):`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
     }
     const path=document.createElementNS('http://www.w3.org/2000/svg','path');
     path.setAttribute('d',pathD);
@@ -953,7 +1109,7 @@ function renderAllConnections(){
   // Draw dashed group-to-group lines when groups are NOT collapsed
   const groupPairs=new Map(); // key → {srcInst,srcGrp,dstInst,dstGrp,conns:[]}
   for(const c of individualConns){
-    const sg=portGroup(c.srcInst,c.srcPort),dg=portGroup(c.dstInst,c.dstPort);
+    const sg=portGroup(c.srcInst,c.srcPort,c.srcSlice||null),dg=portGroup(c.dstInst,c.dstPort,c.dstSlice||null);
     const sameGrpSelf=c.srcInst===c.dstInst&&sg&&dg&&sg.name===dg.name;
     if(!sameGrpSelf&&sg&&dg&&!sg._collapsed&&!dg._collapsed){
       const swap=c.srcInst>c.dstInst||(c.srcInst===c.dstInst&&sg.name>dg.name);
@@ -978,18 +1134,18 @@ function renderAllConnections(){
     const sCard=sDom.getBoundingClientRect(),dCard=dDom.getBoundingClientRect();
     const isSelf=gp.srcInst===gp.dstInst;
     let sx,sy,ex,ey,pathD;
-    sy=sr.top+sr.height/2-wr.top;ey=dr.top+dr.height/2-wr.top;
+    sy=_toCvY(sr.top+sr.height/2);ey=_toCvY(dr.top+dr.height/2);
     if(isSelf){
-      sx=sCard.right-wr.left-4;ex=sCard.right-wr.left-4;
+      sx=_toCvX(sCard.right)-4;ex=_toCvX(sCard.right)-4;
       const offx=Math.max(48,Math.abs(ey-sy)*0.45);
-      pathD=`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
+      pathD=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,1,1,true,gp.srcInst,gp.dstInst):`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
     }else{
       const srcIsLeft=(sCard.left+sCard.width/2)<(dCard.left+dCard.width/2);
-      sx=srcIsLeft?sCard.right-wr.left-4:sCard.left-wr.left+4;
-      ex=srcIsLeft?dCard.left-wr.left+4:dCard.right-wr.left-4;
+      sx=srcIsLeft?_toCvX(sCard.right)-4:_toCvX(sCard.left)+4;
+      ex=srcIsLeft?_toCvX(dCard.left)+4:_toCvX(dCard.right)-4;
       const offx=Math.max(30,Math.abs(ex-sx)*0.2);
       const sDir=sx<ex?1:-1,dDir=sx<ex?-1:1;
-      pathD=`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
+      pathD=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,sDir,dDir,false,gp.srcInst,gp.dstInst):`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
     }
     const path=document.createElementNS('http://www.w3.org/2000/svg','path');
     path.setAttribute('d',pathD);
@@ -1044,7 +1200,7 @@ function renderAllConnections(){
       }
     }
   }
-  // Helper: compute wire endpoint coordinates for a connection
+  // Helper: compute wire endpoint coordinates in canvas space (uses cached _portOffsets when available)
   const _computeWireGeom=c=>{
     const si=instances[c.srcInst],di=instances[c.dstInst];if(!si||!di)return null;
     const sWrap=_getOuterCollapsedWrapper(c.srcInst),dWrap=_getOuterCollapsedWrapper(c.dstInst);
@@ -1053,56 +1209,68 @@ function renderAllConnections(){
     const dDom=dWrap?document.getElementById(dWrap.id):document.getElementById('inst-'+c.dstInst);
     if(!sDom||!dDom)return null;
     const isSelf=c.srcInst===c.dstInst&&!sWrap&&!dWrap;
-    const sCard=sDom.getBoundingClientRect(),dCard=dDom.getBoundingClientRect();
-    const sMidX=sCard.left+sCard.width/2,dMidX=dCard.left+dCard.width/2;
+    const sW=sWrap?(sWrap.collapsed?Math.min(sWrap.w,260):sWrap.w):(si._portOffsets?.w||220);
+    const dW=dWrap?(dWrap.collapsed?Math.min(dWrap.w,260):dWrap.w):(di._portOffsets?.w||220);
+    const sMidX=(sWrap?sWrap.x:si.x)+sW/2,dMidX=(dWrap?dWrap.x:di.x)+dW/2;
     const srcIsLeft=sMidX<dMidX;
     const srcSide=isSelf?'.side-right':(srcIsLeft?'.side-right':'.side-left');
     const dstSide=isSelf?'.side-right':(srcIsLeft?'.side-left':'.side-right');
-    const sg=sWrap?null:portGroup(c.srcInst,c.srcPort),dg=dWrap?null:portGroup(c.dstInst,c.dstPort);
-    const resolveEnd=(instId,portName,side,wrapObj,grpObj,dom,card,isSrcEnd)=>{
+    const sg=sWrap?null:portGroup(c.srcInst,c.srcPort,c.srcSlice||null),dg=dWrap?null:portGroup(c.dstInst,c.dstPort,c.dstSlice||null);
+    const resolveEnd=(instObj,instId,portName,sliceStr,side,wrapObj,grpObj,dom,isSrcEnd)=>{
       if(wrapObj){
         const autoN=c.netName&&String(c.netName).trim()?c.netName.trim():('w_'+(si.instanceName||c.srcInst).replace(/[^a-z0-9_]/gi,'_')+'_'+(c.srcPort||'').replace(/[^a-z0-9_]/gi,'_'));
         const dot=dom.querySelector(`[data-wrap-port="${CSS.escape(autoN)}"]`)||dom.querySelector(`[data-wrap-conn="${CSS.escape(c.id)}"]`)||dom;
         const r=dot.getBoundingClientRect();
-        const x=(dot===dom?(isSrcEnd?(srcIsLeft?r.right:r.left):(srcIsLeft?r.left:r.right)):r.left+r.width/2)-wr.left;
-        return {x,y:r.top+r.height/2-wr.top};
+        const x=dot===dom?(isSrcEnd?(srcIsLeft?_toCvX(r.right):_toCvX(r.left)):(srcIsLeft?_toCvX(r.left):_toCvX(r.right))):_toCvX(r.left+r.width/2);
+        return {x,y:_toCvY(r.top+r.height/2)};
       }
+      const cache=instObj._portOffsets;
       if(grpObj&&grpObj._collapsed){
+        const cg=cache?.groups?.[grpObj.name];
+        if(cg)return {x:isSelf?(instObj.x+cache.w-4):(instObj.x+cg.cx),y:instObj.y+cg.cy};
         const hdr=dom.querySelector(`.group-header[data-group="${CSS.escape(grpObj.name)}"]`);
         if(!hdr)return null;
-        const r=hdr.getBoundingClientRect();
-        const x=isSelf?(card.right-wr.left-4):(r.left+r.width/2-wr.left);
-        return {x,y:r.top+r.height/2-wr.top};
+        const r=hdr.getBoundingClientRect(),card=dom.getBoundingClientRect();
+        return {x:isSelf?(_toCvX(card.right)-4):_toCvX(r.left+r.width/2),y:_toCvY(r.top+r.height/2)};
       }
-      const dot=dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
+      const cp=(sliceStr&&cache?.ports?.[portName+'::'+sliceStr])||cache?.ports?.[portName];
+      if(cp){
+        if(side==='.side-right'&&cp.rx!=null)return {x:instObj.x+cp.rx,y:instObj.y+cp.ry};
+        if(side==='.side-left'&&cp.lx!=null)return {x:instObj.x+cp.lx,y:instObj.y+cp.ly};
+      }
+      const pObj=instObj.getPort(portName);
+      const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
+      if(sec&&cache?.sections?.[sec]){
+        const x=side==='.side-right'?(instObj.x+cache.w-4):(instObj.x+4);
+        return {x,y:instObj.y+cache.sections[sec].cy};
+      }
+      const dot=(sliceStr?dom.querySelector(`[data-port="${CSS.escape(portName)}"][data-slice="${CSS.escape(sliceStr)}"]${side}`):null)||dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
       if(!dot)return null;
       const r=dot.getBoundingClientRect();
       if(r.width===0&&r.height===0){
-        const pObj=instances[instId]?.getPort(portName);
-        const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
         const hdr=sec?dom.querySelector(`.group-header[data-section="${sec}"]`):null;
         if(!hdr)return null;
-        const hr=hdr.getBoundingClientRect();
-        const x=side==='.side-right'?(card.right-wr.left-4):(card.left-wr.left+4);
-        return {x,y:hr.top+hr.height/2-wr.top};
+        const hr=hdr.getBoundingClientRect(),card=dom.getBoundingClientRect();
+        const x=side==='.side-right'?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
+        return {x,y:_toCvY(hr.top+hr.height/2)};
       }
-      return {x:r.left+r.width/2-wr.left,y:r.top+r.height/2-wr.top};
+      return {x:_toCvX(r.left+r.width/2),y:_toCvY(r.top+r.height/2)};
     };
-    const p1=resolveEnd(c.srcInst,c.srcPort,srcSide,sWrap,sg,sDom,sCard,true);
-    const p2=resolveEnd(c.dstInst,c.dstPort,dstSide,dWrap,dg,dDom,dCard,false);
+    const p1=resolveEnd(si,c.srcInst,c.srcPort,c.srcSlice||null,srcSide,sWrap,sg,sDom,true);
+    const p2=resolveEnd(di,c.dstInst,c.dstPort,c.dstSlice||null,dstSide,dWrap,dg,dDom,false);
     if(!p1||!p2)return null;
     const sx=p1.x,sy=p1.y,ex=p2.x,ey=p2.y;
     let dStr,sDir,dDir;
     if(isSelf){
-      const offx=Math.max(48,Math.abs(ey-sy)*0.45);
       sDir=1;dDir=1;
-      dStr=`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
+      const offx=Math.max(48,Math.abs(ey-sy)*0.45);
+      dStr=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,1,1,true,c.srcInst,c.dstInst):`M${sx},${sy} C${sx+offx},${sy} ${ex+offx},${ey} ${ex},${ey}`;
     }else{
       const dx=Math.abs(ex-sx);const offx=Math.max(40,dx*0.25);
       sDir=sx<ex?1:-1;dDir=sx<ex?-1:1;
-      dStr=`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
+      dStr=wireStyle==='orthogonal'?_routeOrtho(sx,sy,ex,ey,sDir,dDir,false,c.srcInst,c.dstInst):`M${sx},${sy} C${sx+sDir*offx},${sy} ${ex+dDir*offx},${ey} ${ex},${ey}`;
     }
-    return {sx,sy,ex,ey,dStr,sDir,dDir,isSelf,sWrap,dWrap,sDom,dDom,sCard,dCard};
+    return {sx,sy,ex,ey,dStr,sDir,dDir,isSelf,sWrap,dWrap,sDom,dDom};
   };
   // Collect Clk/Rst stub groups when confClkRstStyle === 'stub'
   const stubNetConns=new Map(); // netKey -> [c, ...]
@@ -1151,33 +1319,45 @@ function renderAllConnections(){
       const autoN=c.netName&&String(c.netName).trim()?c.netName.trim():('w_'+(si?.instanceName||c.srcInst).replace(/[^a-z0-9_]/gi,'_')+'_'+(c.srcPort||'').replace(/[^a-z0-9_]/gi,'_'));
       const dot=dom.querySelector(`[data-wrap-port="${CSS.escape(autoN)}"]`)||dom.querySelector(`[data-wrap-conn="${CSS.escape(c.id)}"]`)||dom;
       const r=dot.getBoundingClientRect();
-      ax=(dot===dom?(dirSign>0?r.right:r.left):r.left+r.width/2)-wr.left;
-      ay=r.top+r.height/2-wr.top;
+      ax=dot===dom?(dirSign>0?_toCvX(r.right):_toCvX(r.left)):_toCvX(r.left+r.width/2);
+      ay=_toCvY(r.top+r.height/2);
     }else{
+      const instObj=instances[instId];
+      const cache=instObj?._portOffsets;
       const grpObj=portGroup(instId,portName);
       if(grpObj&&grpObj._collapsed){
-        const hdr=dom.querySelector(`.group-header[data-group="${CSS.escape(grpObj.name)}"]`);
-        if(!hdr)return;
-        const hr=hdr.getBoundingClientRect();
-        ax=(dirSign>0?card.right-4:card.left+4)-wr.left;
-        ay=hr.top+hr.height/2-wr.top;
-      }else{
-        const dot=dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
-        if(!dot)return;
-        const r=dot.getBoundingClientRect();
-        if(r.width===0&&r.height===0){
-          const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
-          const hdr=sec?dom.querySelector(`.group-header[data-section="${sec}"]`):null;
+        const cg=cache?.groups?.[grpObj.name];
+        if(cg){ax=dirSign>0?(instObj.x+cache.w-4):(instObj.x+4);ay=instObj.y+cg.cy;}
+        else{
+          const hdr=dom.querySelector(`.group-header[data-group="${CSS.escape(grpObj.name)}"]`);
           if(!hdr)return;
           const hr=hdr.getBoundingClientRect();
-          const slotKey=`${instId}|${sec}|${dirSign}`;
-          const slotIdx=collapsedSecStubSlots.get(slotKey)||0;
-          collapsedSecStubSlots.set(slotKey,slotIdx+1);
-          ax=(dirSign>0?card.right-4:card.left+4)-wr.left;
-          ay=hr.top+hr.height/2-wr.top+slotIdx*19;
+          ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
+          ay=_toCvY(hr.top+hr.height/2);
+        }
+      }else{
+        const cp=cache?.ports?.[portName];
+        if(cp&&((dirSign>0&&cp.rx!=null)||(dirSign<0&&cp.lx!=null))){
+          ax=instObj.x+(dirSign>0?cp.rx:cp.lx);
+          ay=instObj.y+(dirSign>0?cp.ry:cp.ly);
         }else{
-          ax=r.left+r.width/2-wr.left;
-          ay=r.top+r.height/2-wr.top;
+          const dot=dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
+          if(!dot)return;
+          const r=dot.getBoundingClientRect();
+          if(r.width===0&&r.height===0){
+            const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
+            const hdr=sec?dom.querySelector(`.group-header[data-section="${sec}"]`):null;
+            if(!hdr)return;
+            const hr=hdr.getBoundingClientRect();
+            const slotKey=`${instId}|${sec}|${dirSign}`;
+            const slotIdx=collapsedSecStubSlots.get(slotKey)||0;
+            collapsedSecStubSlots.set(slotKey,slotIdx+1);
+            ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
+            ay=_toCvY(hr.top+hr.height/2)+slotIdx*19;
+          }else{
+            ax=_toCvX(r.left+r.width/2);
+            ay=_toCvY(r.top+r.height/2);
+          }
         }
       }
     }

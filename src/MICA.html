@@ -46,8 +46,8 @@ THE SOFTWARE.
   <span class="sep"></span>
   <span class="btn-group">
   <span style="display:flex;align-items:center;padding:0 6px;font-size:11px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-right:none;border-radius:4px 0 0 4px;cursor:default" data-tip="Zoom">🔍</span>
-  <button id="btn-zoom-in" data-tip="Zoom In" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.min(4,zoom*1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderAllConnectionsRaf();})()">➕</button>
-  <button id="btn-zoom-out" data-tip="Zoom Out" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.max(0.2,zoom/1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderAllConnectionsRaf();})()">➖</button>
+  <button id="btn-zoom-in" data-tip="Zoom In" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.min(4,zoom*1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderMinimap();})()">➕</button>
+  <button id="btn-zoom-out" data-tip="Zoom Out" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.max(0.2,zoom/1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderMinimap();})()">➖</button>
   <button id="btn-fit" data-tip="Fit to view">✨</button>
   </span>
   <span class="btn-group" id="mode-toggle-group">
@@ -81,12 +81,13 @@ THE SOFTWARE.
       <div id="canvas-container">
         <div id="canvas-bg"></div>
         <div id="instances-layer"></div>
+        <svg id="conn-svg">
+          <defs id="conn-defs"></defs>
+        </svg>
       </div>
-      <div id="selected-overlay"></div>
-      <svg id="conn-svg">
-        <defs id="conn-defs"></defs>
-      </svg>
-      <svg id="selected-conn-svg"><defs></defs></svg>
+      <div id="selected-overlay">
+        <svg id="selected-conn-svg"><defs></defs></svg>
+      </div>
       <div id="minimap"><span id="minimap-toggle" tabindex="-1" data-tip="Toggle minimap" style="position:absolute;top:2px;right:2px;z-index:52;font-size:9px;border:none;border-radius:2px;color:var(--text);cursor:pointer;padding:1px 4px;line-height:1" onmouseover="this.style.color='#fff';this.style.background='var(--danger)'" onmouseout="this.style.color='var(--text)';this.style.background='var(--bg2)'">✕</span><canvas id="minimap-canvas"></canvas></div>
     </div>
     <div id="bottom-panel">

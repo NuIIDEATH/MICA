@@ -1177,3 +1177,186 @@ module if_s (bus_if.slave s0, bus_if.slave s1); endmodule
   expect(res.wrapKept).toBe(true);
   expect(res.wiredFreeIf).toBe(true);
 });
+
+test('v3.6 Phases 1-4: flattened slots, packed struct, parameterized macro/include, canvas SVG + ortho, reload rebind & extras', async ({ page }) => {
+  await page.goto('');
+
+  const res = await page.evaluate(() => {
+    // Phase 1: Flattened 4-slot AXI4-Lite crossbar auto-split + slot wiring + _sliceTopTies + new ops
+    window.MICA.loadFiles([
+      {
+        name: 'defs.svh',
+        content: '`define BUS_W(n) [(n)-1:0]\n',
+      },
+      {
+        name: 'types_pkg.sv',
+        content: `
+package types_pkg;
+  typedef struct packed {
+    logic [31:0] addr;
+    logic [31:0] data;
+    logic        valid;
+  } req_t;
+endpackage
+`,
+      },
+      {
+        name: 'v36_soc.sv',
+        content: `
+\`include "defs.svh"
+module flat_xbar #(parameter S_COUNT = 4, parameter AW = 32, parameter DW = 32) (
+  input  logic clk,
+  input  logic [S_COUNT*AW-1:0] s_axil_awaddr,
+  input  logic [S_COUNT-1:0]    s_axil_awvalid,
+  output logic [S_COUNT-1:0]    s_axil_awready,
+  input  logic [S_COUNT*DW-1:0] s_axil_wdata,
+  input  logic [S_COUNT-1:0]    s_axil_wvalid,
+  output logic [S_COUNT-1:0]    s_axil_wready,
+  output logic [S_COUNT*2-1:0]  s_axil_bresp,
+  output logic [S_COUNT-1:0]    s_axil_bvalid,
+  input  logic [S_COUNT-1:0]    s_axil_bready
+); endmodule
+module axil_mst (
+  input  logic clk,
+  output logic \`BUS_W(32) m_axil_awaddr,
+  output logic            m_axil_awvalid,
+  input  logic            m_axil_awready,
+  output logic \`BUS_W(32) m_axil_wdata,
+  output logic            m_axil_wvalid,
+  input  logic            m_axil_wready,
+  input  logic [1:0]      m_axil_bresp,
+  input  logic            m_axil_bvalid,
+  output logic            m_axil_bready
+); endmodule
+module struct_src import types_pkg::*; (
+  input  logic clk,
+  output types_pkg::req_t req_o,
+  output logic [7:0] tx_data
+); endmodule
+module byte_sink (
+  input logic [7:0] rx_data
+); endmodule
+`,
+      },
+    ]);
+
+    const app = window.MICA.apply([
+      { op: 'set_top_config', topName: 'v36_top' },
+      { op: 'instantiate', module: 'flat_xbar', name: 'u_xbar' },
+      { op: 'instantiate', module: 'axil_mst', name: 'u_m0' },
+      { op: 'instantiate', module: 'axil_mst', name: 'u_m1' },
+      { op: 'instantiate', module: 'struct_src', name: 'u_ssrc' },
+      { op: 'instantiate', module: 'byte_sink', name: 'u_bsink' },
+      { op: 'connect', src: 'u_ssrc.tx_data', dst: 'u_bsink.rx_data' },
+      { op: 'auto_connect', instances: ['u_m0', 'u_xbar'], minScore: 80 },
+      { op: 'auto_connect', instances: ['u_m1', 'u_xbar'], minScore: 80 },
+      { op: 'expand_struct', target: 'u_ssrc.req_o', name: 'unpack_req' },
+      { op: 'tie_ports', instances: ['u_xbar', 'u_m0', 'u_m1', 'u_ssrc'], pattern: '^clk$', value: 'top' },
+      { op: 'layout' },
+    ]);
+
+    const xbar = Object.values(instances).find(i => i.instanceName === 'u_xbar');
+    const slotGroups = xbar.portGroups.filter(g => g.slotMeta);
+    const slot0Conns = connections.filter(c => c.dstInst === xbar.id && c.dstSlice === '[31:0]').length;
+    const slot1Conns = connections.filter(c => c.dstInst === xbar.id && c.dstSlice === '[63:32]').length;
+
+    // Phase 2: macro expansion + struct totalBits + unpack User Module
+    const m0 = Object.values(instances).find(i => i.instanceName === 'u_m0');
+    const macroExpanded = portWidthBits(m0.getPort('m_axil_awaddr'), m0.getEvalParams()) === 32;
+    const ssrc = Object.values(instances).find(i => i.instanceName === 'u_ssrc');
+    const structBits = portWidthBits(ssrc.getPort('req_o'), ssrc.getEvalParams());
+    const unpackInst = Object.values(instances).find(i => i.moduleName === 'unpack_req');
+    const unpackHasAssign = !!unpackInst && (unpackInst._userContent || '').includes('assign addr = s_in.addr;');
+
+    // Phase 3: canvas-space SVG + cached _portOffsets + orthogonal rounded path
+    const svgInCanvas = document.getElementById('conn-svg')?.parentElement?.id === 'canvas-container';
+    const selSvgInOverlay = document.getElementById('selected-conn-svg')?.parentElement?.id === 'selected-overlay';
+    const hasOffsetCache = !!ssrc._portOffsets && !!ssrc._portOffsets.ports?.tx_data;
+    confWireStyle = 'orthogonal';
+    renderAllConnections();
+    const orthoPaths = [...document.querySelectorAll('#conn-svg path[data-cid], #selected-conn-svg path[data-cid]')].map(p => p.getAttribute('d') || '');
+    const hasOrthoQ = orthoPaths.some(d => d.includes(' Q'));
+    confWireStyle = 'bezier';
+
+    // Phase 4: Reload autoRebind preserves connection on tx_data -> tx_dat
+    const reloadRes = window.MICA.loadFiles([{
+      name: 'v36_soc.sv',
+      content: `
+\`include "defs.svh"
+module flat_xbar #(parameter S_COUNT = 4, parameter AW = 32, parameter DW = 32) (
+  input  logic clk,
+  input  logic [S_COUNT*AW-1:0] s_axil_awaddr,
+  input  logic [S_COUNT-1:0]    s_axil_awvalid,
+  output logic [S_COUNT-1:0]    s_axil_awready,
+  input  logic [S_COUNT*DW-1:0] s_axil_wdata,
+  input  logic [S_COUNT-1:0]    s_axil_wvalid,
+  output logic [S_COUNT-1:0]    s_axil_wready,
+  output logic [S_COUNT*2-1:0]  s_axil_bresp,
+  output logic [S_COUNT-1:0]    s_axil_bvalid,
+  input  logic [S_COUNT-1:0]    s_axil_bready
+); endmodule
+module axil_mst (
+  input  logic clk,
+  output logic \`BUS_W(32) m_axil_awaddr,
+  output logic            m_axil_awvalid,
+  input  logic            m_axil_awready,
+  output logic \`BUS_W(32) m_axil_wdata,
+  output logic            m_axil_wvalid,
+  input  logic            m_axil_wready,
+  input  logic [1:0]      m_axil_bresp,
+  input  logic            m_axil_bvalid,
+  output logic            m_axil_bready
+); endmodule
+module struct_src import types_pkg::*; (
+  input  logic clk,
+  output types_pkg::req_t req_o,
+  output logic [7:0] tx_dat
+); endmodule
+module byte_sink (
+  input logic [7:0] rx_data
+); endmodule
+`,
+    }], { autoRebind: true });
+    const rebindPreserved = connections.some(c => c.srcInst === ssrc.id && c.srcPort === 'tx_dat');
+
+    // Phase 4: Extra export artifacts (.f, connectivity MD/CSV, manifest)
+    const exp = window.MICA.exportArtifacts({ format: 'sv', topName: 'v36_top', extras: ['filelist', 'connectivity', 'manifest'] });
+    const extrasOk = !!(exp.ok && exp.filelist?.includes('v36_top.sv') && exp.connectivityMd?.includes('Top-Level Ports') && exp.manifest?.schemaVersion === '1.0');
+
+    // Phase 1B: workspace reset
+    const wsReset = window.MICA.workspace({ action: 'reset', clearFiles: false });
+    const resetOk = wsReset.ok && Object.keys(instances).length === 0;
+
+    return {
+      appOk: app.ok,
+      slotCount: slotGroups.length,
+      slot0Conns,
+      slot1Conns,
+      macroExpanded,
+      structBits,
+      unpackHasAssign,
+      svgInCanvas,
+      selSvgInOverlay,
+      hasOffsetCache,
+      hasOrthoQ,
+      rebindPreserved,
+      extrasOk,
+      resetOk,
+    };
+  });
+
+  expect(res.appOk).toBe(true);
+  expect(res.slotCount).toBe(4);
+  expect(res.slot0Conns).toBeGreaterThanOrEqual(2);
+  expect(res.slot1Conns).toBeGreaterThanOrEqual(2);
+  expect(res.macroExpanded).toBe(true);
+  expect(res.structBits).toBe(65);
+  expect(res.unpackHasAssign).toBe(true);
+  expect(res.svgInCanvas).toBe(true);
+  expect(res.selSvgInOverlay).toBe(true);
+  expect(res.hasOffsetCache).toBe(true);
+  expect(res.hasOrthoQ).toBe(true);
+  expect(res.rebindPreserved).toBe(true);
+  expect(res.extrasOk).toBe(true);
+  expect(res.resetOk).toBe(true);
+});

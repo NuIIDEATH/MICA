@@ -20,18 +20,22 @@ function _collectWrapMeta(){
       const tie=inst._ties?.[p.name]||'';
       const expTop=inst._exposeTop?.[p.name]||'';
       const topTargets=[];
-      if(tie.startsWith('top:'))topTargets.push({tn:tie.slice(4),dir:p.direction});
-      if(expTop)topTargets.push({tn:expTop,dir:'output'});
-      for(const {tn,dir} of topTargets){
+      if(tie.startsWith('top:'))topTargets.push({tn:tie.slice(4),dir:p.direction,slice:null});
+      if(expTop)topTargets.push({tn:expTop,dir:'output',slice:null});
+      for(const st of (inst._sliceTopTies?.[p.name]||[])){
+        if(st?.topName)topTargets.push({tn:st.topName,dir:p.direction,slice:st.slice||null});
+      }
+      for(const {tn,dir,slice} of topTargets){
         if(!tn)continue;
         if(!pinMap[tn])pinMap[tn]=[];
-        const ref=`${inst.instanceName}.${p.name}`;
+        const ref=`${inst.instanceName}.${p.name}${slice||''}`;
         if(!pinMap[tn].includes(ref))pinMap[tn].push(ref);
         if(!portsMap.has(tn)){
           const rp=typeof resolvePortForExport==='function'?resolvePortForExport(p,ep,exposedSet,inst.params):p;
-          portsMap.set(tn,{name:tn,direction:dir,width:rp.width||'',dimensions:[...(rp.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
+          const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(rp,slice,ep):rp;
+          portsMap.set(tn,{name:tn,direction:dir,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
         }
-        const grp=(inst.portGroups||[]).find(g=>g.portNames.includes(p.name));
+        const grp=(inst.portGroups||[]).find(g=>g.portNames.includes(p.name)&&(!slice||!g.slotMeta||g.slotMeta.portSlices?.[p.name]===slice));
         if(grp){
           const gk=inst.id+'::'+grp.name;
           if(!groupBuckets.has(gk))groupBuckets.set(gk,{name:grp.name,instName:inst.instanceName,protocol:grp.protocol||'',role:grp.role||'',portNames:[]});
@@ -95,6 +99,8 @@ function _buildWorkspacePayload(includeSourceFiles=true){
   st.sourceFiles=includeSourceFiles?JSON.parse(JSON.stringify(parser.sourceFiles)):{};
   st.parserDefines=JSON.parse(JSON.stringify(parser.defines));
   st.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
+  st.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
+  st.missingIncludes=[...(parser.missingIncludes||[])];
   st.configuration=JSON.parse(JSON.stringify({topName:confTopName,defines:confDefines,topParams:typeof confTopParams!=='undefined'?confTopParams:[]}));
   st.wrapMeta=_collectWrapMeta();
   return st;
@@ -115,7 +121,7 @@ function _scheduleAutoSave(){
   },2000);
 }
 function loadWorkspaceFromObject(s){
-  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};
+  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.missingIncludes=[];
   for(const [k,m] of Object.entries(s.modules||{}))parser.modules[k]=m;
   if(s.sourceFiles)Object.assign(parser.sourceFiles,s.sourceFiles);
   if(s.parserDefines)Object.assign(parser.defines,s.parserDefines);
@@ -126,6 +132,17 @@ function loadWorkspaceFromObject(s){
       parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
     }
   }
+  if(s.parserStructs){
+    Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
+  }else if(s.sourceFiles&&typeof parser._parseStructs==='function'){
+    for(const [fn,code] of Object.entries(s.sourceFiles)){
+      if(/\.json$/i.test(fn))continue;
+      const clean=parser._stripCommentsPreserve(parser._preprocess(code||''));
+      const noPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,x=>parser._blankPreserve(x));
+      parser._parseStructs(noPkg,null,{});
+    }
+  }
+  if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
   [instancesLayer,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
   wrappers=(s.wrappers||[]).map(w=>({id:w.id,name:w.name,
@@ -152,6 +169,7 @@ function loadWorkspaceFromObject(s){
       _ties:d._ties||{},_tiesKind:d._tiesKind||{},_exposeTop:{...(d._exposeTop||{})},
       _dstDefaultFill:{...(d._dstDefaultFill||{})},
       _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
+      _sliceTopTies:JSON.parse(JSON.stringify(d._sliceTopTies||{})),
       _userContent:d._userContent,
       _tieTopPat:d._tieTopPat,_tieTopPatOut:d._tieTopPatOut,
       _tieRegex:d._tieRegex,_tieRegexOut:d._tieRegexOut,

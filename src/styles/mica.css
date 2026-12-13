@@ -91,24 +91,24 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #canvas-area{flex:1;display:flex;flex-direction:column;overflow:hidden}
 #canvas-wrap{flex:1;position:relative;overflow:hidden;background-color:#181c24;background-image:radial-gradient(circle,rgba(140,160,190,.3) 1px,transparent 1px);background-size:20px 20px}
 #canvas-container{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);transform-origin:0 0;z-index:5}
-#conn-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:10;transition:opacity .15s}
+#conn-svg{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);overflow:visible;pointer-events:none;z-index:10;transition:opacity .15s}
 #conn-svg.focus-dim{opacity:.15}
 #conn-svg.focus-hide{opacity:0;pointer-events:none}
 #conn-svg.focus-hide path,#conn-svg.focus-hide .net-stub-group{pointer-events:none!important}
-#selected-conn-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:20}
+#selected-conn-svg{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);overflow:visible;pointer-events:none;z-index:25}
 .net-stub-group{pointer-events:all;cursor:pointer}
 .light-theme .net-stub-group{filter:brightness(.78)}
 .net-stub-pill{transition:filter .12s,stroke-width .12s}
 .net-stub-text{font-size:10px;font-family:var(--mono,Consolas,monospace);font-weight:600;user-select:none;pointer-events:none}
 .net-stub-group:hover .net-stub-pill,.net-stub-group.peek-active .net-stub-pill{filter:brightness(1.18) drop-shadow(0 0 4px currentColor);stroke-width:2}
 .stub-peek-overlay{pointer-events:none}
-#conn-svg path{fill:none;pointer-events:stroke;cursor:pointer}
+#conn-svg path{fill:none;pointer-events:stroke;cursor:pointer;vector-effect:non-scaling-stroke}
 #conn-svg path.waypoint-line{pointer-events:none}
 #conn-svg path:hover{stroke-width:6!important}
 #conn-svg path.hit-path{stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
 #conn-svg path.hit-path:hover+path{stroke-width:6!important}
 #conn-svg path.hit-path:hover{stroke-width:14!important}
-#selected-conn-svg path{fill:none;pointer-events:stroke;cursor:pointer}
+#selected-conn-svg path{fill:none;pointer-events:stroke;cursor:pointer;vector-effect:non-scaling-stroke}
 #selected-conn-svg path.waypoint-line{pointer-events:none}
 #selected-conn-svg path:hover{stroke-width:6!important}
 #selected-conn-svg path.hit-path{stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
@@ -233,6 +233,7 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #toast.info{background:var(--accent);color:#1a1d23}
 #toast.error{background:var(--danger);color:#fff}
 #toast.success{background:var(--success);color:#1a1d23}
+#toast.warning{background:var(--warning);color:#1a1d23}
 ::-webkit-scrollbar{width:6px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}

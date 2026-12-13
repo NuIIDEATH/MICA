@@ -33,7 +33,7 @@ class Instance{
     }
     this.portGroups=[]; this.clocks=this.ports.filter(p=>p.isClk).map(p=>p.name);
     this.resets=this.ports.filter(p=>p.isRst).map(p=>p.name);
-    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._dstDefaultFill={}; this._constSlices={}; this._clkCollapsed=false; this._rstCollapsed=false;
+    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._dstDefaultFill={}; this._constSlices={}; this._sliceTopTies={}; this._clkCollapsed=false; this._rstCollapsed=false;
     const LINE_HUES=[25,35,45,55,30,40,50,28,38,48,58,32,42,52,36,46,56];
     this.hue=LINE_HUES[instHueCounter%LINE_HUES.length];
     instHueCounter++;
@@ -58,10 +58,69 @@ class Instance{
       p.isClk=meta?meta.infraKind==='clk':grouper._isClock(p.name);
       p.isRst=meta?meta.infraKind==='rst':grouper._isReset(p.name);
     }
+    // [v3.6 1.1] Recalculate virtual slot group slices & count when parameters change
+    if(Array.isArray(this.portGroups)&&this.portGroups.some(g=>g.slotMeta)&&typeof grouper!=='undefined'&&typeof grouper.splitGroupIntoSlots==='function'){
+      const byParent=new Map();
+      for(const g of this.portGroups){
+        if(!g.slotMeta?.parentGroup)continue;
+        const pk=g.slotMeta.parentGroup;
+        if(!byParent.has(pk))byParent.set(pk,[]);
+        byParent.get(pk).push(g);
+      }
+      if(byParent.size>0){
+        const nextGroups=[];
+        const handledParents=new Set();
+        for(const g of this.portGroups){
+          const pk=g.slotMeta?.parentGroup;
+          if(!pk){nextGroups.push(g);continue;}
+          if(handledParents.has(pk))continue;
+          handledParents.add(pk);
+          const list=byParent.get(pk);
+          const rep=list[0];
+          const sm=rep.slotMeta;
+          let targetN=sm.slotCount;
+          if(sm.slotCountParam&&ep[sm.slotCountParam]!==undefined){
+            const ev=typeof _resolveExpr==='function'?_resolveExpr(String(ep[sm.slotCountParam]),ep):parseInt(ep[sm.slotCountParam],10);
+            if(Number.isInteger(ev)&&ev>=1)targetN=ev;
+          }
+          // [v3.6 P1-12] When slotCountParam shrinks to 1, merge virtual slots back into original unsplit group
+          if(targetN<2){
+            nextGroups.push({
+              name:pk,
+              role:rep.role||null,
+              protocol:rep.protocol||null,
+              family:rep.family||null,
+              origin:rep.origin||'auto',
+              locked:!!rep.locked,
+              residualKey:rep.residualKey||'',
+              sigMap:{...(rep.sigMap||{})},
+              portNames:[...(rep.portNames||[])],
+            });
+            continue;
+          }
+          const rebuilt=grouper.splitGroupIntoSlots(rep,this.ports,ep,{
+            slotCount:targetN,
+            slotCountParam:sm.slotCountParam,
+            order:sm.order,
+            origin:rep.origin,
+            locked:rep.locked,
+          });
+          if(rebuilt&&rebuilt.slotGroups.length>0){
+            for(let idx=0;idx<rebuilt.slotGroups.length;idx++){
+              if(list[idx]&&list[idx]._collapsed!==undefined)rebuilt.slotGroups[idx]._collapsed=list[idx]._collapsed;
+            }
+            nextGroups.push(...rebuilt.slotGroups);
+          }else{
+            nextGroups.push(...list);
+          }
+        }
+        this.portGroups=nextGroups;
+      }
+    }
   }
   autoGroup(){
     const g=grouper.groupPorts(this.ports,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames})).filter(g=>g.portNames.length>=2);
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     this._subGroupClkRst();
@@ -80,10 +139,11 @@ class Instance{
     }
   }
   autoGroupProtocols(){
-    // If another instance of same module already has groups AND identical port set, copy them
+    // If another instance of same module already has groups AND identical port set & params, copy them
     if(this.moduleKey){
       const myPortSig=this.ports.map(p=>p.name).sort().join('\0');
-      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig);
+      const myParamSig=JSON.stringify(Object.keys(this.params||{}).sort().map(k=>[k,this.params[k]]));
+      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig&&JSON.stringify(Object.keys(inst.params||{}).sort().map(k=>[k,inst.params[k]]))===myParamSig);
       if(peer){
         this.portGroups=JSON.parse(JSON.stringify(peer.portGroups)).filter(g=>g.portNames.length>=2||g._userCreated);
         this.clocks=[...peer.clocks];this.resets=[...peer.resets];
@@ -115,7 +175,7 @@ class Instance{
     // Exclude interface ports from grouping
     const nonIfPorts=this.ports.filter(p=>p.direction!=='interface');
     const g=grouper.groupPortsProtocol(nonIfPorts,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames})).filter(g=>g.portNames.length>=2);
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     // Also add interface ports to ungrouped
@@ -182,8 +242,15 @@ class Instance{
     return s;
   }
   getDisplayPorts(){
-    const r=[];const a=new Set();
-    const add=(p,sec,gn=null,gidx=null)=>{if(!a.has(p.name)){r.push({...p,section:sec,groupName:gn,_gidx:gidx});a.add(p.name);}};
+    const r=[];const a=new Set();const slotSeen=new Set();
+    const add=(p,sec,gn=null,gidx=null,slotSlice=null)=>{
+      if(slotSlice!==null&&gn){
+        const sk=gn+'::'+p.name;
+        if(!slotSeen.has(sk)){r.push({...p,section:sec,groupName:gn,_gidx:gidx,_slotSlice:slotSlice});slotSeen.add(sk);a.add(p.name);}
+      }else if(!a.has(p.name)){
+        r.push({...p,section:sec,groupName:gn,_gidx:gidx});a.add(p.name);
+      }
+    };
     for(const c of this.clocks){
       const p=this.getPort(c);if(!p)continue;
       if(this.clockGroups&&this.clockGroups.some(g=>g.portNames.includes(c))){
@@ -239,7 +306,10 @@ class Instance{
         };
         return order(a)-order(b)||declOf(a)-declOf(b)||a.localeCompare(b);
       }):[...uniq].sort((a,b)=>declOf(a)-declOf(b)||a.localeCompare(b));
-      for(const n of sorted){const p=this.getPort(n);if(p)add(p,'group',g.name,gidx);}
+      for(const n of sorted){
+        const p=this.getPort(n);
+        if(p)add(p,'group',g.name,gidx,g.slotMeta?(g.slotMeta.portSlices?.[n]||null):null);
+      }
     }
     for(const p of this.ports){
       if(!a.has(p.name)&&(p.direction==='inout'||p.direction==='interface'))add(p,'inout');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// MICA v3.5.0 Zero-Dependency Companion MCP Server (stdio JSON-RPC 2.0 + local HTTP/SSE bridge)
+// MICA v3.6.0 Zero-Dependency Companion MCP Server (stdio JSON-RPC 2.0 + local HTTP/SSE bridge)
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -144,6 +144,8 @@ function readJsonBody(req, maxBytes = 64 * 1024 * 1024) {
 }
 
 const distHtmlPath = path.join(projectRoot, 'dist', 'MICA.html');
+const siblingHtmlPath = path.join(__dirname, 'MICA.html');
+const rootHtmlPath = path.join(projectRoot, 'MICA.html');
 const srcRoot = path.join(projectRoot, 'src');
 
 const server = http.createServer(async (req, res) => {
@@ -206,13 +208,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 3. Serve MICA HTML (dist/MICA.html by default, or src/* when --src)
+    // 3. Serve MICA HTML (dist/MICA.html -> sibling MICA.html -> root MICA.html, or src/* when --src)
     let useSrc = flagSrc;
+    let resolvedHtmlPath = distHtmlPath;
     if (!useSrc) {
-      try { await fs.access(distHtmlPath); } catch (_) { useSrc = true; }
+      let found = false;
+      for (const cand of [distHtmlPath, siblingHtmlPath, rootHtmlPath]) {
+        try { await fs.access(cand); resolvedHtmlPath = cand; found = true; break; } catch (_) {}
+      }
+      if (!found) useSrc = true;
     }
     if (!useSrc && (pathname === '/' || pathname === '/MICA.html')) {
-      const body = await fs.readFile(distHtmlPath);
+      const body = await fs.readFile(resolvedHtmlPath);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(body);
       return;
@@ -239,7 +246,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// MCP Tool definitions (8 high-density tools)
+// MCP Tool definitions (9 high-density tools)
 const TOOLS = [
   {
     name: 'mica_status',
@@ -253,6 +260,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         paths: { type: 'array', items: { type: 'string' }, description: 'Local file paths to load (.v, .sv, .vh, .svh, .mica.json)' },
+        autoRebind: { type: 'boolean', description: 'When reloading an existing module with renamed ports, automatically migrate high-confidence (>=70) port renames' },
       },
       required: ['paths'],
       additionalProperties: false,
@@ -305,7 +313,7 @@ const TOOLS = [
   },
   {
     name: 'mica_apply',
-    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Supported ops: instantiate, delete_instance, rename_instance, set_params, connect, connect_bus (returns medium + unmatchedSrc/unmatchedDst in opResults), auto_connect (supports categories[] for staged clkrst->protocol->heuristic/ungrouped wiring), disconnect, tie, expose_top, add_custom_protocol, group_op (auto_group/set_role/create/add_ports/remove_ports/delete), tie_group, promote_group_to_top, clear_group_conns, expand_interface (single/dual SV interface unwrap), create_user_module, wrap, set_top_config, layout. Best practice: wire clkrst first to activate CDC detection, then protocol/connect_bus, then disambiguate medium via mica_match_preview, then tie_group/promote_group_to_top & layout.',
+    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Supported ops: instantiate, delete_instance, rename_instance, set_params, connect, connect_bus (returns medium + unmatchedSrc/unmatchedDst in opResults), auto_connect (supports categories[] for staged clkrst->protocol->heuristic/ungrouped wiring), disconnect, tie, tie_ports (regex batch tie), set_const_slices, set_dst_fill, expose_top, add_custom_protocol, group_op (auto_group/set_role/create/add_ports/remove_ports/delete/split_slots/merge_slots), tie_group, promote_group_to_top, clear_group_conns, expand_interface (single/dual SV interface unwrap), expand_struct (packed struct unpack/pack User Module), create_user_module, wrap, edit_wrapper, unpack_wrap, set_top_config, layout. Best practice: wire clkrst first to activate CDC detection, then protocol/connect_bus, then disambiguate medium via mica_match_preview, then tie_group/tie_ports/promote_group_to_top & layout.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -331,11 +339,30 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        outDir: { type: 'string', description: 'Target output directory on local disk' },
+        outDir: { type: 'string', description: 'Optional target output directory on local disk; omit to return generated SV inline' },
         format: { type: 'string', enum: ['zip', 'sv', 'split'], description: 'Export format: split (per-module .sv + .mica.json, default), sv (single .sv + .mica.json), or zip (.zip bundle)' },
         topName: { type: 'string', description: 'Optional top module name override for exported artifacts' },
+        extras: {
+          type: 'array',
+          items: { type: 'string', enum: ['filelist', 'connectivity', 'manifest'] },
+          description: 'Optional extra downstream artifacts: filelist (<top>.f), connectivity (<top>_connectivity.md/.csv), manifest (connectivity_manifest.json)',
+        },
       },
-      required: ['outDir'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mica_workspace',
+    description: 'Manage MICA workspace lifecycle: reset canvas (optionally clearing loaded RTL files), load a saved .mica.json workspace from local disk, or save the current workspace to disk.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['reset', 'load', 'save'], description: 'Workspace action: reset, load, or save' },
+        clearFiles: { type: 'boolean', description: 'For action="reset": also clear loaded RTL files and path mappings (default: false)' },
+        path: { type: 'string', description: 'For action="load" or "save": local file path to .json / .mica.json (restricted to --root)' },
+        includeSourceFiles: { type: 'boolean', description: 'For action="save": include RTL source text in saved workspace (default: true)' },
+      },
+      required: ['action'],
       additionalProperties: false,
     },
   },
@@ -414,7 +441,7 @@ async function executeTool(name, args = {}) {
       const content = await fs.readFile(abs, 'utf8');
       files.push({ name: displayName, content });
     }
-    return await callBrowser('loadFiles', { files });
+    return await callBrowser('loadFiles', { files, autoRebind: !!args.autoRebind });
   }
 
   if (name === 'mica_inspect') {
@@ -450,10 +477,30 @@ async function executeTool(name, args = {}) {
   }
 
   if (name === 'mica_export') {
-    const outDir = await resolveSafeFilePath(args.outDir, { forWrite: true });
     const format = args.format || 'split';
-    const art = await callBrowser('exportArtifacts', { format, topName: args.topName });
+    const extras = Array.isArray(args.extras) ? args.extras : [];
+    const outDir = args.outDir ? await resolveSafeFilePath(args.outDir, { forWrite: true }) : null;
+    const relPathMap = {};
+    if (outDir && extras.includes('filelist')) {
+      for (const [disp, abs] of loadedDisplayToAbs.entries()) {
+        relPathMap[disp] = path.relative(outDir, abs).replace(/\\/g, '/');
+      }
+    }
+    const art = await callBrowser('exportArtifacts', { format, topName: args.topName, extras, pathMap: relPathMap });
     if (!art?.ok) return art || { ok: false, error: 'Export failed' };
+    if (!outDir) {
+      return {
+        ok: true,
+        topName: art.topName,
+        topPortCount: art.topPortCount || 0,
+        format,
+        sv: art.sv || '',
+        files: art.files || undefined,
+        ...(art.filelist !== undefined ? { filelist: art.filelist } : {}),
+        ...(art.connectivityMd !== undefined ? { connectivityMd: art.connectivityMd, connectivityCsv: art.connectivityCsv } : {}),
+        ...(art.manifest !== undefined ? { manifest: art.manifest } : {}),
+      };
+    }
     await fs.mkdir(outDir, { recursive: true });
     const written = [];
     const safeTop = String(art.topName || 'soc_top').replace(/[^a-zA-Z0-9_.-]/g, '_');
@@ -493,6 +540,26 @@ async function executeTool(name, args = {}) {
         written.push(jp);
       }
     }
+    if (art.filelist !== undefined) {
+      const fp = path.join(outDir, `${safeTop}.f`);
+      await fs.writeFile(fp, art.filelist, 'utf8');
+      written.push(fp);
+    }
+    if (art.connectivityMd !== undefined) {
+      const mp = path.join(outDir, `${safeTop}_connectivity.md`);
+      await fs.writeFile(mp, art.connectivityMd, 'utf8');
+      written.push(mp);
+    }
+    if (art.connectivityCsv !== undefined) {
+      const cp = path.join(outDir, `${safeTop}_connectivity.csv`);
+      await fs.writeFile(cp, art.connectivityCsv, 'utf8');
+      written.push(cp);
+    }
+    if (art.manifest !== undefined) {
+      const mfp = path.join(outDir, 'connectivity_manifest.json');
+      await fs.writeFile(mfp, JSON.stringify(art.manifest, null, 2), 'utf8');
+      written.push(mfp);
+    }
     return {
       ok: true,
       topName: art.topName,
@@ -500,6 +567,38 @@ async function executeTool(name, args = {}) {
       format,
       writtenFiles: written,
     };
+  }
+
+  if (name === 'mica_workspace') {
+    const action = String(args.action || '').trim().toLowerCase();
+    if (action === 'reset') {
+      const res = await callBrowser('workspace', { action: 'reset', clearFiles: !!args.clearFiles });
+      if (res?.ok && args.clearFiles) {
+        loadedPathMap.clear();
+        loadedDisplayToAbs.clear();
+      }
+      return res;
+    }
+    if (action === 'load') {
+      const abs = await resolveSafeFilePath(args.path, { forWrite: false });
+      const raw = await fs.readFile(abs, 'utf8');
+      const data = JSON.parse(raw);
+      const res = await callBrowser('workspace', { action: 'load', data });
+      if (res?.ok) {
+        loadedPathMap.clear();
+        loadedDisplayToAbs.clear();
+      }
+      return res;
+    }
+    if (action === 'save') {
+      const abs = await resolveSafeFilePath(args.path, { forWrite: true });
+      const res = await callBrowser('workspace', { action: 'save', includeSourceFiles: args.includeSourceFiles !== false });
+      if (!res?.ok) return res || { ok: false, error: 'Workspace save failed' };
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, JSON.stringify(res.data, null, 2), 'utf8');
+      return { ok: true, action: 'save', path: abs };
+    }
+    return { ok: false, error: `Unknown workspace action: ${action}` };
   }
 
   return { ok: false, error: `Unknown tool: ${name}` };
@@ -522,7 +621,7 @@ async function handleJsonRpcMessage(req) {
         result: {
           protocolVersion: req.params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'mica-mcp', version: '3.5.0' },
+          serverInfo: { name: 'mica-mcp', version: '3.6.0' },
         },
       });
     }

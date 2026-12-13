@@ -44,6 +44,11 @@ function duplicateInstance(id){
       inst._exposeTop={};
       inst._dstDefaultFill={...(src._dstDefaultFill||{})};
       inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
+      inst._sliceTopTies={};
+      for(const [pn,list] of Object.entries(src._sliceTopTies||{})){
+        if(inst.getPort(pn)?.direction==='output')continue;
+        if(Array.isArray(list))inst._sliceTopTies[pn]=list.map(x=>({...x}));
+      }
       inst._userContent=src._userContent;
       inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
       inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
@@ -92,6 +97,11 @@ function duplicateInstance(id){
   inst._exposeTop={};
   inst._dstDefaultFill={...(src._dstDefaultFill||{})};
   inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
+  inst._sliceTopTies={};
+  for(const [pn,list] of Object.entries(src._sliceTopTies||{})){
+    if(inst.getPort(pn)?.direction==='output')continue;
+    if(Array.isArray(list))inst._sliceTopTies[pn]=list.map(x=>({...x}));
+  }
   inst._userContent=src._userContent;
   inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
   inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
