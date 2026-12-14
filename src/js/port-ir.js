@@ -109,7 +109,7 @@ function _softJaccard(setA, setB, idfFn) {
 function _splitCamelCase(name) {
   return String(name || '')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+    .replace(/([A-Z]+)([A-Z](?![nbp](?:$|_|\d))[a-z]|[A-Z][a-z]{2,})/g, '$1_$2');
 }
 
 // Non-destructive tokenizer: preserves original RTL words (never splits pwdata/prdata/hwdata/txd)
@@ -163,17 +163,16 @@ function _evalPortBitsFallback(port, params) {
     }
   };
   const rangeBits = r => {
-    const m = String(r).match(/^(.+?):(.+)$/);
-    if (!m) return null;
-    const hi = evalSimple(m[1]), lo = evalSimple(m[2]);
+    const parts = typeof _splitTopColon === 'function' ? _splitTopColon(r) : (() => { const m = String(r).match(/^(.+?):(.+)$/); return m ? [m[1], m[2]] : null; })();
+    if (!parts) return null;
+    const hi = evalSimple(parts[0]), lo = evalSimple(parts[1]);
     return (hi !== null && lo !== null) ? Math.abs(hi - lo) + 1 : null;
   };
   let bits = 1;
   if (port.width) {
-    const bre = /\[([^\]]*)\]/g;
-    let bm;
-    while ((bm = bre.exec(port.width)) !== null) {
-      const c = bm[1].trim();
+    const brs = typeof _extractTopBrackets === 'function' ? _extractTopBrackets(port.width) : [];
+    for (const b of brs) {
+      const c = b.inner.trim();
       if (!c) continue;
       const rb = rangeBits(c);
       if (rb !== null) bits *= rb;
@@ -206,7 +205,8 @@ const _INFRA_CLK_EXCL = new Set([
   'div', 'cfg', 'config', 'cnt', 'count', 'sel', 'en', 'enable', 'gate',
   'mux', 'mon', 'stat', 'status', 'err', 'error', 'ratio', 'delay',
   'block', 'lock', 'reclock', 'clocking', 'period', 'freq', 'phase', 'ctrl',
-  'req', 'ack', 'ready', 'rdy', 'valid', 'vld', 'active', 'bypass', 'mode', 'src', 'good', 'ok',
+  'req', 'ack', 'ready', 'rdy', 'valid', 'vld', 'active', 'bypass', 'mode', 'good', 'ok',
+  'gt', 'qactive', 'switch', 'disable', 'ovrd', 'override', 'time', 'timer', 'ret', 'strap',
 ]);
 const _INFRA_RST_KW = new Set([
   'rst', 'reset', 'por', 'arst', 'srst', 'rstn', 'resetn',
@@ -217,10 +217,11 @@ const _INFRA_RST_EXCL = new Set([
   'cnt', 'count', 'cfg', 'config', 'sel', 'mask', 'stat', 'status',
   'cause', 'delay', 'burst', 'first', 'worst', 'interest', 'thirst',
   'verset', 'ctrl', 'en', 'enable', 'req', 'ack', 'done',
-  'mode', 'bypass', 'force', 'active', 'src',
+  'mode', 'bypass', 'force', 'active',
+  'gt', 'qactive', 'switch', 'disable', 'ovrd', 'override', 'time', 'timer', 'ret', 'strap',
 ]);
 const _INFRA_DFT_KW = new Set([
-  'scan', 'mbist', 'bist', 'atpg', 'jtag', 'dft', 'occ', 'tdi', 'tdo', 'tms',
+  'scan', 'mbist', 'bist', 'atpg', 'jtag', 'dft', 'occ',
 ]);
 const _INFRA_PWR_KW = new Set([
   'iso', 'ret', 'pwr', 'sleep', 'wake', 'clamp', 'pd_en', 'pg_ok', 'pwr_iso', 'pwr_en', 'pwr_ok', 'pwr_good',
@@ -233,27 +234,44 @@ const _INFRA_IRQ_KW = new Set([
 ]);
 const _INFRA_IRQ_EXCL = new Set(['interval', 'internal']);
 
-function classifyInfraKind(portName, tokens) {
+function classifyInfraKind(portName, tokens, bits = null) {
   const lower = String(portName || '').toLowerCase();
+  const bareLower = lower.replace(/^(?:i|o|in|out|io)_/, '').replace(/_(?:i|o|in|out|io)$/, '');
+  // [v3.7 P1-06] Exact lowercase keyword check before camelCase tokenization
+  if (_INFRA_CLK_KW.has(lower) || _INFRA_CLK_KW.has(bareLower)) return 'clk';
+  if (_INFRA_RST_KW.has(lower) || _INFRA_RST_KW.has(bareLower)) return 'rst';
+
   const toks = tokens || _tokenize(portName);
-  const tokSet = new Set(toks);
 
   // Strip trailing digits for keyword matching (e.g. clk0 -> clk, rst1 -> rst, pclk2 -> pclk)
   const baseToks = toks.map(t => t.replace(/\d+$/, ''));
-  const baseSet = new Set(baseToks);
+  const coreBase = baseToks.filter(t => t && !/^(?:i|o|in|out|io)$/.test(t));
+  const isMultiBit = bits != null && bits > 1;
+  const _isClkCoreTok = t => _INFRA_CLK_KW.has(t) || /^(?:[a-z]+)?clk(?:p|n)?$/.test(t) || t === 'clock';
+  const _isRstCoreTok = t => _INFRA_RST_KW.has(t) || /^(?:[a-z]+)?(?:rst|reset)(?:n|b|l)?$/.test(t);
 
-  // 1. Clock check ([audit M2] include clkp/clkn so differential clock pairs stay together)
-  const hasClkKw = baseToks.some(t => _INFRA_CLK_KW.has(t) || /^(?:[a-z]+)?clk(?:p|n)?$/.test(t) || t === 'clock');
+  // 1. Clock check ([audit M2 + v3.7 P1-08] include clkp/clkn; multi-bit requires trailing core clock keyword)
+  const hasClkKw = baseToks.some(_isClkCoreTok);
   if (hasClkKw && !/block|reclock|clocking/.test(lower)) {
     const excluded = baseToks.some(t => _INFRA_CLK_EXCL.has(t));
-    if (!excluded) return 'clk';
+    if (!excluded) {
+      if (!isMultiBit) return 'clk';
+      const nonPol = coreBase.filter(t => !/^(?:p|n|pos|neg)$/.test(t));
+      const last = nonPol[nonPol.length - 1] || '';
+      if (nonPol.length <= 2 && _isClkCoreTok(last)) return 'clk';
+    }
   }
 
-  // 2. Reset check
-  const hasRstKw = baseToks.some(t => _INFRA_RST_KW.has(t) || /^(?:[a-z]+)?(?:rst|reset)(?:n|b|l)?$/.test(t));
+  // 2. Reset check ([v3.7 P1-08] multi-bit requires trailing core reset keyword)
+  const hasRstKw = baseToks.some(_isRstCoreTok);
   if (hasRstKw && !/burst|first|thirst|worst|interest|verset/.test(lower)) {
     const excluded = baseToks.some(t => _INFRA_RST_EXCL.has(t));
-    if (!excluded) return 'rst';
+    if (!excluded) {
+      if (!isMultiBit) return 'rst';
+      const nonPol = coreBase.filter(t => !/^(?:n|b|l|neg)$/.test(t));
+      const last = nonPol[nonPol.length - 1] || '';
+      if (nonPol.length <= 2 && _isRstCoreTok(last)) return 'rst';
+    }
   }
 
   // 3. DFT check
@@ -281,7 +299,7 @@ function classifyInfraKind(portName, tokens) {
   return 'none';
 }
 
-function buildPortMeta(port, evalParams) {
+function buildPortMeta(port, evalParams, override = null) {
   const raw = port.name || '';
   const lower = raw.toLowerCase();
   const snake = _splitCamelCase(raw).toLowerCase();
@@ -340,15 +358,19 @@ function buildPortMeta(port, evalParams) {
   const isDiffPair = !!port._diffPair?.isDiffPair;
   const diffPol = port._diffPair?.diffPol || null;
 
-  // Polarity detection: isDiffPair (D1) > bodyPolarity > explicit suffix > explicit prefix > inlineComment
+  // Polarity detection: override > isDiffPair (D1) > bodyPolarity > explicit suffix/internal-reset > explicit prefix > inlineComment
   let activeLow = false;
-  if (isDiffPair) {
+  if (override && typeof override.activeLow === 'boolean') {
+    activeLow = override.activeLow;
+  } else if (isDiffPair) {
     activeLow = false;
   } else if (port.bodyPolarity === 'low') {
     activeLow = true;
   } else if (port.bodyPolarity === 'high') {
     activeLow = false;
   } else if (/(?:_n|_b|_l|_neg|rstn|resetn)$/i.test(core)) {
+    activeLow = true;
+  } else if (/(?:^|_)(?:rst|reset)_(?:n|b|l)(?:$|_)|(?:^|_)[a-z0-9]*(?:rstn|resetn)(?:$|_)/i.test(core)) {
     activeLow = true;
   } else if (/(?:^|_)n(?:rst|reset|cs|ce|we|oe|irq)/i.test(core)) {
     activeLow = true;
@@ -363,13 +385,17 @@ function buildPortMeta(port, evalParams) {
   const type = port.type || '';
   const pkgIdx = type.indexOf('::');
   const typePkg = pkgIdx >= 0 ? type.slice(0, pkgIdx) : '';
-  const infraKind = port.direction === 'interface' ? 'none' : classifyInfraKind(raw, tokens);
+  let infraKind = port.direction === 'interface' ? 'none' : classifyInfraKind(raw, tokens, bits);
+  if (override && override.kind) {
+    infraKind = override.kind === 'normal' ? 'none' : override.kind;
+  }
 
   const meta = {
     raw,
     lower,
     dirAffix,
     activeLow,
+    _overrideActiveLow: !!(override && typeof override.activeLow === 'boolean'),
     isDiffPair,
     diffPol,
     core,
@@ -396,7 +422,7 @@ function buildPortMeta(port, evalParams) {
 }
 
 // [D1] Module-level differential pair prescan
-function annotateDiffPairs(ports, evalParams) {
+function annotateDiffPairs(ports, evalParams, portOverrides = null) {
   if (!ports || !ports.length) return;
   for (const p of ports) delete p._diffPair;
 
@@ -436,20 +462,22 @@ function annotateDiffPairs(ports, evalParams) {
     if (pair.p.length > 0 && pair.n.length > 0) {
       for (const p of pair.p) {
         p._diffPair = { isDiffPair: true, diffPol: 'p' };
-        if (p._meta) { p._meta.isDiffPair = true; p._meta.diffPol = 'p'; p._meta.activeLow = false; }
+        const hasOv = !!(p._meta?._overrideActiveLow || (portOverrides && typeof portOverrides[p.name]?.activeLow === 'boolean'));
+        if (p._meta) { p._meta.isDiffPair = true; p._meta.diffPol = 'p'; if (!hasOv) p._meta.activeLow = false; }
       }
       for (const n of pair.n) {
         n._diffPair = { isDiffPair: true, diffPol: 'n' };
-        if (n._meta) { n._meta.isDiffPair = true; n._meta.diffPol = 'n'; n._meta.activeLow = false; }
+        const hasOv = !!(n._meta?._overrideActiveLow || (portOverrides && typeof portOverrides[n.name]?.activeLow === 'boolean'));
+        if (n._meta) { n._meta.isDiffPair = true; n._meta.diffPol = 'n'; if (!hasOv) n._meta.activeLow = false; }
       }
     }
   }
 }
 
-function ensurePortMeta(port, evalParams, force) {
+function ensurePortMeta(port, evalParams, force, override = null) {
   if (!port) return null;
   if (!port._meta || force) {
-    port._meta = buildPortMeta(port, evalParams);
+    port._meta = buildPortMeta(port, evalParams, override);
   }
   return port._meta;
 }

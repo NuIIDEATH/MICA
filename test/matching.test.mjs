@@ -18,6 +18,7 @@ function createEngineContext() {
     Object,
     String,
     Number,
+    BigInt,
     RegExp,
     JSON,
     Function,
@@ -28,6 +29,7 @@ function createEngineContext() {
     Infinity,
   });
   const files = [
+    'src/js/utils.js',
     'src/js/protocols.js',
     'src/js/port-ir.js',
     'src/js/corpus.js',
@@ -509,11 +511,14 @@ test('T12: AXI4 master connects to AXI4-Lite slave with soft width warning on tr
     const m = makeInst('t12.sv::axi4_m', 'u_m', 0, 0, { splitChannels: false });
     const s = makeInst('t12.sv::axi4l_s', 'u_s', 300, 0, { splitChannels: false });
     const out = matcher.matchInstances([m, s]);
-    const awEdge = out.high.find(e => e.srcPort === 'm_axi_awaddr');
-    ({ highCount: out.high.length, awConnected: !!awEdge, awWarnings: awEdge?.warnings || [] });
+    const awEdge = out.medium.find(e => e.srcPort === 'm_axi_awaddr');
+    const arEdge = out.medium.find(e => e.srcPort === 'm_axi_araddr');
+    ({ highCount: out.high.length, awInMedium: !!awEdge, arInMedium: !!arEdge, awWarnings: awEdge?.warnings || [] });
   `);
-  assert.equal(res.highCount, 19);
-  assert.equal(res.awConnected, true);
+  // [v3.7 P1-11] Resolved width mismatch (40b -> 16b) is hard-capped <= 79 (medium tier), never auto-wired in high
+  assert.equal(res.highCount, 17);
+  assert.equal(res.awInMedium, true);
+  assert.equal(res.arInMedium, true);
   assert.ok(res.awWarnings.some(w => w.includes('40b→16b')));
 });
 
@@ -1019,14 +1024,7 @@ test('V2-07: TF-IDF cold-start never zeros shared tokens; PBE ignores 1-wire noi
 // V2-08 (D7 + D9): 1,500-port performance stress (< 100ms) + dstSlice validation & Verilog export
 test('V2-08: 1,500-port grouping + matching runs in <100ms and dstSlice exports cleanly with zero multi-driver errors', () => {
   const ctx = createEngineContext();
-  for (const rel of ['src/js/export.js', 'src/js/validation.js']) {
-    let code = fs.readFileSync(path.join(root, rel), 'utf8');
-    const idxExp = code.indexOf("document.getElementById('btn-export')");
-    if (idxExp > 0) code = code.slice(0, idxExp);
-    const idxVal = code.indexOf("document.getElementById('bottom-resizer')");
-    if (idxVal > 0) code = code.slice(0, idxVal);
-    vm.runInContext(code, ctx, { filename: rel });
-  }
+  loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var document = { getElementById: () => ({ innerHTML: '' }) };
     var window = {};
@@ -1197,14 +1195,7 @@ test('V3-04: _resolveExpr evaluates && and ** operators accurately', () => {
 // V3-05 (#8 & #17): Cross-wrapper srcSlice/dstSlice width & >128-bit range-merged zero-fill
 test('V3-05: cross-wrapper srcSlice applies once with sliced port width and >128b dstSlice merges zero-fill ranges', () => {
   const ctx = createEngineContext();
-  for (const rel of ['src/js/export.js', 'src/js/validation.js']) {
-    let code = fs.readFileSync(path.join(root, rel), 'utf8');
-    const idxExp = code.indexOf("document.getElementById('btn-export')");
-    if (idxExp > 0) code = code.slice(0, idxExp);
-    const idxVal = code.indexOf("document.getElementById('bottom-resizer')");
-    if (idxVal > 0) code = code.slice(0, idxVal);
-    vm.runInContext(code, ctx, { filename: rel });
-  }
+  loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var document = { getElementById: () => ({ innerHTML: '' }) };
     var window = {};
@@ -1265,10 +1256,7 @@ test('V3-05: cross-wrapper srcSlice applies once with sliced port width and >128
 // V3-06 (#5): Interface modport validation aligns with matcher.js
 test('V3-06: interface instance master <-> module master produces zero modport errors; mismatch reports error', () => {
   const ctx = createEngineContext();
-  let valCode = fs.readFileSync(path.join(root, 'src/js/validation.js'), 'utf8');
-  const idxVal = valCode.indexOf("document.getElementById('bottom-resizer')");
-  if (idxVal > 0) valCode = valCode.slice(0, idxVal);
-  vm.runInContext(valCode, ctx, { filename: 'src/js/validation.js' });
+  loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var document = { getElementById: () => ({ innerHTML: '' }) };
     var window = {};
@@ -1358,10 +1346,7 @@ test('V4-01: 2-wire SWD absorbs swclk into 2-port group and 3-wire SWD passes mi
 // V4-02 (#2): Outgoing srcSlice from child wrapper keeps full source width and slices once in parent
 test('V4-02: outgoing srcSlice from child wrapper preserves 40-bit output port and slices once in parent', () => {
   const ctx = createEngineContext();
-  let expCode = fs.readFileSync(path.join(root, 'src/js/export.js'), 'utf8');
-  const idxExp = expCode.indexOf("document.getElementById('btn-export')");
-  if (idxExp > 0) expCode = expCode.slice(0, idxExp);
-  vm.runInContext(expCode, ctx, { filename: 'src/js/export.js' });
+  loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var wrappers = [], instances = {}, connections = [];
     function rebuildWrapperHierarchy() {}
@@ -1448,10 +1433,7 @@ test('V4-04: io_0/io_en preserve io_ prefix and AXI Master connects to both Slav
 // V4-05 (#9): Non-zero low vector slice passes; negative index rejected
 test('V4-05: non-zero-low vector slice [31:24] on [31:16] passes and negative slice [-1:0] reports error', () => {
   const ctx = createEngineContext();
-  let valCode = fs.readFileSync(path.join(root, 'src/js/validation.js'), 'utf8');
-  const idxVal = valCode.indexOf("document.getElementById('bottom-resizer')");
-  if (idxVal > 0) valCode = valCode.slice(0, idxVal);
-  vm.runInContext(valCode, ctx, { filename: 'src/js/validation.js' });
+  loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var document = { getElementById: () => ({ innerHTML: '' }) };
     var window = {};
@@ -1488,11 +1470,7 @@ test('V4-05: non-zero-low vector slice [31:24] on [31:16] passes and negative sl
 
 function loadExportAndValidation(ctx) {
   for (const rel of ['src/js/export.js', 'src/js/validation.js']) {
-    let code = fs.readFileSync(path.join(root, rel), 'utf8');
-    const idxExp = code.indexOf("document.getElementById('btn-export')");
-    if (idxExp > 0) code = code.slice(0, idxExp);
-    const idxVal = code.indexOf("document.getElementById('bottom-resizer')");
-    if (idxVal > 0) code = code.slice(0, idxVal);
+    const code = fs.readFileSync(path.join(root, rel), 'utf8');
     vm.runInContext(code, ctx, { filename: rel });
   }
 }
@@ -2707,7 +2685,7 @@ test('V31-06: SV package localparam W=64 resolves via soc_pkg::W and import soc_
   vm.runInContext(mResolve[0] + '\n' + mRange[0] + '\n' + mPwb[0], ctx, { filename: 'expr_pkg.js' });
   const res = runEval(ctx, `
     var wrappers = [], instances = {}, connections = [];
-    var confTopName = 'soc_top', confTopParams = [];
+    var confTopName = 'soc_top', confTopParams = [], confUnconnInput = 'tie';
     function rebuildWrapperHierarchy() {}
     function logMsg() {}
     function toast() {}
@@ -3400,7 +3378,7 @@ test('E-11: parametric width, typedef, and packed multi-dim ties emit fill liter
   loadExportAndValidation(ctx);
   const res = runEval(ctx, `
     var wrappers = [], instances = {}, connections = [];
-    var confTopName = 'soc_top';
+    var confTopName = 'soc_top', confUnconnInput = 'tie';
     var confTopParams = [{ name: 'DATA_W', value: '64', exposed: true }];
     function rebuildWrapperHierarchy() {}
     function logMsg() {}
@@ -3627,7 +3605,7 @@ test('W-04: _expandDualInterfaceConn creates 2 User Modules with complementary m
     const userInsts = Object.values(instances).filter(i => i.moduleKey.startsWith('__user__::'));
     const verilog = _genExportVerilog('soc_top');
     ({
-      ok,
+      ok: !!(ok && (ok === true || ok.ok)),
       userCount: userInsts.length,
       hasPortGroups: userInsts.every(u => u.portGroups.length === 1 && u.portGroups[0].portNames.length === 3),
       hasAssigns: verilog.includes('assign awaddr = u_if.awaddr;') && verilog.includes('assign u_if.awaddr = awaddr;'),
@@ -4263,10 +4241,662 @@ test('V34-01: scripts/mica-mcp.mjs uses only Node built-ins and src/MICA.html lo
   const staticImports = [...mcpSrc.matchAll(/^import\s+.*?from\s+['"]([^'"]+)['"]/gm)].map(m => m[1]);
   assert.ok(staticImports.length > 0);
   for (const mod of staticImports) {
-    assert.ok(mod.startsWith('node:'), `Expected built-in import, got ${mod}`);
+    assert.ok(mod.startsWith('node:') || mod.startsWith('./'), `Expected built-in or local import, got ${mod}`);
   }
   const htmlSrc = fs.readFileSync(path.join(root, 'src/MICA.html'), 'utf8');
   assert.match(htmlSrc, /<script src="\.\/js\/api\.js"><\/script>/);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts.mcp, 'node scripts/mica-mcp.mjs');
+});
+
+// ============================================================
+// MICA v3.7 Large SoC & Audit Regression Tests (V37-01 .. V37-07)
+// ============================================================
+
+test('V37-01: P0-01 width expressions with <=, >=, ==, != never drop ports; default assign stripped; parseWarnings recorded', () => {
+  const ctx = createEngineContext();
+  const res = runEval(ctx, `
+    parser.parseFile('p0_01.sv', \`
+      module cmp_w #(parameter int W = 8, parameter int SEL = 1) (
+        input  logic [((W <= 4) ? 4 : W)-1:0]   a_le,
+        input  logic [((W >= 8) ? 8 : 4)-1:0]   b_ge,
+        input  logic [((SEL == 1) ? 16 : 8)-1:0] c_eq,
+        input  logic [((SEL != 0) ? 32 : 8)-1:0] d_ne = 32'h0,
+        output logic [7:0]                       y_out
+      ); endmodule
+    \`);
+    const mod = parser.getModule('p0_01.sv::cmp_w');
+    ({
+      names: mod.ports.map(p => p.name),
+      widths: Object.fromEntries(mod.ports.map(p => [p.name, p.width])),
+      warnings: parser.parseWarnings.length,
+    });
+  `);
+  assert.deepEqual(res.names, ['a_le', 'b_ge', 'c_eq', 'd_ne', 'y_out']);
+  assert.equal(res.widths.a_le, '[((W <= 4) ? 4 : W)-1:0]');
+  assert.equal(res.widths.b_ge, '[((W >= 8) ? 8 : 4)-1:0]');
+  assert.equal(res.widths.c_eq, '[((SEL == 1) ? 16 : 8)-1:0]');
+  assert.equal(res.widths.d_ne, '[((SEL != 0) ? 32 : 8)-1:0]');
+  assert.equal(res.warnings, 0);
+});
+
+test('V37-02: P1-04 _resolveExpr evaluates constant bit-select PARAM[hi:lo] and finite replication {N{val}}', () => {
+  const ctx = createEngineContext();
+  const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
+  const mResolve = renderSrc.match(/function _resolveExpr\([\s\S]*?\n\}/);
+  vm.runInContext(mResolve[0], ctx, { filename: 'expr_v37.js' });
+  const res = runEval(ctx, `({
+    bs1: _resolveExpr('CFG[7:4]', { CFG: "16'hA53C" }),
+    bs2: _resolveExpr('CFG[3]', { CFG: "8'b0000_1000" }),
+    rep1: _resolveExpr("{4{2'b10}}", {}),
+    rep2: _resolveExpr("{8{1'b1}}", {}),
+    concat1: _resolveExpr("{4'hA, 4'h5}", {}),
+  })`);
+  assert.equal(res.bs1, 0x3);
+  assert.equal(res.bs2, 1);
+  assert.equal(res.rep1, 0xAA);
+  assert.equal(res.rep2, 0xFF);
+  assert.equal(res.concat1, 0xA5);
+});
+
+test('V37-03: P1-06..P1-10 ARESETn/CLKp/clk_src/rst_n_sync classification, multi-bit exclusion, and tdi non-DFT', () => {
+  const ctx = createEngineContext();
+  const res = runEval(ctx, `
+    const mk = (name, width = '') => ensurePortMeta({ name, direction: 'input', width, dimensions: [] }, {}, true);
+    ({
+      aresetn: mk('ARESETn'),
+      presetn: mk('PRESETn'),
+      clkp: mk('CLKp'),
+      clkSrc: mk('clk_src'),
+      rstSrcN: mk('rst_src_n'),
+      rstSync: mk('core_rst_n_sync'),
+      clkQactive: mk('clk_qactive'),
+      clkCfgVec: mk('clk_ctrl_vec', '[7:0]'),
+      coreClkVec: mk('core_clk', '[3:0]'),
+      tdiSingle: mk('tdi_data'),
+    });
+  `);
+  assert.equal(res.aresetn.infraKind, 'rst');
+  assert.equal(res.aresetn.activeLow, true);
+  assert.equal(res.presetn.infraKind, 'rst');
+  assert.equal(res.clkp.infraKind, 'clk');
+  assert.equal(res.clkSrc.infraKind, 'clk');
+  assert.equal(res.rstSrcN.infraKind, 'rst');
+  assert.equal(res.rstSync.infraKind, 'rst');
+  assert.equal(res.rstSync.activeLow, true);
+  assert.equal(res.clkQactive.infraKind, 'none');
+  assert.equal(res.clkCfgVec.infraKind, 'none');
+  assert.equal(res.coreClkVec.infraKind, 'clk');
+  assert.equal(res.tdiSingle.infraKind, 'none');
+});
+
+test('V37-04: P1-11/13/14 parity isolation, multi-CRG demotion, UART 1-bit gate, and CDC driver label', () => {
+  const ctx = createEngineContext();
+  const res = runEval(ctx, `
+    parser.parseFile('v37_04.sv', \`
+      module crg (output logic cpu_clk, output logic dma_clk); endmodule
+      module cpu (input logic clk, input logic [7:0] tx, output logic [7:0] rx); endmodule
+      module dma (input logic clk); endmodule
+      module misc (input logic clk); endmodule
+      module par_src (
+        output logic [31:0] m_axi_awaddr, output logic m_axi_awvalid, input logic m_axi_awready,
+        output logic [3:0]  m_axi_awaddr_par, output logic m_axi_awvalid_chk
+      ); endmodule
+      module par_dst (
+        input  logic [31:0] s_axi_awaddr, input logic s_axi_awvalid, output logic s_axi_awready
+      ); endmodule
+    \`);
+    const uCrg = makeInst('v37_04.sv::crg', 'u_crg');
+    const uCpu = makeInst('v37_04.sv::cpu', 'u_cpu');
+    const uDma = makeInst('v37_04.sv::dma', 'u_dma');
+    const uMisc = makeInst('v37_04.sv::misc', 'u_misc');
+    instances = { [uCrg.id]: uCrg, [uCpu.id]: uCpu, [uDma.id]: uDma, [uMisc.id]: uMisc };
+    const mCrg = matcher.matchInstances([uCrg, uCpu, uDma, uMisc]);
+    const cpuClkHigh = mCrg.high.some(e => e.srcPort === 'cpu_clk' && e.dstInstId === uCpu.id);
+    const miscClkInMed = mCrg.medium.some(e => e.dstInstId === uMisc.id && e.warnings.includes('multi_crg_ambiguous'));
+    const cpuHasUart = uCpu.portGroups.some(g => g.protocol === 'UART');
+    const conns = [
+      { id: 'c0', srcInst: uCrg.id, srcPort: 'cpu_clk', dstInst: uCpu.id, dstPort: 'clk' },
+      { id: 'c1', srcInst: uCrg.id, srcPort: 'dma_clk', dstInst: uDma.id, dstPort: 'clk' },
+    ];
+    const domCpu = matcher._getInstClkNet(uCpu, conns);
+    const domDma = matcher._getInstClkNet(uDma, conns);
+    const uParSrc = makeInst('v37_04.sv::par_src', 'u_ps');
+    const uParDst = makeInst('v37_04.sv::par_dst', 'u_pd');
+    const parGate = matcher.checkHardGates(uParSrc, uParSrc.getPort('m_axi_awaddr_par'), uParDst, uParDst.getPort('s_axi_awaddr'));
+    ({ cpuClkHigh, miscClkInMed, cpuHasUart, domCpuName: domCpu?.name, domDmaName: domDma?.name, parGateOk: parGate.ok });
+  `);
+  assert.equal(res.cpuClkHigh, true);
+  assert.equal(res.miscClkInMed, true);
+  assert.equal(res.cpuHasUart, false);
+  assert.equal(res.domCpuName, 'u_crg.cpu_clk');
+  assert.equal(res.domDmaName, 'u_crg.dma_clk');
+  assert.equal(res.parGateOk, false);
+});
+
+test('V37-05: P1-16 unconnected input defaults to /* UNCONNECTED */, tie mode is polarity-aware, and group order emits comments', () => {
+  const ctx = createEngineContext();
+  loadExportAndValidation(ctx);
+  const res = runEval(ctx, `
+    var wrappers = [], instances = {}, connections = [];
+    var confTopName = 'soc_top', confTopParams = [];
+    var confUnconnInput = 'empty', confExportPortOrder = 'group';
+    function rebuildWrapperHierarchy() {}
+    function logMsg() {}
+    function toast() {}
+    function _resolveExpr() { return null; }
+    function _rangeBits() { return null; }
+    function portWidthBits(p) {
+      const m = String(p?.width || '').match(/^\\[(\\d+):(\\d+)\\]$/);
+      return m ? Math.abs(Number(m[1]) - Number(m[2])) + 1 : 1;
+    }
+    parser.parseFile('v37_05.sv', \`
+      module blk (
+        input  logic clk,
+        input  logic rst_n,
+        input  logic [7:0] din,
+        output logic [7:0] dout
+      ); endmodule
+    \`);
+    const u = makeInst('v37_05.sv::blk', 'u_blk');
+    instances = { [u.id]: u };
+    const svEmpty = _genExportVerilog('soc_top');
+    confUnconnInput = 'tie';
+    const svTie = _genExportVerilog('soc_top');
+    ({
+      hasUnconnComment: /\\.din\\(\\)\\s*(?:,\\s*)?\\/\\* UNCONNECTED \\*\\//.test(svEmpty),
+      hasClkGroupHdr: svEmpty.includes('// --- Clock / Reset ---'),
+      rstTie1: /\\.rst_n\\(1'b1\\)/.test(svTie),
+      dinTie0: /\\.din\\('0\\)/.test(svTie) || /\\.din\\(8'b0\\)/.test(svTie),
+    });
+  `);
+  assert.equal(res.hasUnconnComment, true);
+  assert.equal(res.hasClkGroupHdr, true);
+  assert.equal(res.rstTie1, true);
+  assert.equal(res.dinTie0, true);
+});
+
+test('V37-06: Pure Node kernel runs set_port_meta, group_op(rename/clk), connect_pattern, isFileTop, and headerOnly', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const ld = k.call('loadFiles', {
+    files: [{
+      name: 'hier.sv',
+      content: `
+        module leaf (input logic clk, input logic [7:0] s0_a, input logic [7:0] s1_a); endmodule
+        module mid (input logic clk, input logic cfg_sig, output logic [7:0] m0_a, output logic [7:0] m1_a);
+          leaf u_l(.clk(clk), .s0_a(m0_a), .s1_a(m1_a));
+        endmodule
+      `,
+    }],
+  });
+  assert.equal(ld.ok, true);
+  const midMod = ld.modules.find(m => m.name === 'mid');
+  const leafMod = ld.modules.find(m => m.name === 'leaf');
+  assert.equal(midMod.isFileTop, true);
+  assert.equal(leafMod.isFileTop, false);
+
+  const ap = k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'mid', name: 'u_mid' },
+      { op: 'instantiate', module: 'leaf', name: 'u_leaf' },
+      { op: 'set_port_meta', target: 'u_mid.cfg_sig', kind: 'rst', activeLow: true },
+      { op: 'group_op', instance: 'u_mid', action: 'create', targetKind: 'clk', group: 'MAIN_CLKS', ports: ['clk'] },
+      { op: 'group_op', instance: 'u_mid', action: 'create', group: 'DATA_BUS', protocol: 'AXI4', ports: ['m0_a', 'm1_a'] },
+      { op: 'group_op', instance: 'u_mid', action: 'rename', group: 'DATA_BUS', newName: 'DATA_BUS_V2' },
+      { op: 'connect_pattern', srcInst: 'u_mid', dstInst: 'u_leaf', srcPattern: '^m(\\d+)_(.+)$', dstTemplate: 's$1_$2' },
+    ],
+  });
+  assert.equal(ap.ok, true);
+  assert.equal(ap.applied, 7);
+  assert.ok(ap.warningSummary && typeof ap.warningSummary === 'object');
+
+  const gi = k.call('getInstance', { names: ['u_mid'] });
+  const midInfo = gi.instances[0];
+  assert.ok(midInfo.resets.includes('cfg_sig'));
+  assert.equal(midInfo.clockGroups[0].name, 'MAIN_CLKS');
+  assert.ok(midInfo.groups.some(g => g.name === 'DATA_BUS_V2' && g.protocol === 'AXI4'));
+  assert.equal(midInfo.connections.length, 2);
+
+  // Header-only lazy parse test
+  const hl = k.call('loadFiles', {
+    headerOnly: true,
+    files: [{ name: 'big.sv', content: 'module big_ip (input logic a, output logic b); assign b = a; endmodule' }],
+  });
+  assert.equal(hl.modules[0].isHeaderOnly, true);
+});
+
+test('V37-07: MCP stdio server runs natively on pure Node kernel with .f filelist (-f/+incdir+/+define+/$ENV/.h) and absolute .f export', async () => {
+  const os = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v37-mcp-'));
+  try {
+    const incDir = path.join(tmpDir, 'inc');
+    const outDir = path.join(tmpDir, 'out');
+    fs.mkdirSync(incDir, { recursive: true });
+    fs.writeFileSync(path.join(incDir, 'defs.h'), '`define BUS_W 16\n');
+    fs.writeFileSync(path.join(tmpDir, 'used.sv'), '`include "defs.h"\nmodule used_ip (input logic clk, input logic [`BUS_W-1:0] din, output logic [`BUS_W-1:0] dout); endmodule\n');
+    fs.writeFileSync(path.join(tmpDir, 'unused.sv'), 'module unused_ip (input logic a); endmodule\n');
+    fs.writeFileSync(path.join(tmpDir, 'sub.f'), 'used.sv\nunused.sv\n');
+    fs.writeFileSync(path.join(tmpDir, 'proj.f'), '// project filelist\n+incdir+inc\n+define+SYNTHESIS=1\n-f sub.f\n');
+
+    const child = spawn(process.execPath, [path.join(root, 'scripts/mica-mcp.mjs'), '--root', tmpDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const responses = new Map();
+    let buf = '';
+    child.stdout.on('data', d => {
+      buf += d.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id != null && responses.has(msg.id)) {
+          responses.get(msg.id)(msg);
+          responses.delete(msg.id);
+        }
+      }
+    });
+    const rpc = (id, method, params) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`RPC ${method} timeout`)), 10000);
+      responses.set(id, msg => { clearTimeout(t); resolve(msg); });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
+    const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
+    assert.equal(init.result.serverInfo.version, '3.7.0');
+
+    const stRes = JSON.parse((await rpc(2, 'tools/call', { name: 'mica_status', arguments: {} })).result.content[0].text);
+    assert.equal(stRes.ok, true);
+    assert.equal(stRes.engine, 'node-kernel');
+
+    const ldRes = JSON.parse((await rpc(3, 'tools/call', { name: 'mica_load_files', arguments: { filelist: path.join(tmpDir, 'proj.f') } })).result.content[0].text);
+    assert.equal(ldRes.ok, true);
+    assert.ok(ldRes.modules.some(m => m.name === 'used_ip'));
+
+    const apRes = JSON.parse((await rpc(4, 'tools/call', { name: 'mica_apply', arguments: { ops: [{ op: 'instantiate', module: 'used_ip', name: 'u_used' }] } })).result.content[0].text);
+    assert.equal(apRes.ok, true);
+
+    const exRes = JSON.parse((await rpc(5, 'tools/call', { name: 'mica_export', arguments: { outDir, format: 'sv', extras: ['filelist'] } })).result.content[0].text);
+    assert.equal(exRes.ok, true);
+    const flText = fs.readFileSync(path.join(outDir, 'soc_top.f'), 'utf8');
+    const flLines = flText.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('//') && !l.startsWith('+incdir+'));
+    assert.ok(flLines.every(l => path.isAbsolute(l)), `Expected all filelist paths absolute, got: ${flLines.join(', ')}`);
+    assert.ok(flLines.some(l => l.endsWith('used.sv')));
+    assert.ok(!flLines.some(l => l.endsWith('unused.sv')), 'Unused module file should be excluded from instantiated filelist');
+
+    child.stdin.end();
+    await new Promise(res => child.once('exit', res));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V37-08: P0-01 + P1-02 nested bracket width [DATA_WIDTHS[31:0]-1:0] with BigInt {4{32\'d64}} resolves to 64b', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const ld = k.call('loadFiles', {
+    files: [{
+      name: 'nested_w.sv',
+      content: `
+        module nested_ip #(
+          localparam logic [127:0] DATA_WIDTHS = {4{32'd64}}
+        ) (
+          input  logic [DATA_WIDTHS[31:0]-1:0] rdata,
+          output logic [DATA_WIDTHS[63:32]-1:0] wdata
+        );
+        endmodule
+      `,
+    }],
+  });
+  assert.equal(ld.ok, true);
+  k.call('apply', { ops: [{ op: 'instantiate', module: 'nested_ip', name: 'u_n' }] });
+  const r = vm.runInContext(`(() => {
+    const inst = Object.values(instances)[0];
+    const rdata = inst.getPort('rdata');
+    return {
+      width: rdata.width,
+      type: rdata.type,
+      bits: portWidthBits(rdata, inst.getEvalParams()),
+      resW: resolveWidthExpr(rdata.width, inst.getEvalParams()),
+    };
+  })()`, k.context);
+  assert.equal(r.width, '[DATA_WIDTHS[31:0]-1:0]');
+  assert.equal(r.type, '');
+  assert.equal(r.bits, 64);
+  assert.equal(r.resW, '[63:0]');
+});
+
+test('V37-09: P0-03/P1-01/P1-03/P1-06/P1-07 headless delete_instance, clean manifest nets, headerOnly subModules, block gate, clkGroup sync', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const ld = k.call('loadFiles', {
+    headerOnly: true,
+    files: [{
+      name: 'hier_h.sv',
+      content: `
+        module sub_leaf (input logic clk, input logic [7:0] d, output logic [7:0] q); endmodule
+        module top_wrap (input logic clk, input logic [7:0] d, output logic [7:0] q);
+          localparam int W = 8;
+          sub_leaf u_l (.clk(clk), .d(d), .q(q));
+        endmodule
+      `,
+    }],
+  });
+  assert.equal(ld.ok, true);
+  const topMod = ld.modules.find(m => m.name === 'top_wrap');
+  const leafMod = ld.modules.find(m => m.name === 'sub_leaf');
+  assert.equal(topMod.isFileTop, true);
+  assert.equal(leafMod.isFileTop, false);
+
+  const ap = k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'sub_leaf', name: 'u_a' },
+      { op: 'instantiate', module: 'sub_leaf', name: 'u_b' },
+      { op: 'instantiate', module: 'sub_leaf', name: 'u_del' },
+      { op: 'connect', src: 'u_a.q', dst: 'u_b.d' },
+      { op: 'delete_instance', name: 'u_del' },
+      { op: 'group_op', instance: 'u_a', action: 'create', targetKind: 'clk', group: 'C0', ports: ['clk'] },
+      { op: 'set_port_meta', target: 'u_a.clk', kind: 'normal' },
+    ],
+  });
+  assert.equal(ap.ok, true);
+  const gi = k.call('getInstance', { names: ['u_a'] }).instances[0];
+  assert.equal(gi.clockGroups[0].ports.length, 0, 'clockGroup should drop port moved to normal');
+
+  // Manifest after export must not double-suffix net names with _2
+  const ex1 = k.call('exportArtifacts', { extras: ['manifest'] });
+  assert.equal(ex1.ok, true);
+  assert.equal(ex1.manifest.nets[0].name, 'w_u_a_q');
+
+  // unconnInput = 'block' blocks exportArtifacts unless force: true
+  k.call('apply', { ops: [{ op: 'set_top_config', unconnInput: 'block' }] });
+  const blocked = k.call('exportArtifacts', {});
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.blockingCount > 0);
+  const forced = k.call('exportArtifacts', { force: true });
+  assert.equal(forced.ok, true);
+});
+
+test('V37-10: P1-04 multi-CRG prefix bonus, P2-02 group pendingHdr, P2-04 _extractOuterParams, P2-09 no trailing define leak', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  // P2-09: trailing `define must not leak into earlier `ifdef
+  const ld = k.call('loadFiles', {
+    files: [{
+      name: 'crg_test.sv',
+      content: `
+        module def_leak (
+          input logic a
+        \`ifdef LATE_DEF
+          , input logic should_not_exist
+        \`endif
+        );
+        \`define LATE_DEF 1
+        endmodule
+        module crg (output logic spi_clk, output logic uart0_clk, output logic uart1_clk); endmodule
+        module uart_ip (output logic unused_out, input logic clk, input logic [7:0] din); endmodule
+      `,
+    }],
+  });
+  assert.equal(ld.ok, true);
+  const hasLeaked = vm.runInContext(`parser.getModule('crg_test.sv::def_leak').ports.some(p => p.name === 'should_not_exist')`, k.context);
+  assert.equal(hasLeaked, false);
+
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'crg', name: 'u_crg' },
+      { op: 'instantiate', module: 'uart_ip', name: 'u_uart0' },
+      { op: 'instantiate', module: 'uart_ip', name: 'u_uart1' },
+      { op: 'set_top_config', exportPortOrder: 'group' },
+    ],
+  });
+  const mp = k.call('matchPreview', { instances: ['u_crg', 'u_uart0', 'u_uart1'], categories: ['clkrst'] });
+  assert.equal(mp.ok, true);
+  assert.ok(mp.high.some(e => e.src === 'u_crg.uart0_clk' && e.dst === 'u_uart0.clk'), 'uart0_clk should win high for u_uart0');
+  assert.ok(mp.high.some(e => e.src === 'u_crg.uart1_clk' && e.dst === 'u_uart1.clk'), 'uart1_clk should win high for u_uart1');
+
+  // P2-02: group header emitted even when first port in group is unconnected output
+  const ex = k.call('exportArtifacts', {});
+  assert.ok(ex.sv.includes('// --- Clock / Reset ---'));
+  assert.ok(ex.sv.includes('// --- Other ---') || ex.sv.includes('// --- BLOCK_'));
+});
+
+test('V37-11: P1-10/P1-12 MCP .f env vars (--env-file/--ro-root/$(VAR)/${VAR:-def}/missingEnvVars) and zip filelist', async () => {
+  const os = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v37-env-'));
+  const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v37-ro-'));
+  try {
+    const outDir = path.join(tmpDir, 'out');
+    fs.writeFileSync(path.join(roDir, 'shared_ip.sv'), 'module shared_ip (input logic clk, output logic q); endmodule\n');
+    fs.writeFileSync(path.join(tmpDir, 'env.sh'), `export BASE_RO="${roDir}"\nsetenv NESTED_IP "\$(BASE_RO)/shared_ip.sv"\n`);
+    fs.writeFileSync(path.join(tmpDir, 'ok.f'), '${NESTED_IP}\n${OPT_FILE:-}\n');
+    fs.writeFileSync(path.join(tmpDir, 'bad.f'), '$UNDEFINED_IP_DIR/foo.sv\n');
+
+    const child = spawn(process.execPath, [
+      path.join(root, 'scripts/mica-mcp.mjs'),
+      '--root', tmpDir,
+      '--ro-root', roDir,
+      '--env-file', path.join(tmpDir, 'env.sh'),
+    ], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+    const responses = new Map();
+    let buf = '';
+    child.stdout.on('data', d => {
+      buf += d.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id != null && responses.has(msg.id)) {
+          const resolve = responses.get(msg.id);
+          responses.delete(msg.id);
+          resolve(msg);
+        }
+      }
+    });
+    const rpc = (id, method, params) => new Promise(resolve => {
+      responses.set(id, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
+    await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
+
+    // Missing env var returns structured error
+    const badRes = JSON.parse((await rpc(2, 'tools/call', { name: 'mica_load_files', arguments: { filelist: path.join(tmpDir, 'bad.f') } })).result.content[0].text);
+    assert.equal(badRes.ok, false);
+    assert.deepEqual(badRes.missingEnvVars, ['UNDEFINED_IP_DIR']);
+    assert.equal(badRes.locations.length, 1);
+
+    // Nested env var + --ro-root succeeds
+    const okRes = JSON.parse((await rpc(3, 'tools/call', { name: 'mica_load_files', arguments: { filelist: path.join(tmpDir, 'ok.f') } })).result.content[0].text);
+    assert.equal(okRes.ok, true);
+    assert.ok(okRes.modules.some(m => m.name === 'shared_ip'));
+
+    await rpc(4, 'tools/call', { name: 'mica_apply', arguments: { ops: [{ op: 'instantiate', module: 'shared_ip', name: 'u_s' }] } });
+
+    // zip + filelist export must NOT write phantom unpacked <outDir>/soc_top.sv into <top>.f
+    const exZip = JSON.parse((await rpc(5, 'tools/call', { name: 'mica_export', arguments: { outDir, format: 'zip', extras: ['filelist'] } })).result.content[0].text);
+    assert.equal(exZip.ok, true);
+    const flText = fs.readFileSync(path.join(outDir, 'soc_top.f'), 'utf8');
+    assert.ok(flText.includes('shared_ip.sv'), `Expected shared_ip.sv in zip filelist, got:\n${flText}`);
+    assert.equal(flText.includes(path.join(outDir, 'soc_top.sv')), false, 'Zip filelist must not emit phantom unpacked SV paths');
+
+    child.stdin.end();
+    await new Promise(res => child.once('exit', res));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(roDir, { recursive: true, force: true });
+  }
+});
+
+test('V37-12: P0-01 standalone dist/MICA.html fallback keeps utils.js (escHtml, _extractTopBrackets) intact', async () => {
+  const os = await import('node:os');
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v37-standalone-'));
+  try {
+    const distDir = path.join(tmpDir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.copyFileSync(path.join(root, 'dist', 'MICA.html'), path.join(distDir, 'MICA.html'));
+    const k = await createMicaKernel({ projectRoot: tmpDir });
+    const hasUtils = vm.runInContext(`typeof escHtml === 'function' && typeof _extractTopBrackets === 'function' && typeof _splitTopColon === 'function'`, k.context);
+    assert.equal(hasUtils, true, 'utils.js helpers must be loaded in standalone HTML fallback');
+    const ld = k.call('loadFiles', {
+      files: [{
+        name: 'n.sv',
+        content: 'module n #(localparam [63:0] W = {2{32\'d16}}) (input logic [W[31:0]-1:0] d); endmodule',
+      }],
+    });
+    assert.equal(ld.ok, true);
+    k.call('apply', { ops: [{ op: 'instantiate', module: 'n', name: 'u_n' }] });
+    const bits = vm.runInContext(`portWidthBits(Object.values(instances)[0].getPort('d'), Object.values(instances)[0].getEvalParams())`, k.context);
+    assert.equal(bits, 16);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V37-13: P1-01 _resolveExpr width propagation, multi-elem replication, +:/-: part-select, and short-circuit ternary', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const r = vm.runInContext(`(() => {
+    const p = {
+      P32: "32'd64",
+      A: "{32'd64, {3{32'd32}}}",
+      B: "{2{16'd10, 16'd20}}",
+      C: "{4{P32}}",
+      N: "0",
+    };
+    return {
+      aHi: _resolveExpr('A[127:96]', p),
+      aLo: _resolveExpr('A[31:0]', p),
+      bPlus: _resolveExpr('B[16 +: 16]', p),
+      bMinus: _resolveExpr('B[15 -: 16]', p),
+      cSlice: _resolveExpr('C[95:64]', p),
+      ternZero: _resolveExpr('(N > 0) ? (64 / N) : 32', p),
+    };
+  })()`, k.context);
+  assert.equal(r.aHi, 64);
+  assert.equal(r.aLo, 32);
+  assert.equal(r.bPlus, 10);
+  assert.equal(r.bMinus, 20);
+  assert.equal(r.cSlice, 64);
+  assert.equal(r.ternZero, 32);
+});
+
+test('V37-14: P1-03/04/06/07/08 clk group_op sync, headerOnly imports, pkg::PARAM slice, filelist include filter, uart_0 vs uart_1 CRG', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  // P1-04 headerOnly captures body import
+  const ldH = k.call('loadFiles', {
+    headerOnly: true,
+    files: [
+      { name: 'pkg.sv', content: 'package my_pkg; localparam int HI = 7; endpackage\n' },
+      { name: 'hmod.sv', content: 'module hmod (input logic clk); import my_pkg::*; endmodule\n' },
+    ],
+  });
+  assert.equal(ldH.ok, true);
+  const hasImp = vm.runInContext(`parser.getModule('hmod.sv::hmod').imports.includes('my_pkg::*')`, k.context);
+  assert.equal(hasImp, true);
+
+  // P1-07 uninstantiated module's `include header is excluded from filelist
+  k.call('loadFiles', {
+    files: [
+      { name: 'unused_hdr.svh', content: '`define UNUSED_X 1\n' },
+      { name: 'unused_m.sv', content: '`include "unused_hdr.svh"\nmodule unused_m (input logic a); endmodule\n' },
+      { name: 'crg2.sv', content: 'module crg2 (output logic uart_0_clk, output logic uart_1_clk); endmodule\n' },
+      { name: 'u_ip.sv', content: 'module u_ip (input logic clk, input logic sig_x, input logic [15:0] bus_i, output logic [7:0] bus_o); endmodule\n' },
+    ],
+  });
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'crg2', name: 'u_crg' },
+      { op: 'instantiate', module: 'u_ip', name: 'u_uart_1' },
+      { op: 'group_op', instance: 'u_uart_1', action: 'create', targetKind: 'clk', group: 'AUX', ports: ['sig_x'] },
+      { op: 'connect', src: 'u_uart_1.bus_o', dst: 'u_uart_1.bus_i', dstSlice: '[my_pkg::HI:0]' },
+    ],
+  });
+  // P1-03: group_op(clk) sets _portOverrides & isClk
+  const sigIsClk = vm.runInContext(`Object.values(instances).find(i => i.instanceName === 'u_uart_1').getPort('sig_x').isClk`, k.context);
+  assert.equal(sigIsClk, true);
+
+  // P1-06: [my_pkg::HI:0] slice produces 0 blocking slice errors
+  const lintRes = k.call('getErrors', { severity: 'blocking' });
+  assert.equal(lintRes.blocking.some(e => e.type === 'slice'), false);
+
+  // P1-07: unused_hdr.svh not emitted in filelist
+  const ex = k.call('exportArtifacts', { extras: ['filelist'] });
+  assert.equal(ex.ok, true);
+  assert.equal(ex.filelist.includes('unused_hdr.svh'), false);
+
+  // P1-08: uart_1_clk wins over uart_0_clk for u_uart_1
+  const mp = k.call('matchPreview', { instances: ['u_crg', 'u_uart_1'], categories: ['clkrst'] });
+  assert.ok(mp.high.some(e => e.src === 'u_crg.uart_1_clk' && e.dst === 'u_uart_1.clk'), 'uart_1_clk should beat uart_0_clk for u_uart_1');
+});
+
+test('V37-15: Final P1-01..P1-04 struct/interface unpacked arrays, CRG moduleName conflict rejection, pkg::HI slice & export fill', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const ld = k.call('loadFiles', {
+    files: [{
+      name: 'final_p1.sv',
+      content: `
+        package fp_pkg;
+          localparam int HI = 7;
+          localparam int IDX = 0;
+        endpackage
+        typedef struct packed {
+          logic a[3:0];
+          logic [7:0] b [1:0];
+        } arr_s_t;
+        interface arr_if;
+          wire a [3:0];
+          modport m (output a);
+        endinterface
+        module crg_only1 (output logic uart_1_clk, output logic spi_clk); endmodule
+        module uart_ctrl (input logic clk); endmodule
+        module slice_src (output logic [7:0] d_o); endmodule
+        module slice_dst (input logic [15:0] d_i); endmodule
+      `,
+    }],
+  });
+  assert.equal(ld.ok, true);
+
+  // P1-01: struct & interface unpacked array members parsed completely
+  const p1Check = vm.runInContext(`(() => {
+    const st = parser.getStruct('arr_s_t');
+    const ifm = Object.values(parser.modules).find(m => m.isInterface && m.name === 'arr_if');
+    return {
+      structFields: (st?.fields || []).map(f => f.name),
+      ifSigs: (ifm?.ifSignals || []).map(s => s.name),
+    };
+  })()`, k.context);
+  assert.deepEqual([...p1Check.structFields], ['a', 'b']);
+  assert.deepEqual([...p1Check.ifSigs], ['a']);
+
+  // P1-02: u_uart_0 (module uart_ctrl) must NOT stay high against uart_1_clk
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'crg_only1', name: 'u_crg' },
+      { op: 'instantiate', module: 'uart_ctrl', name: 'u_uart_0' },
+      { op: 'instantiate', module: 'slice_src', name: 'u_src' },
+      { op: 'instantiate', module: 'slice_dst', name: 'u_dst' },
+      // P1-04: connect accepts [fp_pkg::HI:0]
+      { op: 'connect', src: 'u_src.d_o', dst: 'u_dst.d_i', dstSlice: '[fp_pkg::HI:0]' },
+    ],
+  });
+  const mp = k.call('matchPreview', { instances: ['u_crg', 'u_uart_0'], categories: ['clkrst'] });
+  assert.equal(mp.high.some(e => e.src === 'u_crg.uart_1_clk' && e.dst === 'u_uart_0.clk'), false, 'uart_1_clk must not match u_uart_0 at high confidence');
+
+  // P1-03: export fills only [15:8] without double-driving [7:0]
+  const ex = k.call('exportArtifacts', {});
+  assert.equal(ex.ok, true);
+  assert.ok(ex.sv.includes('[fp_pkg::HI:0]'));
+  assert.ok(ex.sv.includes('[15:8] = 8\'b0'), `Expected default fill only on [15:8], got:\n${ex.sv}`);
+  assert.equal(ex.sv.includes('[7:0] ='), false, 'Must not double-drive [7:0]');
 });

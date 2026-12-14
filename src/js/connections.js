@@ -347,6 +347,7 @@ function _getOuterCollapsedWrapper(instId){
   return outer;
 }
 function renderAllInstances(){
+  if(typeof document==='undefined'||typeof instancesLayer==='undefined'||!instancesLayer)return;
   const ex={};instancesLayer.querySelectorAll('.instance').forEach(d=>{ex[d.dataset.instId]=d;});
   selectedOverlay.querySelectorAll('.instance').forEach(d=>{ex[d.dataset.instId]=d;});
   for(const [id,inst] of Object.entries(instances)){
@@ -506,9 +507,9 @@ function _gpFilterConns(){
       html+=`<div style="padding:2px 4px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:4px;background:${isPaDel?'rgba(0,200,83,.06)':'rgba(0,200,83,.14)'};${isPaDel?'opacity:.35;text-decoration:line-through':''}">
         <input type="checkbox" data-cb-add="${a.id}" ${isPaChk?'checked':''} style="flex:none;margin:0;cursor:pointer">
         <span style="width:5px;height:5px;border-radius:50%;flex:none;background:var(--port-${_portCssDir(sDir)})"></span>
-        <span style="color:${isPaDel?'var(--text)':'var(--success)'};flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px">${escHtml(lPort)}</span>
+        <span style="color:${isPaDel?'var(--text)':'var(--success)'};flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px">${escHtml(lPort)}${a.srcSlice?`<span style="color:var(--accent2)">${escHtml(a.srcSlice)}</span>`:''}</span>
         <span style="color:var(--accent);font-size:11px;flex:none">${arrow}</span>
-        <span style="color:${isPaDel?'var(--text)':'var(--success)'};flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:10px">${escHtml(rPort)}</span>
+        <span style="color:${isPaDel?'var(--text)':'var(--success)'};flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:10px">${escHtml(rPort)}${a.dstSlice?`<span style="color:var(--accent2)">${escHtml(a.dstSlice)}</span>`:''}</span>
         <span style="width:5px;height:5px;border-radius:50%;flex:none;background:var(--port-${_portCssDir(dDir)})"></span>
         <button data-pa-del="${a.id}" style="flex:none;font-size:9px;padding:0 4px;border:none;background:transparent;color:${isPaDel?'var(--success)':'var(--danger)'};cursor:pointer" title="${isPaDel?'Recover':'Cancel'}">${isPaDel?'↩':'×'}</button>
       </div>`;
@@ -534,11 +535,16 @@ function _gpRenderUnconn(){
     const pendingSet=ctx._pendingDels||new Set();const paDels=ctx._pendingDelAdds||new Set();
     const connSrc=new Set(),connDst=new Set();
     const sGrpSet=new Set(sGrp.portNames);
+    const sSlotSlices=sGrp.slotMeta?.portSlices||null;
+    const dSlotSlices=dGrp.slotMeta?.portSlices||null;
     for(const c of ctx.conns){
       if(pendingSet.has(c.id))continue;
       const fromSrc=ctx.si===ctx.di?sGrpSet.has(c.srcPort):(c.srcInst===ctx.si);
-      if(fromSrc){connSrc.add(c.srcPort);connDst.add(c.dstPort);}
-      else{connSrc.add(c.dstPort);connDst.add(c.srcPort);}
+      const spN=fromSrc?c.srcPort:c.dstPort,dpN=fromSrc?c.dstPort:c.srcPort;
+      const spSl=fromSrc?(c.srcSlice||null):(c.dstSlice||null),dpSl=fromSrc?(c.dstSlice||null):(c.srcSlice||null);
+      if(sSlotSlices&&(sSlotSlices[spN]||null)!==spSl)continue;
+      if(dSlotSlices&&(dSlotSlices[dpN]||null)!==dpSl)continue;
+      connSrc.add(spN);connDst.add(dpN);
     }
     for(const a of (ctx._pendingAdds||[])){
       if(paDels.has(a.id))continue;
@@ -657,17 +663,21 @@ function _gpApply(){
     let na=0;
     for(const a of adds){
       if(paDels.has(a.id))continue;
-      addConnection(a.srcInst,a.srcPort,a.dstInst,a.dstPort,{skipSnapshot:true});
+      addConnection(a.srcInst,a.srcPort,a.dstInst,a.dstPort,{skipSnapshot:true,srcSlice:a.srcSlice||null,dstSlice:a.dstSlice||null});
       na++;
     }
     refreshConnectionWarnings();
     renderAllInstances();renderAllConnectionsRaf();updateProps();
     toast(`Applied: -${dels.size} +${na}`, 'success');
-    const sPorts=new Set(instances[ctx.si]?.portGroups.find(g=>g.name===ctx.sg)?.portNames||[]);
-    const dPorts=new Set(instances[ctx.di]?.portGroups.find(g=>g.name===ctx.dg)?.portNames||[]);
+    const sGrpObj=instances[ctx.si]?.portGroups.find(g=>g.name===ctx.sg);
+    const dGrpObj=instances[ctx.di]?.portGroups.find(g=>g.name===ctx.dg);
+    const sPorts=new Set(sGrpObj?.portNames||[]);
+    const dPorts=new Set(dGrpObj?.portNames||[]);
+    const sSl=sGrpObj?.slotMeta?.portSlices||null;
+    const dSl=dGrpObj?.slotMeta?.portSlices||null;
     const remaining=connections.filter(c=>
-      (c.srcInst===ctx.si&&c.dstInst===ctx.di&&sPorts.has(c.srcPort)&&dPorts.has(c.dstPort))||
-      (c.srcInst===ctx.di&&c.dstInst===ctx.si&&dPorts.has(c.srcPort)&&sPorts.has(c.dstPort)));
+      (c.srcInst===ctx.si&&c.dstInst===ctx.di&&sPorts.has(c.srcPort)&&dPorts.has(c.dstPort)&&(!sSl||(c.srcSlice||null)===(sSl[c.srcPort]||null))&&(!dSl||(c.dstSlice||null)===(dSl[c.dstPort]||null)))||
+      (c.srcInst===ctx.di&&c.dstInst===ctx.si&&dPorts.has(c.srcPort)&&sPorts.has(c.dstPort)&&(!dSl||(c.srcSlice||null)===(dSl[c.srcPort]||null))&&(!sSl||(c.dstSlice||null)===(sSl[c.dstPort]||null))));
     _showGroupBusProps('Group Connection',ctx.si,ctx.sg,ctx.di,ctx.dg,remaining);
   }
 function _gpAutoMatch(){
@@ -679,22 +689,36 @@ function _gpAutoMatch(){
     if(!sInst||!dInst)return;
     const sGrp=sInst.portGroups.find(g=>g.name===ctx.sg),dGrp=dInst.portGroups.find(g=>g.name===ctx.dg);
     if(!sGrp||!dGrp)return;
-    // Exclude pairs already active (non-pending-delete)
+    const sSlotSlices=sGrp.slotMeta?.portSlices||null;
+    const dSlotSlices=dGrp.slotMeta?.portSlices||null;
+    // Exclude pairs already active (non-pending-delete), slice-aware for virtual slots
     const activeSet=new Set();const pendingDels=_gpPendingSet();
-    for(const c of ctx.conns){if(!pendingDels.has(c.id)){activeSet.add(c.srcPort+'|'+c.dstPort);activeSet.add(c.dstPort+'|'+c.srcPort);}}
-    for(const a of (ctx._pendingAdds||[])){activeSet.add(a.srcPort+'|'+a.dstPort);activeSet.add(a.dstPort+'|'+a.srcPort);}
+    for(const c of ctx.conns){
+      if(!pendingDels.has(c.id)){
+        const slA=c.srcSlice||'',slB=c.dstSlice||'';
+        activeSet.add(`${c.srcPort}${slA}|${c.dstPort}${slB}`);
+        activeSet.add(`${c.dstPort}${slB}|${c.srcPort}${slA}`);
+      }
+    }
+    for(const a of (ctx._pendingAdds||[])){
+      const slA=a.srcSlice||'',slB=a.dstSlice||'';
+      activeSet.add(`${a.srcPort}${slA}|${a.dstPort}${slB}`);
+      activeSet.add(`${a.dstPort}${slB}|${a.srcPort}${slA}`);
+    }
     const cands=[];
     for(const sn of sGrp.portNames){
       const sp=sInst.getPort(sn);if(!sp)continue;
+      const sSlice=sSlotSlices?.[sn]||null;
       for(const dn of dGrp.portNames){
         const dp=dInst.getPort(dn);if(!dp)continue;
+        const dSlice=dSlotSlices?.[dn]||null;
         if(!prx.test(sn+','+dn))continue;
-        if(activeSet.has(sn+'|'+dn))continue;
+        if(activeSet.has(`${sn}${sSlice||''}|${dn}${dSlice||''}`))continue;
         // Also skip if already pending-delete (handled by recovery below)
         if(_pairInPendingDel(sn,dn,ctx))continue;
         if(sp.direction==='output'&&dp.direction==='output')continue;
         if(sp.direction==='input'&&dp.direction==='input')continue;
-        cands.push({id:'ac_'+sn+'|'+dn,sn,dn,srcDir:sp.direction,dstDir:dp.direction});
+        cands.push({id:'ac_'+sn+(sSlice||'')+'|'+dn+(dSlice||''),sn,dn,srcSlice:sSlice,dstSlice:dSlice,srcDir:sp.direction,dstDir:dp.direction});
       }
     }
     // Also include pending-delete pairs that match the regex (for recovery)
@@ -765,7 +789,7 @@ function _gpAddChecked(){
         if(ctx._pendingDels.delete(c._recover))recovered++;
       }else{
         const aId='_pa_'+Date.now()+'_'+(added++);
-        ctx._pendingAdds.push({id:aId,srcPort:c.sn,dstPort:c.dn,srcInst:ctx.si,dstInst:ctx.di});
+        ctx._pendingAdds.push({id:aId,srcPort:c.sn,dstPort:c.dn,srcInst:ctx.si,dstInst:ctx.di,srcSlice:c.srcSlice||null,dstSlice:c.dstSlice||null});
       }
     }
     let msg=[];
@@ -834,6 +858,7 @@ function _buildRoundedOrthoPath(pts,r=6){
   return d;
 }
 function renderAllConnections(){
+  if(typeof document==='undefined'||typeof connSvg==='undefined'||!connSvg)return;
   // Preserve temp lines and reusable marker definitions during active drags.
   const tempNodes=[];
   const oldDefs=[];
@@ -1590,8 +1615,13 @@ function selectConnection(cid,shiftDelete){
     if(instances[c.dstInst])liftSelectedInstance(c.dstInst);
     const srcDom=document.getElementById('inst-'+c.srcInst);
     const dstDom=document.getElementById('inst-'+c.dstInst);
-    if(srcDom){const el=srcDom.querySelector('.port-dot[data-port="'+CSS.escape(c.srcPort)+'"]');if(el){const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}}
-    if(dstDom){const el=dstDom.querySelector('.port-dot[data-port="'+CSS.escape(c.dstPort)+'"]');if(el){const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}}
+    const _findDot=(dom,portNm,sl)=>{
+      if(!dom)return null;
+      if(sl){const exact=dom.querySelector(`.port-dot[data-port="${CSS.escape(portNm)}"][data-slice="${CSS.escape(sl)}"]`);if(exact)return exact;}
+      return dom.querySelector('.port-dot[data-port="'+CSS.escape(portNm)+'"]');
+    };
+    const srcEl=_findDot(srcDom,c.srcPort,c.srcSlice);if(srcEl){const slot=srcEl.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}
+    const dstEl=_findDot(dstDom,c.dstPort,c.dstSlice);if(dstEl){const slot=dstEl.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}
   }
   renderAllConnections();
   // Show connection properties in right panel (without re-rendering instances)
@@ -1607,6 +1637,7 @@ function selectConnection(cid,shiftDelete){
 // requestAnimationFrame-wrapped connection render (for after DOM updates)
 let _rafId=null;
 function renderAllConnectionsRaf(){
+  if(typeof requestAnimationFrame!=='function'||typeof document==='undefined')return;
   if(_rafId)cancelAnimationFrame(_rafId);
   _rafId=requestAnimationFrame(()=>{_rafId=null;renderAllConnections();});
 }

@@ -1,11 +1,14 @@
 // ============================================================
 // WRAPPER
 // ============================================================
-document.getElementById('btn-add-wrapper').addEventListener('click',()=>{
+if(typeof document!=='undefined'){
+document.getElementById('btn-add-wrapper')?.addEventListener('click',()=>{
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   addWrapperBox();
 });
+}
 function showInOutputTab(name,v){
+  if(typeof document==='undefined')return;
   document.querySelectorAll('#bottom-tabs .btab').forEach(t=>t.classList.remove('active'));
   document.querySelector('#bottom-tabs .btab[data-tab="output"]').classList.add('active');
   document.getElementById('bottom-source').style.display='none';
@@ -20,7 +23,9 @@ function showInOutputTab(name,v){
 // ============================================================
 // DUPLICATE BUTTON
 // ============================================================
-document.getElementById('btn-duplicate').addEventListener('click',()=>{
+if(typeof document!=='undefined'){
+document.getElementById('btn-duplicate')?.addEventListener('click',()=>{
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(selectedId)duplicateInstance(selectedId);else toast('Select an instance first','error');
 });
+}

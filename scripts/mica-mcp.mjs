@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// MICA v3.6.0 Zero-Dependency Companion MCP Server (stdio JSON-RPC 2.0 + local HTTP/SSE bridge)
+// MICA v3.7.0 Zero-Dependency Companion MCP Server (Pure Node.js Headless Kernel + optional --open Browser HTTP/SSE Bridge)
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createMicaKernel } from './mica-kernel.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -17,16 +20,63 @@ const argv = process.argv.slice(2);
 let cliPort = 0;
 let flagOpen = false;
 let flagSrc = false;
-let flagHeadless = false;
+let flagPlaywrightHeadless = false;
+let flagBrowserBridge = false;
+let browserCmd = process.env.MICA_BROWSER_CMD || '';
 let workspaceRoot = null;
+const cliEnv = {};
+const envFiles = [];
+const roRoots = [];
+const tempProfileDirs = [];
+
+function parseEnvFileSync(filePath) {
+  const out = {};
+  const txt = fsSync.readFileSync(filePath, 'utf8');
+  for (const rawLine of txt.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    let key = '', val = '';
+    const cshM = line.match(/^setenv\s+([A-Za-z_]\w*)\s+([\s\S]+)$/);
+    const shM = !cshM ? line.match(/^(?:export\s+)?([A-Za-z_]\w*)\s*=\s*([\s\S]*)$/) : null;
+    if (cshM) { key = cshM[1]; val = cshM[2].trim(); }
+    else if (shM) { key = shM[1]; val = shM[2].trim(); }
+    else continue;
+    if (val.startsWith('"') || val.startsWith("'")) {
+      const q = val[0];
+      const endQ = val.indexOf(q, 1);
+      val = endQ >= 1 ? val.slice(1, endQ) : val.slice(1);
+    } else {
+      val = val.replace(/\s+#.*$/, '').trim();
+    }
+    out[key] = val;
+  }
+  return out;
+}
 
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--port' && argv[i + 1]) cliPort = Number(argv[++i]) || 0;
-  else if (a === '--open') flagOpen = true;
+  else if (a === '--open') { flagOpen = true; flagBrowserBridge = true; }
+  else if (a === '--browser') flagBrowserBridge = true;
   else if (a === '--src') flagSrc = true;
-  else if (a === '--headless') flagHeadless = true;
+  else if (a === '--playwright-headless') { flagPlaywrightHeadless = true; flagBrowserBridge = true; }
+  else if (a === '--headless') { /* v3.7: pure Node.js headless kernel is default; flag accepted for backward compatibility */ }
+  else if (a === '--browser-cmd' && argv[i + 1]) browserCmd = argv[++i];
   else if (a === '--root' && argv[i + 1]) workspaceRoot = path.resolve(argv[++i]);
+  else if (a === '--ro-root' && argv[i + 1]) roRoots.push(path.resolve(argv[++i]));
+  else if (a === '--env-file' && argv[i + 1]) envFiles.push(path.resolve(argv[++i]));
+  else if (a === '--env' && argv[i + 1]) {
+    const kv = argv[++i];
+    const eq = kv.indexOf('=');
+    if (eq > 0) cliEnv[kv.slice(0, eq).trim()] = kv.slice(eq + 1);
+  }
+}
+
+const fileEnv = {};
+for (const ef of envFiles) {
+  try { Object.assign(fileEnv, parseEnvFileSync(ef)); } catch (err) {
+    process.stderr.write(`[mica-mcp] Failed to load --env-file "${ef}": ${err.message}\n`);
+  }
 }
 
 const TOKEN = crypto.randomBytes(32).toString('hex');
@@ -47,16 +97,24 @@ const CONTENT_TYPES = {
   '.svg': 'image/svg+xml',
 };
 
-const ALLOWED_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.json']);
+const ALLOWED_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.h', '.json', '.f']);
+const RTL_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.h', '.json']);
+
+function isPathInsideDir(resolved, dir) {
+  if (!dir) return false;
+  const withSep = dir.endsWith(path.sep) ? dir : dir + path.sep;
+  return resolved === dir || resolved.startsWith(withSep);
+}
 
 async function resolveSafeFilePath(inputPath, { forWrite = false } = {}) {
   const raw = String(inputPath || '').trim();
   if (!raw) throw new Error('File path cannot be empty');
   const resolved = path.resolve(workspaceRoot || process.cwd(), raw);
   if (workspaceRoot) {
-    const rootWithSep = workspaceRoot.endsWith(path.sep) ? workspaceRoot : workspaceRoot + path.sep;
-    if (resolved !== workspaceRoot && !resolved.startsWith(rootWithSep)) {
-      throw new Error(`Path "${raw}" escapes allowed --root directory`);
+    const allowedWrite = isPathInsideDir(resolved, workspaceRoot);
+    const allowedRead = allowedWrite || roRoots.some(r => isPathInsideDir(resolved, r));
+    if (forWrite ? !allowedWrite : !allowedRead) {
+      throw new Error(`Path "${raw}" escapes allowed --root${!forWrite && roRoots.length ? ' / --ro-root' : ''} directory`);
     }
   }
   if (!forWrite) {
@@ -75,8 +133,187 @@ const connectWaiters = [];
 let bridgeUrl = '';
 let headlessBrowser = null;
 let headlessError = null;
+let nodeKernel = null;
+let serverListening = false;
 const loadedPathMap = new Map();       // absPath -> displayName
 const loadedDisplayToAbs = new Map();  // displayName -> absPath
+const loadedIncDirs = new Set();       // absolute +incdir+ directories
+
+async function ensureNodeKernel() {
+  if (!nodeKernel) {
+    nodeKernel = await createMicaKernel({ projectRoot });
+  }
+  return nodeKernel;
+}
+
+async function callEngine(method, params = {}) {
+  if (flagBrowserBridge) {
+    if (!activeSse && flagPlaywrightHeadless) {
+      if (headlessError) throw new Error(`Headless browser failed to start: ${headlessError.message || headlessError}`);
+      await waitForBrowser(15000);
+      if (headlessError) throw new Error(`Headless browser failed to start: ${headlessError.message || headlessError}`);
+    }
+    if (activeSse) return await callBrowser(method, params);
+    throw new Error(`No MICA browser connected. Open ${bridgeUrl} first.`);
+  }
+  const kernel = await ensureNodeKernel();
+  return kernel.call(method, params);
+}
+
+const DOLLAR_SENTINEL = '\x00MICA_DOLLAR\x00';
+
+function expandEnvVars(str, envMap = process.env, filePath = '', lineNo = 0, missingList = null) {
+  let cur = String(str || '').replace(/\$\$/g, DOLLAR_SENTINEL);
+  const re = /\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}|\$\(([A-Za-z_]\w*)\)|\$([A-Za-z_]\w*)/g;
+  for (let round = 0; round < 4; round++) {
+    let changed = false;
+    const next = cur.replace(re, (m, a, defVal, b, c) => {
+      const k = a || b || c;
+      if (Object.prototype.hasOwnProperty.call(envMap, k) && envMap[k] !== undefined) {
+        const v = String(envMap[k]);
+        if (defVal !== undefined && v === '') { changed = true; return defVal; }
+        changed = true;
+        return v;
+      }
+      if (defVal !== undefined) { changed = true; return defVal; }
+      return m;
+    });
+    cur = next;
+    if (!changed) break;
+  }
+  let hadMissing = false;
+  if (missingList) {
+    let m;
+    re.lastIndex = 0;
+    while ((m = re.exec(cur)) !== null) {
+      const k = m[1] || m[3] || m[4];
+      hadMissing = true;
+      missingList.push({ var: k, file: filePath, line: lineNo });
+    }
+  }
+  return { text: cur.replaceAll(DOLLAR_SENTINEL, '$'), hadMissing };
+}
+
+function mergeDefinesByKey(existingStr, newList) {
+  const map = new Map();
+  const addRaw = raw => {
+    const s = String(raw || '').trim();
+    if (!s) return;
+    const eq = s.indexOf('=');
+    const k = eq >= 0 ? s.slice(0, eq).trim() : s;
+    const v = eq >= 0 ? s.slice(eq + 1).trim() : null;
+    if (k) map.set(k, v !== null ? `${k}=${v}` : k);
+  };
+  for (const line of String(existingStr || '').split(/\r?\n/)) addRaw(line);
+  for (const item of (newList || [])) addRaw(item);
+  return [...map.values()].join('\n');
+}
+
+async function parseFilelistRecursive(flAbsPath, opts = {}) {
+  const visited = opts.visited || new Set();
+  const acc = opts.acc || { files: [], incDirs: [], defines: [], missingEnv: [] };
+  const envMap = opts.envMap || process.env;
+  const relativeToFile = !!opts.relativeToFile;
+  if (visited.has(flAbsPath)) return acc;
+  visited.add(flAbsPath);
+  const raw = await fs.readFile(flAbsPath, 'utf8');
+  const baseDir = path.dirname(flAbsPath);
+  const resolveRel = tok => {
+    if (path.isAbsolute(tok)) return path.resolve(tok);
+    if (relativeToFile) return path.resolve(baseDir, tok);
+    const rootCand = path.resolve(workspaceRoot || process.cwd(), tok);
+    if (fsSync.existsSync(rootCand)) return rootCand;
+    return path.resolve(baseDir, tok);
+  };
+  // Strip /* ... */ block comments preserving newlines for accurate line numbers
+  const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
+  const tokens = [];
+  const rawLines = stripped.split(/\r?\n/);
+  for (let li = 0; li < rawLines.length; li++) {
+    const line = rawLines[li].replace(/(?:\/\/|#).*$/, '').trim();
+    if (!line) continue;
+    const re = /"([^"]+)"|'([^']+)'|(\S+)/g;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      const exp = expandEnvVars(m[1] || m[2] || m[3], envMap, flAbsPath, li + 1, acc.missingEnv);
+      tokens.push(exp);
+    }
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const { text: tok, hadMissing } = tokens[i];
+    if ((tok === '-f' || tok === '-F') && i + 1 < tokens.length) {
+      const nextTok = tokens[++i];
+      if (nextTok.hadMissing) continue;
+      const isFUpper = tok === '-F';
+      const subCand = path.isAbsolute(nextTok.text)
+        ? nextTok.text
+        : (isFUpper ? path.resolve(baseDir, nextTok.text) : resolveRel(nextTok.text));
+      const subAbs = await resolveSafeFilePath(subCand, { forWrite: false });
+      await parseFilelistRecursive(subAbs, { visited, acc, envMap, relativeToFile: isFUpper });
+      continue;
+    }
+    if (hadMissing) continue;
+    if (tok.startsWith('+incdir+')) {
+      for (const dirPart of tok.slice('+incdir+'.length).split('+').filter(Boolean)) {
+        const dAbs = resolveRel(dirPart);
+        if (workspaceRoot && !isPathInsideDir(dAbs, workspaceRoot) && !roRoots.some(r => isPathInsideDir(dAbs, r))) continue;
+        acc.incDirs.push(dAbs);
+      }
+      continue;
+    }
+    if (tok.startsWith('+define+')) {
+      for (const defPart of tok.slice('+define+'.length).split('+').filter(Boolean)) {
+        acc.defines.push(defPart);
+      }
+      continue;
+    }
+    if (tok === '-v' || tok === '-y') { i++; continue; } // skip library flags + arg
+    if (tok.startsWith('-') || tok.startsWith('+')) continue; // ignore simulator switches
+    const candPath = resolveRel(tok);
+    const ext = path.extname(candPath).toLowerCase();
+    if (ext === '.f') {
+      const subAbs = await resolveSafeFilePath(candPath, { forWrite: false });
+      await parseFilelistRecursive(subAbs, { visited, acc, envMap, relativeToFile });
+    } else if (RTL_EXTS.has(ext)) {
+      const abs = await resolveSafeFilePath(candPath, { forWrite: false });
+      if (!acc.files.includes(abs)) acc.files.push(abs);
+    }
+  }
+  return acc;
+}
+
+async function resolveMissingIncludesFromDisk(resolvedFiles, incDirs) {
+  const existing = new Set(resolvedFiles);
+  const queue = [...resolvedFiles];
+  const extra = [];
+  const incRe = /^\s*`include\s+"([^"]+)"/gm;
+  while (queue.length) {
+    const abs = queue.shift();
+    if (/\.json$/i.test(abs)) continue;
+    let txt = '';
+    try { txt = await fs.readFile(abs, 'utf8'); } catch (_) { continue; }
+    const searchDirs = [path.dirname(abs), ...incDirs];
+    let m;
+    while ((m = incRe.exec(txt)) !== null) {
+      const inc = m[1].trim();
+      if (!inc) continue;
+      for (const dir of searchDirs) {
+        const cand = path.resolve(dir, inc);
+        if (existing.has(cand)) break;
+        try {
+          const safe = await resolveSafeFilePath(cand, { forWrite: false });
+          if (RTL_EXTS.has(path.extname(safe).toLowerCase())) {
+            existing.add(safe);
+            extra.push(safe);
+            queue.push(safe);
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  return extra;
+}
 
 function notifyConnected() {
   while (connectWaiters.length) {
@@ -255,31 +492,43 @@ const TOOLS = [
   },
   {
     name: 'mica_load_files',
-    description: 'Read local RTL (.v/.sv/.vh/.svh) or Wrap (.mica.json) files from disk and load them into the MICA canvas.',
+    description: 'Read local RTL (.v/.sv/.vh/.svh/.h), Wrap (.mica.json), or native .f filelist (-f/+incdir+/+define+/$ENV) from disk and load into MICA. Returns only modules from loaded files with file-level isFileTop detection.',
     inputSchema: {
       type: 'object',
       properties: {
-        paths: { type: 'array', items: { type: 'string' }, description: 'Local file paths to load (.v, .sv, .vh, .svh, .mica.json)' },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Local file paths to load (.v, .sv, .vh, .svh, .h, .mica.json, or .f filelist)' },
+        filelist: { type: 'string', description: 'Optional path to a .f filelist (recursively parses -f/-F, +incdir+, +define+, $ENV/${ENV:-default}/$(ENV))' },
+        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional environment variable overrides for .f filelist expansion (highest priority over --env / --env-file / process.env)' },
         autoRebind: { type: 'boolean', description: 'When reloading an existing module with renamed ports, automatically migrate high-confidence (>=70) port renames' },
+        topOnly: { type: 'boolean', description: 'Filter returned modules list to file-level top modules only (isFileTop: true)' },
+        headerOnly: { type: 'boolean', description: 'Force header-only lazy parsing (skips module body scan; auto-enabled for files > 2MB)' },
       },
-      required: ['paths'],
       additionalProperties: false,
     },
   },
   {
     name: 'mica_inspect',
-    description: 'Get a compact group-level topology summary of loaded modules, instances (including clocks, resets, portGroups with protocol/role/portCount/connectedCount, ungroupedCount), wrappers, connection count, and lint error summary.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Get a compact group-level topology summary of loaded modules, instances (including clocks, resets, portGroups with protocol/role/portCount/connectedCount/slotMeta, ungroupedCount), wrappers, connection count, and lint error summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summaryOnly: { type: 'boolean', description: 'Omit per-module params and per-instance portGroups details for large SoCs' },
+        limit: { type: 'number', description: 'Max number of modules/instances to return' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'mica_get_instance',
-    description: 'Inspect detailed ports, port groups, ties, and connections for one or more canvas instances by instanceName.',
+    description: 'Inspect detailed ports, port groups (with slotMeta), clockGroups/resetGroups, portOverrides, ties, and connections for one or more canvas instances by instanceName.',
     inputSchema: {
       type: 'object',
       properties: {
         names: { type: 'array', items: { type: 'string' }, description: 'Instance names to query (e.g. ["u_cpu", "u_xbar"])' },
         unconnectedOnly: { type: 'boolean', description: 'Return only unwired ports' },
         portFilter: { type: 'string', description: 'Optional case-insensitive regex to filter port names' },
+        summaryOnly: { type: 'boolean', description: 'Return only groups, clocks/resets, and port/connection counts without full port list' },
+        limit: { type: 'number', description: 'Max number of ports to return per instance' },
       },
       required: ['names'],
       additionalProperties: false,
@@ -313,7 +562,7 @@ const TOOLS = [
   },
   {
     name: 'mica_apply',
-    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Supported ops: instantiate, delete_instance, rename_instance, set_params, connect, connect_bus (returns medium + unmatchedSrc/unmatchedDst in opResults), auto_connect (supports categories[] for staged clkrst->protocol->heuristic/ungrouped wiring), disconnect, tie, tie_ports (regex batch tie), set_const_slices, set_dst_fill, expose_top, add_custom_protocol, group_op (auto_group/set_role/create/add_ports/remove_ports/delete/split_slots/merge_slots), tie_group, promote_group_to_top, clear_group_conns, expand_interface (single/dual SV interface unwrap), expand_struct (packed struct unpack/pack User Module), create_user_module, wrap, edit_wrapper, unpack_wrap, set_top_config, layout. Best practice: wire clkrst first to activate CDC detection, then protocol/connect_bus, then disambiguate medium via mica_match_preview, then tie_group/tie_ports/promote_group_to_top & layout.',
+    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Returns all blocking newErrors + warningSummary + up to 10 warning samples. Supported ops & key fields: instantiate({module,name?,params?}), delete_instance({name}), rename_instance({name,newName}), set_params({name,params}), set_port_meta({target:"inst.port",kind?:"clk"|"rst"|"normal",activeLow?:bool}), connect({src,dst,srcSlice?,dstSlice?,invert?,netName?}), connect_pattern({srcInst,dstInst,srcPattern,dstTemplate,srcSlice?,dstSlice?,invert?}), connect_bus({src:"i.g",dst:"i.g",includeMedium?}), auto_connect({instances?,categories?,minScore?}), disconnect({src,dst}), tie({target,value}), tie_ports({pattern,value,instances?}), set_const_slices({target,slices}), set_dst_fill({target,fill:"0"|"1"}), expose_top({target,topName}), add_custom_protocol({definition}), group_op({instance,action:"auto_group"|"set_role"|"create"|"rename"|"add_ports"|"remove_ports"|"delete"|"split_slots"|"merge_slots",targetKind?:"port"|"clk"|"rst",group?,newName?,protocol?,role?,ports?,slotCount?,order?}), tie_group({target,value}), promote_group_to_top({target,prefix?}), clear_group_conns({target}), expand_interface({mode:"single"|"dual",target?,src?,dst?,name?}), expand_struct({target,name?}), create_user_module({name,ports,content?}), wrap({name,instanceName?,instances,params?,portRenames?}), edit_wrapper({name,newName?,newInstanceName?,collapsed?,params?,portRenames?}), unpack_wrap({name}), set_top_config({topName?,topParams?,defines?,unconnInput?:"empty"|"tie"|"block",exportPortOrder?:"decl"|"group"}), layout({direction?,density?,scope?}).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -330,8 +579,15 @@ const TOOLS = [
   },
   {
     name: 'mica_lint',
-    description: 'Run full MICA RTL/connectivity validation and return structured blocking errors and warnings.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Run full MICA RTL/connectivity validation and return structured blocking errors, warningSummary, and warnings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        severity: { type: 'string', enum: ['all', 'blocking'], description: 'Filter output: "all" (default) or "blocking" only' },
+        limit: { type: 'number', description: 'Max number of blocking/warning items to return' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'mica_export',
@@ -347,6 +603,7 @@ const TOOLS = [
           items: { type: 'string', enum: ['filelist', 'connectivity', 'manifest'] },
           description: 'Optional extra downstream artifacts: filelist (<top>.f), connectivity (<top>_connectivity.md/.csv), manifest (connectivity_manifest.json)',
         },
+        force: { type: 'boolean', description: 'Bypass unconnInput="block" export gate when true' },
       },
       additionalProperties: false,
     },
@@ -370,10 +627,11 @@ const TOOLS = [
 
 async function executeTool(name, args = {}) {
   if (name === 'mica_status') {
-    if (!activeSse) {
+    if (flagBrowserBridge && !activeSse) {
       return {
         ok: true,
         connected: false,
+        engine: 'browser',
         url: bridgeUrl,
         readOnly: false,
         moduleCount: 0,
@@ -382,34 +640,73 @@ async function executeTool(name, args = {}) {
         errorCount: 0,
       };
     }
-    const st = await callBrowser('status', {});
-    return { ...st, connected: true, url: bridgeUrl };
-  }
-
-  if (!activeSse && flagHeadless) {
-    if (headlessError) {
-      return { ok: false, connected: false, url: bridgeUrl, error: `Headless browser failed to start: ${headlessError.message || headlessError}` };
-    }
-    await waitForBrowser(15000);
-    if (headlessError) {
-      return { ok: false, connected: false, url: bridgeUrl, error: `Headless browser failed to start: ${headlessError.message || headlessError}` };
-    }
-  }
-  if (!activeSse) {
-    return { ok: false, connected: false, url: bridgeUrl, error: `No MICA browser connected. Open ${bridgeUrl} first.` };
+    const st = await callEngine('status', {});
+    return { ...st, connected: true, engine: flagBrowserBridge ? 'browser' : 'node-kernel', ...(bridgeUrl ? { url: bridgeUrl } : {}) };
   }
 
   if (name === 'mica_load_files') {
-    const paths = Array.isArray(args.paths) ? args.paths : [];
-    if (paths.length === 0) return { ok: false, error: 'paths must be a non-empty array' };
+    const rawPaths = Array.isArray(args.paths) ? [...args.paths] : [];
+    if (args.filelist) rawPaths.unshift(args.filelist);
+    if (rawPaths.length === 0) return { ok: false, error: 'Provide non-empty paths[] or filelist' };
     const resolvedList = [];
-    for (const p of paths) {
+    const flDefines = [];
+    const flIncDirs = [];
+    const missingEnvAll = [];
+    const envMap = {
+      ...process.env,
+      ...fileEnv,
+      ...cliEnv,
+      ...(args.env && typeof args.env === 'object' ? args.env : {}),
+    };
+    for (const rawP of rawPaths) {
+      const expP = expandEnvVars(rawP, envMap, '<args>', 0, missingEnvAll);
+      if (expP.hadMissing) continue;
+      const p = expP.text;
       const abs = await resolveSafeFilePath(p, { forWrite: false });
       const ext = path.extname(abs).toLowerCase();
       if (!ALLOWED_EXTS.has(ext)) {
         return { ok: false, error: `Unsupported file extension "${ext}" for "${p}"` };
       }
-      resolvedList.push(abs);
+      if (ext === '.f') {
+        const parsed = await parseFilelistRecursive(abs, { envMap });
+        for (const me of parsed.missingEnv) missingEnvAll.push(me);
+        for (const fAbs of parsed.files) if (!resolvedList.includes(fAbs)) resolvedList.push(fAbs);
+        for (const d of parsed.incDirs) { flIncDirs.push(d); loadedIncDirs.add(d); }
+        for (const def of parsed.defines) flDefines.push(def);
+      } else {
+        if (!resolvedList.includes(abs)) resolvedList.push(abs);
+      }
+    }
+    if (missingEnvAll.length > 0) {
+      return {
+        ok: false,
+        error: 'Unresolved environment variables in filelist',
+        missingEnvVars: [...new Set(missingEnvAll.map(x => x.var))],
+        locations: missingEnvAll,
+      };
+    }
+    // Resolve `include files from +incdir+ and sibling directories
+    const extraIncFiles = await resolveMissingIncludesFromDisk(resolvedList, [...loadedIncDirs]);
+    for (const ef of extraIncFiles) if (!resolvedList.includes(ef)) resolvedList.unshift(ef);
+    if (resolvedList.length === 0) return { ok: false, error: 'No RTL files found in paths / filelist' };
+    // Apply deduplicated +define+ flags from .f before parsing RTL files (without pushing extra Undo records)
+    if (flDefines.length > 0) {
+      if (!flagBrowserBridge) {
+        const kernel = await ensureNodeKernel();
+        const cur = await callEngine('inspect', { summaryOnly: true });
+        const existingDefs = String(cur?.defines || '').trim();
+        const merged = mergeDefinesByKey(existingDefs, flDefines);
+        if (merged !== existingDefs) {
+          kernel.setDefinesSilent(merged);
+        }
+      } else {
+        const cur = await callEngine('inspect', { summaryOnly: true });
+        const existingDefs = String(cur?.defines || '').trim();
+        const merged = mergeDefinesByKey(existingDefs, flDefines);
+        if (merged !== existingDefs) {
+          await callEngine('setDefines', { defines: merged });
+        }
+      }
     }
     // Disambiguate colliding basenames across both current batch and previously loaded files
     const batchBaseCounts = new Map();
@@ -441,23 +738,37 @@ async function executeTool(name, args = {}) {
       const content = await fs.readFile(abs, 'utf8');
       files.push({ name: displayName, content });
     }
-    return await callBrowser('loadFiles', { files, autoRebind: !!args.autoRebind });
+    const res = await callEngine('loadFiles', {
+      files,
+      autoRebind: !!args.autoRebind,
+      topOnly: !!args.topOnly,
+      headerOnly: !!args.headerOnly,
+    });
+    if (res?.ok && (flIncDirs.length > 0 || flDefines.length > 0)) {
+      res.filelistMeta = { incDirs: [...new Set(flIncDirs)], defines: flDefines, extraIncludesLoaded: extraIncFiles.length };
+    }
+    return res;
   }
 
   if (name === 'mica_inspect') {
-    return await callBrowser('inspect', {});
+    return await callEngine('inspect', {
+      summaryOnly: !!args.summaryOnly,
+      limit: args.limit,
+    });
   }
 
   if (name === 'mica_get_instance') {
-    return await callBrowser('getInstance', {
+    return await callEngine('getInstance', {
       names: args.names,
       unconnectedOnly: !!args.unconnectedOnly,
       portFilter: args.portFilter || '',
+      summaryOnly: !!args.summaryOnly,
+      limit: args.limit,
     });
   }
 
   if (name === 'mica_match_preview') {
-    return await callBrowser('matchPreview', {
+    return await callEngine('matchPreview', {
       instances: args.instances,
       groupPair: args.groupPair,
       categories: args.categories,
@@ -466,27 +777,40 @@ async function executeTool(name, args = {}) {
   }
 
   if (name === 'mica_apply') {
-    return await callBrowser('apply', {
+    return await callEngine('apply', {
       ops: args.ops,
       dryRun: !!args.dryRun,
     });
   }
 
   if (name === 'mica_lint') {
-    return await callBrowser('getErrors', {});
+    return await callEngine('getErrors', {
+      severity: args.severity || 'all',
+      limit: args.limit,
+    });
   }
 
   if (name === 'mica_export') {
     const format = args.format || 'split';
     const extras = Array.isArray(args.extras) ? args.extras : [];
     const outDir = args.outDir ? await resolveSafeFilePath(args.outDir, { forWrite: true }) : null;
-    const relPathMap = {};
-    if (outDir && extras.includes('filelist')) {
+    // [v3.7 4.1] MCP filelist strictly emits absolute paths
+    const absPathMap = {};
+    if (extras.includes('filelist')) {
       for (const [disp, abs] of loadedDisplayToAbs.entries()) {
-        relPathMap[disp] = path.relative(outDir, abs).replace(/\\/g, '/');
+        absPathMap[disp] = abs;
       }
     }
-    const art = await callBrowser('exportArtifacts', { format, topName: args.topName, extras, pathMap: relPathMap });
+    const art = await callEngine('exportArtifacts', {
+      format,
+      topName: args.topName,
+      extras,
+      force: !!args.force,
+      pathMap: absPathMap,
+      absOnly: loadedDisplayToAbs.size > 0,
+      incDirs: [...loadedIncDirs],
+      onlyInstantiated: true,
+    });
     if (!art?.ok) return art || { ok: false, error: 'Export failed' };
     if (!outDir) {
       return {
@@ -503,6 +827,7 @@ async function executeTool(name, args = {}) {
     }
     await fs.mkdir(outDir, { recursive: true });
     const written = [];
+    const writtenSvAbs = [];
     const safeTop = String(art.topName || 'soc_top').replace(/[^a-zA-Z0-9_.-]/g, '_');
 
     if (format === 'zip') {
@@ -514,6 +839,7 @@ async function executeTool(name, args = {}) {
       const svp = path.join(outDir, `${safeTop}.sv`);
       await fs.writeFile(svp, art.sv || '', 'utf8');
       written.push(svp);
+      writtenSvAbs.push(svp);
       if (art.micaJson) {
         const jp = path.join(outDir, `${safeTop}.mica.json`);
         await fs.writeFile(jp, JSON.stringify(art.micaJson, null, 2), 'utf8');
@@ -528,11 +854,13 @@ async function executeTool(name, args = {}) {
           const fp = path.join(outDir, safeFn);
           await fs.writeFile(fp, content, 'utf8');
           written.push(fp);
+          writtenSvAbs.push(fp);
         }
       } else {
         const svp = path.join(outDir, `${safeTop}.sv`);
         await fs.writeFile(svp, art.sv || '', 'utf8');
         written.push(svp);
+        writtenSvAbs.push(svp);
       }
       if (art.micaJson) {
         const jp = path.join(outDir, `${safeTop}.mica.json`);
@@ -541,8 +869,16 @@ async function executeTool(name, args = {}) {
       }
     }
     if (art.filelist !== undefined) {
+      // Ensure generated SV entries in .f use real written paths on disk (no phantom paths for zip); keep relative source RTL when loaded from workspace
+      const flLines = art.filelist.split(/\r?\n/).filter(l => l.trim().length > 0);
+      const genRelSet = new Set([...Object.keys(art.files || {}), `${safeTop}.sv`]);
+      const headerAndSrc = loadedDisplayToAbs.size > 0
+        ? flLines.filter(l => l.startsWith('//') || l.startsWith('+incdir+') || path.isAbsolute(l))
+        : flLines.filter(l => !genRelSet.has(l));
+      const zipNote = format === 'zip' ? [`// Generated SV bundled in: ${path.join(outDir, `${safeTop}.zip`)}`] : [];
+      const finalFl = [...headerAndSrc, ...zipNote, ...writtenSvAbs].join('\n') + '\n';
       const fp = path.join(outDir, `${safeTop}.f`);
-      await fs.writeFile(fp, art.filelist, 'utf8');
+      await fs.writeFile(fp, finalFl, 'utf8');
       written.push(fp);
     }
     if (art.connectivityMd !== undefined) {
@@ -572,10 +908,11 @@ async function executeTool(name, args = {}) {
   if (name === 'mica_workspace') {
     const action = String(args.action || '').trim().toLowerCase();
     if (action === 'reset') {
-      const res = await callBrowser('workspace', { action: 'reset', clearFiles: !!args.clearFiles });
+      const res = await callEngine('workspace', { action: 'reset', clearFiles: !!args.clearFiles });
       if (res?.ok && args.clearFiles) {
         loadedPathMap.clear();
         loadedDisplayToAbs.clear();
+        loadedIncDirs.clear();
       }
       return res;
     }
@@ -583,16 +920,17 @@ async function executeTool(name, args = {}) {
       const abs = await resolveSafeFilePath(args.path, { forWrite: false });
       const raw = await fs.readFile(abs, 'utf8');
       const data = JSON.parse(raw);
-      const res = await callBrowser('workspace', { action: 'load', data });
+      const res = await callEngine('workspace', { action: 'load', data });
       if (res?.ok) {
         loadedPathMap.clear();
         loadedDisplayToAbs.clear();
+        loadedIncDirs.clear();
       }
       return res;
     }
     if (action === 'save') {
       const abs = await resolveSafeFilePath(args.path, { forWrite: true });
-      const res = await callBrowser('workspace', { action: 'save', includeSourceFiles: args.includeSourceFiles !== false });
+      const res = await callEngine('workspace', { action: 'save', includeSourceFiles: args.includeSourceFiles !== false });
       if (!res?.ok) return res || { ok: false, error: 'Workspace save failed' };
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, JSON.stringify(res.data, null, 2), 'utf8');
@@ -621,7 +959,7 @@ async function handleJsonRpcMessage(req) {
         result: {
           protocolVersion: req.params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'mica-mcp', version: '3.6.0' },
+          serverInfo: { name: 'mica-mcp', version: '3.7.0' },
         },
       });
     }
@@ -683,12 +1021,34 @@ async function handleJsonRpcMessage(req) {
 
 function openDefaultBrowser(url) {
   try {
+    if (browserCmd) {
+      const parts = browserCmd.trim().split(/\s+/);
+      spawn(parts[0], [...parts.slice(1), url], { detached: true, stdio: 'ignore' }).unref();
+      return;
+    }
     if (process.platform === 'darwin') {
       spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
     } else if (process.platform === 'win32') {
       spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
     } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+      // [v3.7 4.2] Linux NFS + VNC compatible: prefer Firefox with /tmp profile & software GL to avoid NFS locks
+      let hasFirefox = false;
+      try { execFileSync('which', ['firefox'], { stdio: 'ignore' }); hasFirefox = true; } catch (_) {}
+      if (hasFirefox) {
+        const tmpProf = path.join(os.tmpdir(), `mica-ff-profile-${process.pid}`);
+        fsSync.mkdirSync(tmpProf, { recursive: true });
+        if (!tempProfileDirs.includes(tmpProf)) tempProfileDirs.push(tmpProf);
+        const env = {
+          ...process.env,
+          LIBGL_ALWAYS_SOFTWARE: '1',
+          MOZ_DISABLE_CONTENT_SANDBOX: '1',
+          MOZ_ENABLE_WAYLAND: '0',
+          MOZ_WEBRENDER: '0',
+        };
+        spawn('firefox', ['--no-remote', '--profile', tmpProf, url], { detached: true, stdio: 'ignore', env }).unref();
+      } else {
+        spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+      }
     }
   } catch (err) {
     process.stderr.write(`[mica-mcp] Failed to auto-open browser: ${err.message}\n`);
@@ -728,23 +1088,34 @@ async function shutdown() {
     try { await headlessBrowser.close(); } catch (_) {}
     headlessBrowser = null;
   }
-  server.closeAllConnections?.();
-  await new Promise(resolve => server.close(() => resolve()));
+  if (serverListening) {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(() => resolve()));
+    serverListening = false;
+  }
+  for (const dir of tempProfileDirs.splice(0)) {
+    try { await fs.rm(dir, { recursive: true, force: true }); } catch (_) {}
+  }
 }
 
 async function main() {
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(cliPort, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
+  if (flagBrowserBridge) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(cliPort, '127.0.0.1', () => {
+        server.off('error', reject);
+        serverListening = true;
+        resolve();
+      });
     });
-  });
-
-  const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : cliPort;
-  bridgeUrl = `http://127.0.0.1:${actualPort}/?mcp_token=${TOKEN}`;
-  process.stderr.write(`[mica-mcp] Bridge listening: ${bridgeUrl}\n`);
+    const addr = server.address();
+    const actualPort = typeof addr === 'object' && addr ? addr.port : cliPort;
+    bridgeUrl = `http://127.0.0.1:${actualPort}/?mcp_token=${TOKEN}`;
+    process.stderr.write(`[mica-mcp] Browser bridge listening: ${bridgeUrl}\n`);
+  } else {
+    await ensureNodeKernel();
+    process.stderr.write('[mica-mcp] Pure Node.js headless kernel ready (zero browser dependency).\n');
+  }
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
@@ -771,7 +1142,7 @@ async function main() {
     chain.finally(() => shutdown().finally(() => process.exit(0)));
   });
 
-  if (flagHeadless) {
+  if (flagPlaywrightHeadless) {
     launchHeadless(bridgeUrl)
       .then(() => process.stderr.write('[mica-mcp] Headless browser connected.\n'))
       .catch(err => {

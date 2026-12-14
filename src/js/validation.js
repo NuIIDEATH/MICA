@@ -61,7 +61,7 @@ function collectErrors(){
       for(const st of (inst._sliceTopTies?.[p.name]||[])){
         if(!st?.topName)continue;
         if(!topNames[st.topName])topNames[st.topName]=[];
-        topNames[st.topName].push({instId:id,portName:p.name+(st.slice||''),dir:p.direction});
+        topNames[st.topName].push({instId:id,portName:p.name,slice:st.slice||'',dir:p.direction});
       }
     }
   }
@@ -124,14 +124,13 @@ function collectErrors(){
   // [D9 + mica3 #9 + mica4 A4 + mica6 P1 #9] Multi-dimensional slice parser (consumes unpacked dims first, then packed width)
   function _parseMultiSlice(port,sliceStr,params){
     if(!sliceStr)return null;
-    const segs=[];
-    const re=/\[([^\]]+)\]/g;let m;
-    while((m=re.exec(String(sliceStr)))!==null)segs.push(m[1].trim());
+    const brs=typeof _extractTopBrackets==='function'?_extractTopBrackets(String(sliceStr)):[];
+    const segs=brs.map(b=>b.inner.trim());
     if(!segs.length||segs.map(s=>'['+s.replace(/\s+/g,'')+']').join('')!==String(sliceStr).replace(/\s+/g,''))return {valid:false};
     const parseDimRange=expr=>{
-      const rm=String(expr).match(/^([^:]+):([^:]+)$/);
-      if(rm){
-        const a=_resolveExpr(rm[1],params),b=_resolveExpr(rm[2],params);
+      const parts=typeof _splitTopColon==='function'?_splitTopColon(expr):null;
+      if(parts){
+        const a=_resolveExpr(parts[0],params),b=_resolveExpr(parts[1],params);
         if(a!==null&&b!==null)return {lo:Math.min(a,b),hi:Math.max(a,b),bits:Math.abs(a-b)+1};
         return null;
       }
@@ -140,7 +139,10 @@ function collectErrors(){
     };
     const unpacked=(port?.dimensions||[]).map(d=>parseDimRange(d));
     const packed=[];
-    if(port?.width){const bre=/\[([^\]]+)\]/g;let bm;while((bm=bre.exec(port.width))!==null)packed.push(parseDimRange(bm[1].trim()));}
+    if(port?.width){
+      const wBrs=typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width):[];
+      for(const b of wBrs)packed.push(parseDimRange(b.inner.trim()));
+    }
     const allDims=[...unpacked,...packed];
     if((allDims.length>0&&segs.length>allDims.length)||(allDims.length===0&&segs.length>1))return {valid:false};
     const dimRanges=[];
@@ -151,14 +153,13 @@ function collectErrors(){
       const dim=allDims[di];
       if(si<segs.length){
         const seg=segs[si++];
-        const sm=seg.match(/^([^:]+)(?::([^:]+))?$/);
-        if(!sm)return {valid:false};
-        const a=_resolveExpr(sm[1],params),b=sm[2]!=null?_resolveExpr(sm[2],params):a;
+        const parts=typeof _splitTopColon==='function'?_splitTopColon(seg):null;
+        const a=_resolveExpr(parts?parts[0]:seg,params),b=parts?_resolveExpr(parts[1],params):a;
         if(a===null||b===null)return {valid:false};
         const lo=Math.min(a,b),hi=Math.max(a,b),bits=hi-lo+1;
         if(lo<0||(dim&&(lo<dim.lo||hi>dim.hi)))return {valid:true,outOfBounds:true,dimRanges};
         dimRanges.push({lo,hi,bits});
-        if(sm[2]!=null)remDims.push(bits); // range slice preserves dimension with new size
+        if(parts)remDims.push(bits); // range slice preserves dimension with new size
       }else if(dim){
         remDims.push(dim.bits);
       }else{
@@ -284,7 +285,10 @@ function collectErrors(){
     // Extract all width brackets from width + dimensions
     function _allDims(port){
       const r=[];
-      if(port.width){const bre=/\[([^\]]*)\]/g;let bm;while((bm=bre.exec(port.width))!==null)r.push(bm[1].trim());}
+      if(port.width){
+        const wBrs=typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width):[];
+        for(const b of wBrs)r.push(b.inner.trim());
+      }
       if(port.dimensions)for(const d of port.dimensions)r.push(d);
       return r;
     }
@@ -473,13 +477,19 @@ function collectErrors(){
       errors.push({type:'include',severity:'warning',msg:`Missing \`include file: "${inc}"`});
     }
   }
+  // 9. [v3.7 P0-01] Parser skipped-declaration warnings
+  if(typeof parser!=='undefined'&&Array.isArray(parser.parseWarnings)){
+    for(const pw of parser.parseWarnings){
+      errors.push({type:'parse',severity:'warning',msg:pw.msg||`Parse warning in ${pw.file||'RTL'}`});
+    }
+  }
   return errors;
 }
 function scanErrors(){
   const errors=collectErrors();
-  // Render grouped by type
+  if(typeof window!=='undefined')window._scanErrorList=errors;
+  if(typeof document==='undefined')return errors;
   const el=document.getElementById('bottom-errors');
-  window._scanErrorList=errors;
   if(!el)return errors;
   if(errors.length===0){el.innerHTML='<span class="no-content">✅ No errors detected.</span>';return errors;}
   const groups=[
@@ -496,6 +506,7 @@ function scanErrors(){
     {type:'unconn-out',icon:'🔼',label:'Unconnected Outputs'},
     {type:'unconn-in',icon:'🔽',label:'Unconnected Inputs'},
     {type:'include',icon:'📄',label:'Missing Includes'},
+    {type:'parse',icon:'⚠',label:'Parser Warnings'},
     {type:'wrap',icon:'📦',label:'Wrapper Conflicts'}
   ];
   let h='';
@@ -575,7 +586,8 @@ function showBottomPanel(){
 }
 // Bottom panel resizer
 let bottomResizing=false, bottomStartY=0, bottomStartH=0;
-document.getElementById('bottom-resizer').addEventListener('mousedown',e=>{
+if(typeof document!=='undefined'){
+document.getElementById('bottom-resizer')?.addEventListener('mousedown',e=>{
   bottomResizing=true;bottomStartY=e.clientY;
   bottomStartH=document.getElementById('bottom-panel').offsetHeight;
   e.preventDefault();
@@ -586,3 +598,4 @@ document.addEventListener('mousemove',e=>{
   document.getElementById('bottom-panel').style.height=nh+'px';
 });
 document.addEventListener('mouseup',()=>{bottomResizing=false;});
+}

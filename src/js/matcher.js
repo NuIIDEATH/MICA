@@ -303,6 +303,15 @@ class ConnectionMatcher {
       return { ok: false, reason: 'type_mismatch' };
     }
 
+    // 3.5 [v3.7 P1-11] Parity/check sideband isolation: never match parity group with non-parity group
+    if (ctx?.grpA && ctx?.grpB && !!ctx.grpA.isParitySideband !== !!ctx.grpB.isParitySideband) {
+      return { ok: false, reason: 'parity_sideband_mismatch' };
+    }
+    const _isParName = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
+    if (_isParName(portA.name) !== _isParName(portB.name)) {
+      return { ok: false, reason: 'parity_sideband_mismatch' };
+    }
+
     // 4. Scalar vs Bus isolation (1-bit control vs >1-bit bus; [v3.6 1.1] use per-slot slice width if present)
     const sliceA = ctx?.grpA?.slotMeta?.portSlices?.[portA.name] || null;
     const sliceB = ctx?.grpB?.slotMeta?.portSlices?.[portB.name] || null;
@@ -425,12 +434,12 @@ class ConnectionMatcher {
     return dp[m][n] / Math.max(m, n);
   }
 
-  // [D4] Runtime canvas clock-net domain resolution (zero-false-positive, replaces regex always_ff CDC)
+  // [D4 + v3.7 P2-02] Runtime canvas clock-net domain resolution (labels net by real driver inst.port or custom netName)
   _getInstClkNet(inst, existingConns) {
     if (!existingConns || !existingConns.length || !inst.clocks || !inst.clocks.length) return null;
     for (const clkName of inst.clocks) {
       const root = this._traceNetRoot(inst.id, clkName, existingConns);
-      if (root) return { name: clkName, net: root };
+      if (root) return { name: root.label || clkName, net: root.net };
     }
     return null;
   }
@@ -440,18 +449,35 @@ class ConnectionMatcher {
     const visited = new Set();
     const queue = [`${instId}::${portName}`];
     let root = null;
+    let customNet = null;
+    let driverLabel = null;
+    const _instLabel = (id, pn) => {
+      const obj = typeof instances !== 'undefined' && instances ? instances[id] : null;
+      return `${obj?.instanceName || id}.${pn}`;
+    };
     while (queue.length) {
       const key = queue.shift();
       if (visited.has(key)) continue;
       visited.add(key);
       if (!root || key < root) root = key;
       const [id, pn] = key.split('::');
+      if (!driverLabel && typeof instances !== 'undefined' && instances?.[id]?.getPort?.(pn)?.direction === 'output') {
+        driverLabel = _instLabel(id, pn);
+      }
       for (const c of existingConns) {
-        if (c.srcInst === id && c.srcPort === pn) queue.push(`${c.dstInst}::${c.dstPort}`);
-        if (c.dstInst === id && c.dstPort === pn) queue.push(`${c.srcInst}::${c.srcPort}`);
+        if (c.srcInst === id && c.srcPort === pn) {
+          if (!customNet && c.netName && String(c.netName).trim()) customNet = String(c.netName).trim();
+          queue.push(`${c.dstInst}::${c.dstPort}`);
+        }
+        if (c.dstInst === id && c.dstPort === pn) {
+          if (!customNet && c.netName && String(c.netName).trim()) customNet = String(c.netName).trim();
+          queue.push(`${c.srcInst}::${c.srcPort}`);
+        }
       }
     }
-    return visited.size > 1 ? root : null;
+    if (visited.size <= 1) return null;
+    const [rid, rpn] = root.split('::');
+    return { net: root, label: customNet || driverLabel || _instLabel(rid, rpn) };
   }
 
   // ===== Section 6.3 + [D4/D6]: Explainable Linear Feature Scoring =====
@@ -613,18 +639,22 @@ class ConnectionMatcher {
       reasons.push(`inst(${ctx.instPrefixCrossHit})`);
     }
 
-    // 5. Width exact (+10) or multi-bit width mismatch soft penalty (-15) ([v3.6 1.1] slot-aware effective bits)
+    // 5. Width exact (+10) or multi-bit width mismatch soft penalty (-15) ([v3.6 1.1 + v3.7 P1-11/P1-13] real src->dst direction + hard cap <=79)
     const sA = ctx.grpA?.slotMeta?.portSlices?.[portA.name] || null;
     const sB = ctx.grpB?.slotMeta?.portSlices?.[portB.name] || null;
     const bitsA = sA ? (this._sliceBits(sA, portA, instA.getEvalParams?.() || {}) ?? mA.bits) : mA.bits;
     const bitsB = sB ? (this._sliceBits(sB, portB, instB.getEvalParams?.() || {}) ?? mB.bits) : mB.bits;
+    const widthMismatched = bitsA != null && bitsB != null && bitsA !== bitsB;
     if (bitsA != null && bitsB != null) {
       if (bitsA === bitsB) {
         score += 10;
         reasons.push(`${bitsA}b`);
       } else if (bitsA > 1 && bitsB > 1) {
         score -= 15;
-        warnings.push(`${bitsA}b→${bitsB}b`);
+        const aIsSrc = portA.direction === 'output' || portB.direction === 'input';
+        const wSrc = aIsSrc ? bitsA : bitsB;
+        const wDst = aIsSrc ? bitsB : bitsA;
+        warnings.push(`${wSrc}b→${wDst}b`);
       }
     }
 
@@ -674,8 +704,12 @@ class ConnectionMatcher {
       reasons.push('group_ctx_bp');
     }
 
-    // [D6] Guardrail 3: PBE-recalled candidates are ALWAYS capped at <= 75 (preview confirmation only)
+    // [D6 + v3.7 P1-11] Hard caps: PBE <= 75; resolved width mismatch ALWAYS <= 79 (never auto-connects in high tier)
     let clamped = Math.max(0, Math.min(100, Math.round(score)));
+    if (widthMismatched) {
+      clamped = Math.min(clamped, 79);
+      score = Math.min(score, 79);
+    }
     if (pbeRecalled) {
       clamped = Math.min(clamped, 75);
       score = Math.min(score, 75);
@@ -920,10 +954,16 @@ class ConnectionMatcher {
     };
   }
 
-  _getBlockedInputs(inst, existingConns) {
+  _getBlockedInputs(inst, existingConns, partiallySlicedOut = null) {
     const blocked = new Set();
     for (const c of (existingConns || [])) {
-      if (c.dstSlice) continue; // [D9] Sliced multi-bit destinations can accept non-overlapping slices
+      if (c.dstSlice) {
+        if (partiallySlicedOut && c.dstInst === inst.id) {
+          const p = inst.getPort(c.dstPort);
+          if (p && p.direction === 'input') partiallySlicedOut.add(p.name);
+        }
+        continue; // [D9] Sliced multi-bit destinations can accept non-overlapping slices
+      }
       if (c.srcInst === inst.id) {
         const p = inst.getPort(c.srcPort);
         if (p && p.direction === 'input') blocked.add(p.name);
@@ -937,6 +977,14 @@ class ConnectionMatcher {
       if (tv) {
         const p = inst.getPort(pn);
         if (p && p.direction === 'input') blocked.add(pn);
+      }
+    }
+    if (partiallySlicedOut) {
+      for (const [pn, list] of Object.entries(inst._constSlices || {})) {
+        if (Array.isArray(list) && list.length > 0 && inst.getPort(pn)?.direction === 'input') partiallySlicedOut.add(pn);
+      }
+      for (const [pn, list] of Object.entries(inst._sliceTopTies || {})) {
+        if (Array.isArray(list) && list.length > 0 && inst.getPort(pn)?.direction === 'input') partiallySlicedOut.add(pn);
       }
     }
     return blocked;
@@ -1019,8 +1067,11 @@ class ConnectionMatcher {
     };
     const instMap = new Map(sortedInsts.map(i => [i.id, i]));
     const _getInst = id => instMap.get(id) || (typeof instances !== 'undefined' ? instances[id] : null);
+    const partiallySlicedInputs = new Map();
     for (const inst of sortedInsts) {
-      usedInputs.set(inst.id, this._getBlockedInputs(inst, existingConns));
+      const partSet = new Set();
+      usedInputs.set(inst.id, this._getBlockedInputs(inst, existingConns, partSet));
+      partiallySlicedInputs.set(inst.id, partSet);
       const ifSet = new Set();
       for (const [pn, tv] of Object.entries(inst._ties || {})) {
         if (tv && _isScalarNonMonIf(inst.id, pn)) ifSet.add(pn);
@@ -1073,9 +1124,54 @@ class ConnectionMatcher {
     };
 
     // ===== Phase A: 1-to-N Broadcast Topology (Clock / Reset / DFT / CRG) =====
+    const _CRG_STOP = new Set(['clk', 'clock', 'rst', 'reset', 'rstn', 'resetn', 'n', 'b', 'l', 'i', 'o', 'in', 'out', 'u', 'inst', 'sys', 'core', 'top', 'sub']);
+    const _splitTokNum = t => {
+      const m = String(t || '').match(/^([a-z]+?)(\d+)$/);
+      return m ? { base: m[1], num: m[2] } : { base: String(t || ''), num: null };
+    };
+    const _mergeAlphaNumToks = toks => {
+      const merged = [];
+      for (let i = 0; i < toks.length; i++) {
+        if (/^[a-z]+$/.test(toks[i]) && i + 1 < toks.length && /^\d+$/.test(toks[i + 1])) {
+          merged.push(toks[i] + toks[i + 1]);
+          i++;
+        } else {
+          merged.push(toks[i]);
+        }
+      }
+      return merged;
+    };
+    const _srcPrefixAlignBonus = (srcPortName, dstInstObj) => {
+      const sRaw = _mergeAlphaNumToks(_tokenize(srcPortName)).filter(t => t.length >= 2 && !_CRG_STOP.has(t.replace(/\d+$/, '')));
+      if (!sRaw.length) return 0;
+      const dRaw = [
+        ..._mergeAlphaNumToks(_tokenize(dstInstObj.instanceName || '')),
+        ..._mergeAlphaNumToks(_tokenize(dstInstObj.moduleName || '')),
+      ].filter(t => t.length >= 2 && !_CRG_STOP.has(t.replace(/\d+$/, '')));
+      if (!dRaw.length) return 0;
+      const dExact = new Set(dRaw);
+      if (sRaw.some(t => dExact.has(t))) return 12;
+      const dParsed = dRaw.map(_splitTokNum);
+      for (const st of sRaw) {
+        const sp = _splitTokNum(st);
+        if (sp.base.length < 2 || _CRG_STOP.has(sp.base)) continue;
+        const sameBase = dParsed.filter(dp => dp.base === sp.base);
+        if (!sameBase.length) continue;
+        // [v3.7 P1-02] Reject numbered CRG clock if dst has any conflicting number for the same base (no fallback to unnumbered moduleName)
+        if (sp.num !== null && sameBase.some(dp => dp.num !== null && dp.num !== sp.num)) continue;
+        return 6;
+      }
+      return 0;
+    };
     for (const srcInst of sortedInsts) {
       const bcastPorts = srcInst.ports.filter(p => this._isBroadcastSource(srcInst, p));
       if (!bcastPorts.length) continue;
+      // [v3.7 P1-13] Count broadcast outputs per infraKind to detect multi-output CRGs
+      const kindCounts = new Map();
+      for (const sp of bcastPorts) {
+        const sm = ensurePortMeta(sp, srcInst.getEvalParams?.() || {});
+        kindCounts.set(sm.infraKind, (kindCounts.get(sm.infraKind) || 0) + 1);
+      }
       for (const dstInst of sortedInsts) {
         if (dstInst.id === srcInst.id) continue;
         const dstBlocked = usedInputs.get(dstInst.id);
@@ -1083,18 +1179,35 @@ class ConnectionMatcher {
         for (const dp of dstInputs) {
           const dm = ensurePortMeta(dp, dstInst.getEvalParams?.() || {});
           let bestEdge = null;
+          let bestSrcPort = null;
+          let bestEffRaw = -Infinity;
+          let bestAlignBonus = 0;
           for (const sp of bcastPorts) {
             const sm = ensurePortMeta(sp, srcInst.getEvalParams?.() || {});
             // [v3 #3] Strict infraKind equality on 1-to-N broadcast (prevents sys_clk -> sys_clk_en)
             if (sm.infraKind !== dm.infraKind) continue;
             const res = this.scorePortPair(srcInst, sp, dstInst, dp, { existingConns });
-            if (res.score >= 50 && (!bestEdge || res.rawScore > bestEdge.rawScore)) {
+            const alignBonus = _srcPrefixAlignBonus(sp.name, dstInst);
+            const effRaw = res.rawScore + alignBonus;
+            if (res.score >= 50 && (!bestEdge || effRaw > bestEffRaw)) {
               const bCat = (sm.infraKind === 'clk' || sm.infraKind === 'rst') ? 'clkrst' : 'ungrouped';
               bestEdge = this._orientEdge(srcInst, sp, dstInst, dp, res, null, null, bCat);
               bestEdge.reasons.push('broadcast_1toN');
+              if (alignBonus > 0) bestEdge.reasons.push('crg_inst_prefix');
+              bestSrcPort = sp;
+              bestEffRaw = effRaw;
+              bestAlignBonus = alignBonus;
             }
           }
-          if (bestEdge) {
+          if (bestEdge && bestSrcPort) {
+            // [v3.7 P1-13 + P1-04] Multi-output CRG: keep high if source port prefix hits dst instance name, else demote generic match to medium
+            if ((kindCounts.get(dm.infraKind) || 0) >= 2 && bestEdge.score >= highThresh) {
+              const exactNonGeneric = bestSrcPort.name.toLowerCase() === dp.name.toLowerCase() && !/^(?:clk|clock|rst|rst_n|rstn|reset|reset_n|aresetn|presetn|hresetn|aclk|pclk|hclk)$/.test(dp.name.toLowerCase());
+              if (bestAlignBonus <= 0 && !exactNonGeneric) {
+                bestEdge.score = Math.min(bestEdge.score, highThresh - 1);
+                if (!bestEdge.warnings.includes('multi_crg_ambiguous')) bestEdge.warnings.push('multi_crg_ambiguous');
+              }
+            }
             if (bestEdge.score >= highThresh) addEdgeIfFree(bestEdge, high);
             else addEdgeIfFree(bestEdge, medium);
           }
@@ -1240,9 +1353,10 @@ class ConnectionMatcher {
       for (let j = i + 1; j < sortedInsts.length; j++) {
         const instA = sortedInsts[i], instB = sortedInsts[j];
         const bA = usedInputs.get(instA.id), bB = usedInputs.get(instB.id);
+        const psA = partiallySlicedInputs.get(instA.id), psB = partiallySlicedInputs.get(instB.id);
         const gSetA = groupedPortMap.get(instA.id), gSetB = groupedPortMap.get(instB.id);
-        const freeA = instA.ports.filter(p => !gSetA.has(p.name) && (p.direction !== 'input' || !bA.has(p.name)));
-        const freeB = instB.ports.filter(p => !gSetB.has(p.name) && (p.direction !== 'input' || !bB.has(p.name)));
+        const freeA = instA.ports.filter(p => !gSetA.has(p.name) && (p.direction !== 'input' || (!bA.has(p.name) && !psA?.has(p.name))));
+        const freeB = instB.ports.filter(p => !gSetB.has(p.name) && (p.direction !== 'input' || (!bB.has(p.name) && !psB?.has(p.name))));
         if (!freeA.length || !freeB.length) continue;
 
         const clkDomA = this._getInstClkNet(instA, existingConns);

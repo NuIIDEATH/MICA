@@ -24,6 +24,7 @@ class Instance{
         }
       }
     }
+    this.portGroups=[]; this._portOverrides={};
     this.invalidateMeta();
     // For interface modules, add modports as interface ports
     if(modDef.isInterface&&modDef.modports){
@@ -31,7 +32,7 @@ class Instance{
         this.ports.push({name:mpName,direction:'interface',width:'',dimensions:[],isClk:false,isRst:false,ifType:modDef.name,ifModport:mpName,ifSigs:sigs});
       }
     }
-    this.portGroups=[]; this.clocks=this.ports.filter(p=>p.isClk).map(p=>p.name);
+    this.clocks=this.ports.filter(p=>p.isClk).map(p=>p.name);
     this.resets=this.ports.filter(p=>p.isRst).map(p=>p.name);
     this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._dstDefaultFill={}; this._constSlices={}; this._sliceTopTies={}; this._clkCollapsed=false; this._rstCollapsed=false;
     const LINE_HUES=[25,35,45,55,30,40,50,28,38,48,58,32,42,52,36,46,56];
@@ -39,7 +40,8 @@ class Instance{
     instHueCounter++;
   }
   _autoName(name){
-    const base='u_'+name.toLowerCase().replace(/[^a-z0-9_]/g,'_');
+    const clean=String(name||'inst').toLowerCase().replace(/[^a-z0-9_]/g,'_');
+    const base=clean.startsWith('u_')?clean:('u_'+clean);
     const used=new Set(Object.values(instances||{}).map(i=>i.instanceName));
     if(typeof wrappers!=='undefined'&&Array.isArray(wrappers))for(const w of wrappers)if(w?.instanceName)used.add(w.instanceName);
     if(!used.has(base))return base;
@@ -47,14 +49,15 @@ class Instance{
     return base+'_'+n;
   }
   rename(n){this.instanceName=n}
-  // [D8] Unified derived-cache invalidation entry point
+  // [D8 + v3.7 P2-03] Unified derived-cache invalidation entry point (honors _portOverrides)
   invalidateMeta(){
     delete this._evalCache;
     const ep=this.getEvalParams();
     if(typeof annotateDiffPairs==='function')annotateDiffPairs(this.ports,ep);
     for(const p of this.ports){
       delete p._meta;
-      const meta=typeof ensurePortMeta==='function'?ensurePortMeta(p,ep,true):null;
+      const ov=this._portOverrides?.[p.name]||null;
+      const meta=typeof ensurePortMeta==='function'?ensurePortMeta(p,ep,true,ov):null;
       p.isClk=meta?meta.infraKind==='clk':grouper._isClock(p.name);
       p.isRst=meta?meta.infraKind==='rst':grouper._isReset(p.name);
     }
@@ -119,23 +122,34 @@ class Instance{
     }
   }
   autoGroup(){
-    const g=grouper.groupPorts(this.ports,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
+    const g=grouper.groupPorts(this.ports,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle,portOverrides:this._portOverrides});
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     this._subGroupClkRst();
   }
   _subGroupClkRst(){
-    this.clockGroups=null; this.resetGroups=null;
-    if(this.clocks.length>7){
-      const clkPorts=this.clocks.map(n=>this.getPort(n)).filter(Boolean);
-      const grps=grouper.heuristicGroup(clkPorts,[],[],[],{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-      if(grps.length>0)this.clockGroups=grps.filter(g=>g.portNames.length>=2);
+    if(Array.isArray(this.clockGroups)&&this.clockGroups.some(g=>g._userCreated||g.origin==='user')){
+      const validClk=new Set(this.clocks||[]);
+      this.clockGroups.forEach(g=>{g.portNames=(g.portNames||[]).filter(n=>validClk.has(n));});
+    }else{
+      this.clockGroups=null;
+      if(this.clocks.length>7){
+        const clkPorts=this.clocks.map(n=>this.getPort(n)).filter(Boolean);
+        const grps=grouper.heuristicGroup(clkPorts,[],[],[],{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
+        if(grps.length>0)this.clockGroups=grps.filter(g=>g.portNames.length>=2);
+      }
     }
-    if(this.resets.length>7){
-      const rstPorts=this.resets.map(n=>this.getPort(n)).filter(Boolean);
-      const grps=grouper.heuristicGroup(rstPorts,[],[],[],{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-      if(grps.length>0)this.resetGroups=grps.filter(g=>g.portNames.length>=2);
+    if(Array.isArray(this.resetGroups)&&this.resetGroups.some(g=>g._userCreated||g.origin==='user')){
+      const validRst=new Set(this.resets||[]);
+      this.resetGroups.forEach(g=>{g.portNames=(g.portNames||[]).filter(n=>validRst.has(n));});
+    }else{
+      this.resetGroups=null;
+      if(this.resets.length>7){
+        const rstPorts=this.resets.map(n=>this.getPort(n)).filter(Boolean);
+        const grps=grouper.heuristicGroup(rstPorts,[],[],[],{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
+        if(grps.length>0)this.resetGroups=grps.filter(g=>g.portNames.length>=2);
+      }
     }
   }
   autoGroupProtocols(){
@@ -143,7 +157,7 @@ class Instance{
     if(this.moduleKey){
       const myPortSig=this.ports.map(p=>p.name).sort().join('\0');
       const myParamSig=JSON.stringify(Object.keys(this.params||{}).sort().map(k=>[k,this.params[k]]));
-      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig&&JSON.stringify(Object.keys(inst.params||{}).sort().map(k=>[k,inst.params[k]]))===myParamSig);
+      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&Object.keys(inst._portOverrides||{}).length===0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig&&JSON.stringify(Object.keys(inst.params||{}).sort().map(k=>[k,inst.params[k]]))===myParamSig);
       if(peer){
         this.portGroups=JSON.parse(JSON.stringify(peer.portGroups)).filter(g=>g.portNames.length>=2||g._userCreated);
         this.clocks=[...peer.clocks];this.resets=[...peer.resets];
@@ -174,21 +188,29 @@ class Instance{
     }
     // Exclude interface ports from grouping
     const nonIfPorts=this.ports.filter(p=>p.direction!=='interface');
-    const g=grouper.groupPortsProtocol(nonIfPorts,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
+    const g=grouper.groupPortsProtocol(nonIfPorts,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle,portOverrides:this._portOverrides});
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     // Also add interface ports to ungrouped
     for(const p of this.ports)if(p.direction==='interface')this.ungroupedPorts.push(p.name);
     this._subGroupClkRst();
+    // [v3.7 4.4] Mega-IP (>120 ports) default-collapse non-empty groups for smooth canvas rendering
+    if(this.ports.length>120){
+      for(const grp of this.portGroups)if(grp.portNames.length>0)grp._collapsed=true;
+      if(this.clocks.length>0)this._clkCollapsed=true;
+      if(this.resets.length>0)this._rstCollapsed=true;
+      if(this.clockGroups)for(const cg of this.clockGroups)cg._collapsed=true;
+      if(this.resetGroups)for(const rg of this.resetGroups)rg._collapsed=true;
+    }
   }
   applyHeuristicGroups(){
     const nonIfPorts=this.ports.filter(p=>p.direction!=='interface');
-    const grps=grouper.heuristicGroup(nonIfPorts, this.portGroups, this.clocks, this.resets,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle});
+    const grps=grouper.heuristicGroup(nonIfPorts, this.portGroups, this.clocks, this.resets,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle,portOverrides:this._portOverrides});
     for(const g of grps){
       if(g.portNames.length<2)continue;
       if(this.portGroups.some(x=>x.name===g.name))continue;
-      this.portGroups.push({name:g.name,role:g.role,protocol:null,family:null,origin:'auto',locked:false,residualKey:g.residualKey||'',sigMap:{},portNames:[...g.portNames]});
+      this.portGroups.push({name:g.name,role:g.role,protocol:null,family:null,origin:'auto',locked:false,residualKey:g.residualKey||'',sigMap:{},portNames:[...g.portNames],...(g.isParitySideband?{isParitySideband:true}:{})});
     }
     const grouped=new Set();
     for(const g of this.portGroups){if(g.portNames.length>=2)for(const n of g.portNames)grouped.add(n);}

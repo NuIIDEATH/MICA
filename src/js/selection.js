@@ -64,7 +64,7 @@ function centerOnInstance(instId){
     zoom=Math.min(wr.width/(ww+80),wr.height/(wh+80),1.5);
     panX=-(outerWrap.x+ww/2)*zoom+wr.width/2;
     panY=-(outerWrap.y+wh/2)*zoom+wr.height/2;
-    applyTransform();renderAllConnectionsRaf();
+    applyTransform();if(typeof renderMinimap==='function')renderMinimap();
     if(typeof toast==='function')toast(`Instance "${inst.instanceName}" is inside collapsed wrapper "${outerWrap.name}"`,'info',3000);
     return;
   }
@@ -77,7 +77,7 @@ function centerOnInstance(instId){
   zoom=Math.min(zx,zy,1.5);
   panX=-(inst.x+iw/2)*zoom+wr.width/2;
   panY=-(inst.y+ih/2)*zoom+wr.height/2;
-  applyTransform();renderAllConnections();
+  applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 }
 function getSelectedIds(){
   const s=multiSelected.size>0?new Set(multiSelected):new Set();

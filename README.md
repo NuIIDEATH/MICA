@@ -46,7 +46,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **📊 CSV / TSV Batch Netlist & Multi-Select Interconnect Workbench** — Bulk import/export connections via CSV or Excel TSV (including same-instance self-loops) with Dry-Run validation; select multiple instances to align/distribute without overlap, inspect/stage cross-module connections, toggle `🏷 Tied` visibility in `🧶 Unconnected Ports`, batch-tie ports from the unified pool, and edit common parameters.
 
-- **💾 Local Autosave Draft & OS Drag-and-Drop** — Debounced `localStorage` autosave with `beforeunload` guard and startup restore prompt; drop `.v/.sv/.vh/.svh` RTL or `.mica.json` Wrap files directly onto the sidebar (`+ Files`).
+- **💾 Local Autosave Draft & OS Drag-and-Drop** — Debounced `localStorage` autosave with `beforeunload` guard and startup restore prompt; drop `.v/.sv/.vh/.svh/.h` RTL or `.mica.json` Wrap files directly onto the sidebar (`+ Files`).
 
 - **✂️ Active-Low Fill & Constant Slices** — Configure `dstSlice` unassigned bits to fill `0` or `1` (active-low buses) and bind constant slices (e.g. `[31:24] = 8'hA5`) with full overlap validation.
 
@@ -68,14 +68,14 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🔌 Multi-Select & Batch Operations** — Ctrl+click to select multiple instances or modules. Batch drag, auto-group, auto-connect.
 
-- **🤖 Declarative Kernel API (`window.MICA` v3.6) & MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including staged `categories` auto-connect, flattened bus `split_slots`/`merge_slots`, `expand_struct`, `tie_ports`, `set_const_slices`, `edit_wrapper`, `unpack_wrap`, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs`, `--open` / `--headless`) exposing **9 tools** (`mica_status`, `mica_load_files`, `mica_inspect`, `mica_get_instance`, `mica_match_preview`, `mica_apply`, `mica_lint`, `mica_export`, `mica_workspace`). Dormant with zero network activity when opened directly offline.
+- **🤖 Declarative Kernel API (`window.MICA` v3.7) & Pure Node.js MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including `set_port_meta`, `connect_pattern`, `group_op(rename/clk/rst/split_slots)`, `expand_struct`, `tie_ports`, `set_const_slices`, `edit_wrapper`, `unpack_wrap`, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs` + `scripts/mica-kernel.mjs`) running on a **pure Node.js headless kernel by default** (zero browser/Playwright dependency, millisecond startup, native `.f` filelist loader & absolute-path export, optional `--open` / `--browser-cmd` live browser sync) exposing **9 tools**. Dormant with zero network activity when opened directly offline.
 
 - **🚀 Zero Dependencies** — Single-file HTML with pure JS recursive Sugiyama layered auto-layout. Everything inlined: Prism.js and fflate ZIP compression. Works offline after first load.
 
 ## 🚀 Quick Start
 
 1. **Open `dist/MICA.html`** in any modern browser (Chrome, Firefox, Edge, Safari).
-2. **Click `+ Files`** to load your Verilog/SystemVerilog (`.v/.sv/.vh/.svh`) or Wrap (`.mica.json`) files.
+2. **Click `+ Files`** to load your Verilog/SystemVerilog (`.v/.sv/.vh/.svh/.h`) or Wrap (`.mica.json`) files.
 3. **Drag modules** from the sidebar onto the canvas.
 4. **Auto-group & auto-connect** or manually wire ports.
 5. **Export** to SystemVerilog (`.sv` / `.zip` with `.mica.json`).
@@ -88,7 +88,7 @@ Application source lives under `src/`. CSS and JavaScript are separate files whi
 
 ```bash
 npm run dev      # Serve src/MICA.html at http://127.0.0.1:4173/MICA.html
-npm run mcp      # Start zero-dependency MCP server (supports --port, --open, --src, --headless, --root)
+npm run mcp      # Start zero-dependency MCP server (pure Node kernel default; supports --port, --open, --src, --root, --ro-root, --env, --env-file)
 npm run build    # Inline all CSS/JS into dist/MICA.html
 npm run build:release  # Also replace the root MICA.html
 npm test         # Build, then run Playwright desktop/mobile smoke tests
@@ -101,12 +101,13 @@ npm test         # Build, then run Playwright desktop/mobile smoke tests
 | `src/js/` | Application modules split by responsibility |
 | `src/js/vendor/` | Unmodified third-party browser libraries |
 | `scripts/build.mjs` | Zero-dependency single-file bundler |
-| `scripts/mica-mcp.mjs` | Zero-dependency companion MCP stdio + HTTP/SSE server (not bundled into HTML) |
+| `scripts/mica-kernel.mjs` | Zero-dependency pure Node.js headless MICA engine (`node:vm`) |
+| `scripts/mica-mcp.mjs` | Zero-dependency companion MCP stdio server (pure Node kernel by default; optional `--open` HTTP/SSE bridge) |
 | `dist/MICA.html` | Generated standalone release |
 
 ## 🤖 MCP Integration
 
-MICA ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mjs`) bridging stdio JSON-RPC 2.0 to the live `window.MICA` engine over a local HTTP/SSE channel.
+Mica ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mjs`) powered by a **pure Node.js headless kernel** (`scripts/mica-kernel.mjs`, zero browser/Playwright dependency) by default, with optional `--open` live browser canvas sync over HTTP/SSE.
 
 ### Client Configuration
 
@@ -117,7 +118,6 @@ MICA ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mj
       "command": "node",
       "args": [
         "/abs/path/to/MICA/scripts/mica-mcp.mjs",
-        "--headless",
         "--root",
         "/abs/path/to/your/rtl-workspace"
       ]
@@ -130,25 +130,29 @@ MICA ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mj
 
 | Flag | Description |
 | --- | --- |
-| `--headless` | Auto-launch headless Chromium via Playwright (ideal for unattended agent runs) |
-| `--open` | Open the live MICA canvas in your default browser for interactive co-editing |
-| `--src` | Serve modular `src/MICA.html` instead of bundled `dist/MICA.html` |
-| `--port <n>` | Bind the local HTTP/SSE bridge to a fixed port (default: ephemeral `127.0.0.1:0`) |
+| *(default)* | Run on pure Node.js headless kernel (zero browser/Playwright dependency, millisecond startup) |
+| `--open` | Start HTTP/SSE bridge and open the live MICA canvas in your browser (Linux auto-detects Firefox `/tmp` profile for NFS/VNC safety) |
+| `--browser-cmd <cmd>` | Custom browser command for `--open` (or set `MICA_BROWSER_CMD` env var) |
+| `--src` | Serve modular `src/MICA.html` instead of bundled `dist/MICA.html` in `--open` mode |
+| `--port <n>` | Bind the local HTTP/SSE bridge to a fixed port in `--open` mode (default: ephemeral `127.0.0.1:0`) |
 | `--root <dir>` | Restrict local file read/write access to `<dir>` (default: current working directory) |
+| `--ro-root <dir>` | Allow additional read-only directories for `.f`/RTL/`include` loading (repeatable; writes stay locked to `--root`) |
+| `--env KEY=VAL` | Set environment variable for `.f` filelist expansion (repeatable; overrides `--env-file` & `process.env`) |
+| `--env-file <file>` | Load environment variables from a `.env` / `export` / `setenv` file for `.f` expansion (repeatable) |
 
 ### Available Tools (9)
 
 | Tool | Purpose |
 | --- | --- |
-| `mica_status` | Check browser bridge connection, canvas counts, and error summary |
-| `mica_load_files` | Load local `.vh`/`.svh`/`.v`/`.sv`/`.json` RTL files (auto-sorted headers → packages → interfaces → modules → wraps; supports `autoRebind: true` for IP reload diff migration) |
-| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config, and connection count |
-| `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), clocks/resets, ties, and connections for target instance(s) |
+| `mica_status` | Check engine mode (`node-kernel` / `browser`), canvas counts, and error summary |
+| `mica_load_files` | Load local `.v`/`.sv`/`.vh`/`.svh`/`.h`/`.json` files or native `.f` filelists (`-f`, `+incdir+`, `+define+`, `$ENV`); supports `autoRebind`, `topOnly`, `headerOnly` (>2MB auto header-only) |
+| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config; supports `summaryOnly` & `limit` |
+| `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), `clockGroups`/`resetGroups`, `portOverrides`, ties, and connections; supports `summaryOnly` & `limit` |
 | `mica_match_preview` | Dry-run `ConnectionMatcher` (`high` / `medium` edges with `srcSlice`/`dstSlice` + scores/warnings) without mutating canvas |
-| `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `auto_connect`, `connect`, `connect_bus`, `tie`, `tie_ports`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `group_op` incl. `split_slots`/`merge_slots`, `expand_interface`, `expand_struct`, `create_user_module`, `wrap`, `edit_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
-| `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include `` & slice bounds/overlap) and return structured blocking errors & warnings |
-| `mica_export` | Export `.sv` / `.mica.json` / `.zip` + optional `extras` (`filelist`, `connectivity`, `manifest`) to `outDir`, or omit `outDir` to return generated SV inline |
-| `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json` workspace, or save the current workspace to disk |
+| `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `set_port_meta`, `auto_connect`, `connect`, `connect_pattern`, `connect_bus`, `tie`, `tie_ports`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `group_op` incl. `rename`/`clk`/`rst`/`split_slots`/`merge_slots`, `expand_interface`, `expand_struct`, `create_user_module`, `wrap`, `edit_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
+| `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include ``, parse warnings & slice bounds/overlap); supports `severity` (`blocking`/`all`) & `limit` |
+| `mica_export` | Export `.sv` (unconnected inputs default to `.port() /* UNCONNECTED */`, optional `group` port order) / `.mica.json` / `.zip` + `extras` (`filelist` instantiated-only absolute paths, `connectivity`, `manifest`) |
+| `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json`, or save workspace (`includeSourceFiles: false` lightweight ref mode) |
 
 ### Recommended Agent Workflow
 

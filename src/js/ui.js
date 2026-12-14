@@ -81,9 +81,12 @@ document.addEventListener('contextmenu',e=>{
     if(hasConn){
       e.preventDefault();
       const instDom=portDot.closest('.instance');
-      const srcId=instDom?.dataset?.instId;const portName=portDot.dataset.port;
+      const srcId=instDom?.dataset?.instId;const portName=portDot.dataset.port;const dotSlice=portDot.dataset.slice||null;
       if(srcId&&portName){
-        const relConns=connections.filter(c=>(c.srcInst===srcId&&c.srcPort===portName)||(c.dstInst===srcId&&c.dstPort===portName));
+        const relConns=connections.filter(c=>
+          (c.srcInst===srcId&&c.srcPort===portName&&(!dotSlice||(c.srcSlice||null)===dotSlice))||
+          (c.dstInst===srcId&&c.dstPort===portName&&(!dotSlice||(c.dstSlice||null)===dotSlice))
+        );
         const jumpToOpp=conn=>{
           const oppId=conn.srcInst===srcId?conn.dstInst:conn.srcInst;
           const oppPort=conn.srcInst===srcId?conn.dstPort:conn.srcPort;
@@ -329,7 +332,7 @@ minimap.addEventListener('mousedown',e=>{
   const wrapRect=canvasWrap.getBoundingClientRect();
   panX=-(wx*zoom-wrapRect.width/2);
   panY=-(wy*zoom-wrapRect.height/2);
-  applyTransform();renderAllConnections();renderMinimap();
+  applyTransform();renderMinimap();
 });
 // Update minimap on render
 let _scanErrorTimer=null;
@@ -382,6 +385,8 @@ let confTopParams=[];
 let confWireFocus='dim'; // dim | off | hide
 let confClkRstStyle='stub'; // stub | dim | normal
 let confWireStyle='bezier'; // bezier | orthogonal
+let confUnconnInput='empty'; // empty | tie | block
+let confExportPortOrder='decl'; // decl | group
 function _parseTopParamsText(text){
   const out=[];
   for(const raw of String(text||'').split(/\r?\n/)){
@@ -412,7 +417,7 @@ function parseNetlistCsv(text){
     byName.set(inst.instanceName,inst);
     byName.set(inst.id,inst);
   }
-  const sliceRe=/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/;
+  const _validSl=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
   const valid=[],invalid=[];
   for(let i=startIdx;i<lines.length;i++){
     const cells=lines[i].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
@@ -425,8 +430,8 @@ function parseNetlistCsv(text){
     else if(!sInst.getPort(row.srcPort))reasons.push(`Unknown srcPort "${row.srcPort}"`);
     if(!dInst)reasons.push(`Unknown dstInst "${row.dstInst}"`);
     else if(!dInst.getPort(row.dstPort))reasons.push(`Unknown dstPort "${row.dstPort}"`);
-    if(row.srcSlice&&!sliceRe.test(row.srcSlice))reasons.push(`Invalid srcSlice "${row.srcSlice}"`);
-    if(row.dstSlice&&!sliceRe.test(row.dstSlice))reasons.push(`Invalid dstSlice "${row.dstSlice}"`);
+    if(row.srcSlice&&!_validSl(row.srcSlice))reasons.push(`Invalid srcSlice "${row.srcSlice}"`);
+    if(row.dstSlice&&!_validSl(row.dstSlice))reasons.push(`Invalid dstSlice "${row.dstSlice}"`);
     const invVal=/^(1|true|yes|~)$/i.test(row.invert||'');
     if(reasons.length>0){
       invalid.push({...row,reason:reasons.join('; ')});
@@ -563,6 +568,11 @@ function openQuickFind(){
     for(const [pn,tn] of Object.entries(inst._exposeTop||{})){
       if(tn)allItems.push({kind:'Top',label:tn,sub:`${inst.instanceName}.${pn} (expose)`,instId:id,portName:pn});
     }
+    for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
+      for(const st of (list||[])){
+        if(st?.topName)allItems.push({kind:'Top',label:st.topName,sub:`${inst.instanceName}.${pn}${st.slice||''}`,instId:id,portName:pn});
+      }
+    }
   }
   for(const c of connections){
     if(c.netName){
@@ -634,12 +644,14 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
   if('wireFocus' in s)confWireFocus=s.wireFocus;
   if('clkRstStyle' in s)confClkRstStyle=s.clkRstStyle;
   if('wireStyle' in s)confWireStyle=s.wireStyle;
+  if('unconnInput' in s)confUnconnInput=s.unconnInput;
+  if('exportPortOrder' in s)confExportPortOrder=s.exportPortOrder;
   if('theme' in s)applyTheme(s.theme); // last — applyTheme triggers _saveConf, must run after all values set
 }catch(e){}
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
   localStorage.setItem('mica_conf',JSON.stringify(o));
 }
 function toggleConfGrid(v){
@@ -663,7 +675,7 @@ function previewConfTheme(theme,button){
   }
 }
 function _confState(){
-  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutDir,confWireFocus,confClkRstStyle,confWireStyle,confLooseGroups,
+  return {confTopName,confTheme,confShowGrid,confLayoutDensity,confLayoutDir,confWireFocus,confClkRstStyle,confWireStyle,confUnconnInput,confExportPortOrder,confLooseGroups,
     minimapVisible,
     confTightThresh,confLooseThresh,confDbscanThresh,confUserModName,confUserModTrunc,confUserModPad,
     confTopMode,confExportMode,confCustomName,confTopPrefixI,confTopPrefixO,confTopSuffixI,confTopSuffixO,
@@ -674,6 +686,7 @@ function _restoreConfState(s){
   confTopName=s.confTopName;confTheme=s.confTheme;confShowGrid=s.confShowGrid;
   confLayoutDensity=s.confLayoutDensity;confLayoutDir=s.confLayoutDir||'lr';
   confWireFocus=s.confWireFocus||'dim';confClkRstStyle=s.confClkRstStyle||'stub';confWireStyle=s.confWireStyle||'bezier';
+  confUnconnInput=s.confUnconnInput||'empty';confExportPortOrder=s.confExportPortOrder||'decl';
   confLooseGroups=s.confLooseGroups;confTightThresh=s.confTightThresh;
   confLooseThresh=s.confLooseThresh;confDbscanThresh=s.confDbscanThresh;
   confUserModName=s.confUserModName;confUserModTrunc=s.confUserModTrunc;
@@ -700,6 +713,7 @@ function _resetConfForm(){
   confExportMode='auto';confTheme='dark';
   confLayoutDensity='normal';confLayoutDir='lr';
   confWireFocus='dim';confClkRstStyle='stub';confWireStyle='bezier';
+  confUnconnInput='empty';confExportPortOrder='decl';
   confLooseGroups=false;confTightThresh=0.5;confLooseThresh=0.15;confDbscanThresh=0.65;
   confUserModName='user_mod';confUserModTrunc='trunc_low';confUserModPad='pad0_high';
   confTopPrefixI=confTopPrefixO=confTopSuffixI=confTopSuffixO=false;
@@ -741,12 +755,17 @@ function _commitConfDialog(btn){
         if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
       }
     }
-    parser.defines={};parser.sourceFiles={};parser.packages={};parser.structs={};parser.missingIncludes=[];
+    parser.defines={};parser.sourceFiles={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
     const orderedEntries=Object.entries(sources);
     if(typeof _micaFileOrder==='function')orderedEntries.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
-    for(const [name,text] of orderedEntries){
-      if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
-      parser.parseFile(name,text);
+    parser._reloadOpts={silent:true};
+    try{
+      for(const [name,text] of orderedEntries){
+        if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
+        parser.parseFile(name,text);
+      }
+    }finally{
+      parser._reloadOpts=null;
     }
     // Remove modules that disappeared under the new compile defines while keeping migrated overwrites
     for(const [k,oldRef] of Object.entries(prevNonUserMods)){
@@ -822,6 +841,19 @@ function showConfDialog(){
           <select id="conf-wire-style" onchange="confWireStyle=this.value;renderAllConnectionsRaf()" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
             <option value="bezier" ${confWireStyle==='bezier'?'selected':''}>Bezier</option>
             <option value="orthogonal" ${confWireStyle==='orthogonal'?'selected':''}>Orthogonal</option>
+          </select></div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Unconnected Inputs</div>
+          <select id="conf-unconn-input" onchange="confUnconnInput=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+            <option value="empty" ${confUnconnInput==='empty'?'selected':''}>Leave Empty /* UNCONNECTED */</option>
+            <option value="tie" ${confUnconnInput==='tie'?'selected':''}>Auto-Tie (polarity-aware)</option>
+            <option value="block" ${confUnconnInput==='block'?'selected':''}>Block Export</option>
+          </select></div>
+          <div style="flex:1"><div style="font-size:10px;color:var(--text);margin-bottom:2px">Export Port Order</div>
+          <select id="conf-export-port-order" onchange="confExportPortOrder=this.value" style="width:100%;padding:4px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:11px">
+            <option value="decl" ${confExportPortOrder==='decl'?'selected':''}>Module Declaration Order</option>
+            <option value="group" ${confExportPortOrder==='group'?'selected':''}>Grouped with Comments</option>
           </select></div>
         </div>
       </div>

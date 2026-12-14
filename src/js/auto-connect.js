@@ -161,6 +161,7 @@ function _applyAutoConnectCandidates(btn) {
   saveSnapshot(); // Single snapshot for the entire batch
   let applied = 0;
   const appliedDstInputs = new Set();
+  const appliedDstSlicedBase = new Set();
   for (const idx of checked) {
     const e = cands[idx];
     if (!e) continue;
@@ -168,8 +169,9 @@ function _applyAutoConnectCandidates(btn) {
     if (dstP?.direction === 'input') {
       const baseKey = `${e.dstInstId}::${e.dstPort}`;
       const dk = e.dstSlice ? `${baseKey}::${e.dstSlice}` : baseKey;
-      if (appliedDstInputs.has(dk) || (!e.dstSlice && appliedDstInputs.has(baseKey))) continue;
+      if (appliedDstInputs.has(dk) || appliedDstInputs.has(baseKey) || (!e.dstSlice && appliedDstSlicedBase.has(baseKey))) continue;
       appliedDstInputs.add(dk);
+      if (e.dstSlice) appliedDstSlicedBase.add(baseKey);
     }
     addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
     const sInst = instances[e.srcInstId], dInst = instances[e.dstInstId];

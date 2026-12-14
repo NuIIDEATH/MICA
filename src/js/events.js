@@ -77,4 +77,5 @@ function showModal(title,content,actionsHtml){
       <button class="primary" onclick="this.closest('.modal-overlay').remove()">Close</button></div></div>`;
   }
   document.body.appendChild(ov);ov.addEventListener('click',e=>{if(e.target===ov)ov.remove();});
+  return ov;
 }

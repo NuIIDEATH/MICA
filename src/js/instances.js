@@ -6,13 +6,17 @@ function deleteInstance(id,opts={}){
   const inst=instances[id];if(!inst)return;
   if(!opts.skipSnapshot)saveSnapshot();
   // Remove related waypoints (regular + bus)
-  for(let i=waypoints.length-1;i>=0;i--){
-    if(waypoints[i].srcInstId===id)deleteWaypoint(waypoints[i]);
+  if(typeof waypoints!=='undefined'&&Array.isArray(waypoints)){
+    for(let i=waypoints.length-1;i>=0;i--){
+      if(waypoints[i].srcInstId===id&&typeof deleteWaypoint==='function')deleteWaypoint(waypoints[i]);
+    }
   }
   // Remove bus waypoint dots
-  document.querySelectorAll('.waypoint-dot').forEach(d=>{
-    if(d._busSrc===id){if(d._guideLine)d._guideLine.remove();d.remove();}
-  });
+  if(typeof document!=='undefined'){
+    document.querySelectorAll('.waypoint-dot').forEach(d=>{
+      if(d._busSrc===id){if(d._guideLine)d._guideLine.remove();d.remove();}
+    });
+  }
   const removedConns=[];
   connections=connections.filter(c=>{if(c.srcInst===id||c.dstInst===id){removedConns.push(c);logMsg(`Removed connection: ${c.srcPort} → ${c.dstPort}`);return false;}return true;});
   if(selectedConnId&&removedConns.some(rc=>rc.id===selectedConnId))selectedConnId=null;
@@ -36,7 +40,9 @@ function duplicateInstance(id){
       const src=instances[sid];if(!src)continue;
       const md=parser.getModule(src.moduleKey);if(!md)continue;
       const inst=new Instance(md,src.x+30,src.y+30);inst.instanceName=inst._autoName(md.name);
-      inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
+      inst.params={...src.params};
+      inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
+      inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
       inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
       // [audit P1-12] Clear output top: ties and _exposeTop on duplicates to prevent duplicate-driver top conflicts
@@ -90,7 +96,9 @@ function duplicateInstance(id){
   saveSnapshot();
   const md=parser.getModule(src.moduleKey);if(!md){toast('Module def not found','error');return;}
   const inst=new Instance(md,src.x+30,src.y+30);inst.instanceName=inst._autoName(md.name);
-  inst.params={...src.params};inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
+  inst.params={...src.params};
+  inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
+  inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];
   inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
   for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&inst.getPort(pn)?.direction==='output'){delete inst._ties[pn];delete inst._tiesKind[pn];}}

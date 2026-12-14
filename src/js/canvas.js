@@ -108,12 +108,13 @@ document.addEventListener('mouseleave', e => {
 // Each waypoint is a routing node: source → wp1 → wp2 → ... → wpN → target
 // ============================================================
 function _wpScreen(x,y){return{x:x*zoom+panX,y:y*zoom+panY};}
-function placeWaypoint(srcInstId,srcPortName,x,y){
+function placeWaypoint(srcInstId,srcPortName,x,y,srcSlice=null){
   // Convert screen coords to canvas coords
   const cvx=(x-panX)/zoom,cvy=(y-panY)/zoom;
-  // Remove any existing waypoint from the same source port
+  const normSlice=srcSlice||null;
+  // Remove any existing waypoint from the same source port (+ slice)
   for(let i=waypoints.length-1;i>=0;i--){
-    if(waypoints[i].srcInstId===srcInstId&&waypoints[i].srcPortName===srcPortName){
+    if(waypoints[i].srcInstId===srcInstId&&waypoints[i].srcPortName===srcPortName&&(waypoints[i].srcSlice||null)===normSlice){
       waypoints[i].dotElem.remove();waypoints[i].lineElem.remove();waypoints.splice(i,1);
     }
   }
@@ -123,9 +124,9 @@ function placeWaypoint(srcInstId,srcPortName,x,y){
   dot.style.cssText=`position:absolute;left:${cvx-7}px;top:${cvy-7}px;width:14px;height:14px;border-radius:50%;background:var(--accent2);border:2px solid var(--accent);z-index:12;cursor:pointer;pointer-events:auto`;
   const inst=instances[srcInstId],port=inst?.getPort(srcPortName);
   const dirLabel=port?.direction==='output'?'out':port?.direction==='input'?'in':(port?.direction||'?');
-  const w=port?.width&&port.width!=='1'?`[${port.width}]`:'';
+  const w=normSlice?normSlice:(port?.width&&port.width!=='1'?`[${port.width}]`:'');
   const dirCls=port?.direction==='interface'?'iface':port?.direction||'';
-  const tooltipHTML=`<b>${escHtml(inst?.instanceName||'?')}</b>:${escHtml(srcPortName)} <span class="wt-dir ${dirCls}">${dirLabel}${w}</span><span class="wt-hint">Drag to continue · Right-click to delete</span>`;
+  const tooltipHTML=`<b>${escHtml(inst?.instanceName||'?')}</b>:${escHtml(srcPortName)} <span class="wt-dir ${dirCls}">${dirLabel}${escHtml(w)}</span><span class="wt-hint">Drag to continue · Right-click to delete</span>`;
   dot._tooltip=tooltipHTML;
   dot.addEventListener('mouseenter',e=>_showWpTooltip(e,tooltipHTML));
   dot.addEventListener('mouseleave',_hideWpTooltip);
@@ -136,7 +137,7 @@ function placeWaypoint(srcInstId,srcPortName,x,y){
   line.classList.add('waypoint-line');
   const sel=getSelectedIds();
   (sel.has(srcInstId)?selConnSvg:connSvg).appendChild(line);
-  const wp={srcInstId,srcPortName,x:cvx,y:cvy,dotElem:dot,lineElem:line};
+  const wp={srcInstId,srcPortName,srcSlice:normSlice,x:cvx,y:cvy,dotElem:dot,lineElem:line};
   // Line update function — uses wp.x/wp.y (not captured x/y) so they update on drag
   wp.updateLine=()=>{
     const sDom=document.getElementById('inst-'+wp.srcInstId);
@@ -145,7 +146,7 @@ function placeWaypoint(srcInstId,srcPortName,x,y){
     const dots=sDom.querySelectorAll('.port-dot[data-port]');
     let bestDist=Infinity,bestPt=null;
     for(const d of dots){
-      if(d.dataset.port===wp.srcPortName){
+      if(d.dataset.port===wp.srcPortName&&(!wp.srcSlice||(d.dataset.slice||null)===wp.srcSlice)){
         const r=d.getBoundingClientRect();
         const cx=(r.left+r.width/2-wr.left-panX)/zoom,cy=(r.top+r.height/2-wr.top-panY)/zoom;
         const dx=cx-wp.x,dy=cy-wp.y;
@@ -185,7 +186,7 @@ function startDragFromWaypoint(wp,e){
     let bestDist=Infinity;
     const dots=sDom.querySelectorAll('.port-dot[data-port]');
     for(const d of dots){
-      if(d.dataset.port===wp.srcPortName){
+      if(d.dataset.port===wp.srcPortName&&(!wp.srcSlice||(d.dataset.slice||null)===wp.srcSlice)){
         const r=d.getBoundingClientRect();
         const cx=r.left+r.width/2,cy=r.top+r.height/2;
         const dist=Math.hypot(cx-wx,cy-wy);
@@ -193,7 +194,7 @@ function startDragFromWaypoint(wp,e){
       }
     }
   }
-  startConnDrag(wp.srcInstId,wp.srcPortName,{clientX:sx,clientY:sy});
+  startConnDrag(wp.srcInstId,wp.srcPortName,{clientX:sx,clientY:sy},wp.srcSlice||null);
 }
 function deleteWaypoint(wp){
   const idx=waypoints.indexOf(wp);
@@ -455,8 +456,8 @@ document.addEventListener('mouseup',e=>{
       const dInst=did?instances[did]:null;
       if(did&&did!==connDrag.srcInstId&&dInst&&dInst.moduleKey.startsWith('__user__::')){
         const sInst=instances[connDrag.srcInstId];
-        // Check if source port is from a collapsed group - create all group ports
-        const srcGrp=sInst?.portGroups.find(g=>g._collapsed&&g.portNames.includes(connDrag.srcPortName));
+        // Check if source port is from a collapsed group - create all group ports (slice-aware for virtual slots)
+        const srcGrp=sInst?.portGroups.find(g=>g._collapsed&&g.portNames.includes(connDrag.srcPortName)&&(!g.slotMeta||(g.slotMeta.portSlices?.[connDrag.srcPortName]||null)===(connDrag.srcSlice||null)));
         const srcPorts=srcGrp?srcGrp.portNames.map(pn=>({name:pn,port:sInst.getPort(pn)})).filter(x=>x.port)
           :[{name:connDrag.srcPortName,port:sInst?.getPort(connDrag.srcPortName)}].filter(x=>x.port);
         if(srcPorts.length>0){
@@ -468,17 +469,23 @@ document.addEventListener('mouseup',e=>{
             const newDir=isIf?'interface':(sp.direction==='output'?'input':(sp.direction==='input'?'output':'inout'));
             let newName=pn,n=1;
             while(dInst.ports.some(p=>p.name===newName)){n++;newName=pn+'_'+n;}
-            let newWidth=sp.width||'';
+            const slotSlice=srcGrp?.slotMeta?.portSlices?.[pn]||(srcGrp?null:(connDrag.srcSlice||null));
+            const effShape=(slotSlice&&typeof _slicePortShape==='function')?_slicePortShape(sp,slotSlice,srcParams):{width:sp.width||'',dimensions:[...(sp.dimensions||[])]};
+            let newWidth=effShape.width||'';
             if(newWidth){
-              newWidth=newWidth.replace(/\[([^\]]+)\]/g,(m,inner)=>{
-                const n=_rangeBits(inner,srcParams);
-                if(n!==null)return '['+(n-1)+':0]';
-                const v=_resolveExpr(inner,srcParams);
-                if(v!==null&&v>=0)return '['+v+']';
-                return m;
-              });
+              const brs=typeof _extractTopBrackets==='function'?_extractTopBrackets(newWidth):[];
+              if(brs.length){
+                let outW='',posW=0;
+                for(const b of brs){
+                  outW+=newWidth.slice(posW,b.start);posW=b.end;
+                  const rb=_rangeBits(b.inner,srcParams);
+                  if(rb!==null)outW+='['+(rb-1)+':0]';
+                  else{const v=_resolveExpr(b.inner,srcParams);outW+=v!==null&&v>=0?('['+v+']'):b.raw;}
+                }
+                newWidth=outW+newWidth.slice(posW);
+              }
             }
-            const newDims=[];for(const d of(sp.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
+            const newDims=[];for(const d of(effShape.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
             let targetIfMp=sp.ifModport||'';
             let ifDef=null;
             if(isIf&&sp.ifType&&typeof _findComplementaryModport==='function'){
@@ -492,7 +499,7 @@ document.addEventListener('mouseup',e=>{
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
-            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:srcGrp?null:(connDrag.srcSlice||null)});
+            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
             if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
               if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
             }
@@ -571,11 +578,12 @@ document.addEventListener('mouseup',e=>{
             if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
             const otherInst=c.srcInst===connDrag.srcInstId?c.dstInst:c.srcInst;
             const otherPort=c.srcInst===connDrag.srcInstId?c.dstPort:c.srcPort;
-            placeWaypoint(otherInst,otherPort,wx,wy);
+            const otherSlice=c.srcInst===connDrag.srcInstId?c.dstSlice:c.srcSlice;
+            placeWaypoint(otherInst,otherPort,wx,wy,otherSlice||null);
             detached=true;
           }
         }
-        if(!detached)placeWaypoint(connDrag.srcInstId,connDrag.srcPortName,wx,wy);
+        if(!detached)placeWaypoint(connDrag.srcInstId,connDrag.srcPortName,wx,wy,connDrag.srcSlice||null);
         if(detached)refreshConnectionWarnings();
         renderAllInstances();renderAllConnectionsRaf();
       }
@@ -649,22 +657,28 @@ document.addEventListener('mouseup',e=>{
             const newDir=isIf?'interface':(sp.direction==='output'?'input':(sp.direction==='input'?'output':'inout'));
             let newName=pn,n=1;
             while(dInst.ports.some(p=>p.name===newName)){n++;newName=pn+'_'+n;}
-            let newWidth=sp.width||'';
+            const slotSlice=sGrp.slotMeta?.portSlices?.[pn]||null;
+            const effShape=(slotSlice&&typeof _slicePortShape==='function')?_slicePortShape(sp,slotSlice,srcParams):{width:sp.width||'',dimensions:[...(sp.dimensions||[])]};
+            let newWidth=effShape.width||'';
             if(newWidth){
-              newWidth=newWidth.replace(/\[([^\]]+)\]/g,(m,inner)=>{
-                const n=_rangeBits(inner,srcParams);
-                if(n!==null)return '['+(n-1)+':0]';
-                const v=_resolveExpr(inner,srcParams);
-                if(v!==null&&v>=0)return '['+v+']';
-                return m;
-              });
+              const brs=typeof _extractTopBrackets==='function'?_extractTopBrackets(newWidth):[];
+              if(brs.length){
+                let outW='',posW=0;
+                for(const b of brs){
+                  outW+=newWidth.slice(posW,b.start);posW=b.end;
+                  const rb=_rangeBits(b.inner,srcParams);
+                  if(rb!==null)outW+='['+(rb-1)+':0]';
+                  else{const v=_resolveExpr(b.inner,srcParams);outW+=v!==null&&v>=0?('['+v+']'):b.raw;}
+                }
+                newWidth=outW+newWidth.slice(posW);
+              }
             }
             const newDims=[];
-            for(const d of(sp.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
+            for(const d of(effShape.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:sp.ifModport||''};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
-            addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true});
+            addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
             added++;
           }
           dInst.autoGroupProtocols();

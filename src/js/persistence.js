@@ -97,15 +97,27 @@ function _buildWorkspacePayload(includeSourceFiles=true){
   }
   st.modules=JSON.parse(JSON.stringify(cleanMods));
   st.sourceFiles=includeSourceFiles?JSON.parse(JSON.stringify(parser.sourceFiles)):{};
+  if(!includeSourceFiles){
+    st.sourceFileRefs=Object.keys(parser.sourceFiles||{}).filter(f=>f&&f!=='__user__');
+  }
   st.parserDefines=JSON.parse(JSON.stringify(parser.defines));
   st.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
   st.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
   st.missingIncludes=[...(parser.missingIncludes||[])];
-  st.configuration=JSON.parse(JSON.stringify({topName:confTopName,defines:confDefines,topParams:typeof confTopParams!=='undefined'?confTopParams:[]}));
+  st.parseWarnings=JSON.parse(JSON.stringify(parser.parseWarnings||[]));
+  st.fileIncludes=JSON.parse(JSON.stringify(parser.fileIncludes||{}));
+  st.configuration=JSON.parse(JSON.stringify({
+    topName:confTopName,
+    defines:confDefines,
+    topParams:typeof confTopParams!=='undefined'?confTopParams:[],
+    unconnInput:typeof confUnconnInput!=='undefined'?confUnconnInput:'empty',
+    exportPortOrder:typeof confExportPortOrder!=='undefined'?confExportPortOrder:'decl',
+  }));
   st.wrapMeta=_collectWrapMeta();
   return st;
 }
 function _scheduleAutoSave(){
+  if(typeof localStorage==='undefined')return;
   if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
   clearTimeout(_autoSaveTimer);
   _autoSaveTimer=setTimeout(()=>{
@@ -121,7 +133,7 @@ function _scheduleAutoSave(){
   },2000);
 }
 function loadWorkspaceFromObject(s){
-  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.missingIncludes=[];
+  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
   for(const [k,m] of Object.entries(s.modules||{}))parser.modules[k]=m;
   if(s.sourceFiles)Object.assign(parser.sourceFiles,s.sourceFiles);
   if(s.parserDefines)Object.assign(parser.defines,s.parserDefines);
@@ -143,7 +155,9 @@ function loadWorkspaceFromObject(s){
     }
   }
   if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
-  [instancesLayer,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
+  if(Array.isArray(s.parseWarnings))parser.parseWarnings=JSON.parse(JSON.stringify(s.parseWarnings));
+  if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
+  [typeof instancesLayer!=='undefined'?instancesLayer:null,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
   wrappers=(s.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
@@ -155,10 +169,12 @@ function loadWorkspaceFromObject(s){
   if(s.configuration?.topName)confTopName=s.configuration.topName;
   if(s.configuration?.defines!==undefined){confDefines=s.configuration.defines;parser.setDefines(confDefines);}
   if(typeof confTopParams!=='undefined')confTopParams=Array.isArray(s.configuration?.topParams)?JSON.parse(JSON.stringify(s.configuration.topParams)):[];
+  if(typeof confUnconnInput!=='undefined'&&s.configuration?.unconnInput)confUnconnInput=s.configuration.unconnInput;
+  if(typeof confExportPortOrder!=='undefined'&&s.configuration?.exportPortOrder)confExportPortOrder=s.configuration.exportPortOrder;
   zoom=s.zoom||1;panX=s.panX||0;panY=s.panY||0;
   selectedId=null;selectedWrapper=null;multiSelected.clear();selectedConnId=null;
   undoStack=[];redoStack=[];updateUndoButtons();
-  clearAllWaypoints();
+  if(typeof clearAllWaypoints==='function')clearAllWaypoints();
   for(const [id,d] of Object.entries(s.instances||{})){
     const md=parser.modules[d.moduleKey];if(!md)continue;
     const inst=new Instance(md,d.x,d.y);
@@ -170,6 +186,7 @@ function loadWorkspaceFromObject(s){
       _dstDefaultFill:{...(d._dstDefaultFill||{})},
       _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
       _sliceTopTies:JSON.parse(JSON.stringify(d._sliceTopTies||{})),
+      _portOverrides:JSON.parse(JSON.stringify(d._portOverrides||{})),
       _userContent:d._userContent,
       _tieTopPat:d._tieTopPat,_tieTopPatOut:d._tieTopPatOut,
       _tieRegex:d._tieRegex,_tieRegexOut:d._tieRegexOut,
@@ -184,7 +201,7 @@ function loadWorkspaceFromObject(s){
   nextId=restoreCounters.nextId;connIdCounter=restoreCounters.connIdCounter;instHueCounter=restoreCounters.instHueCounter;
   rebuildWrapperHierarchy();
   refreshConnectionWarnings();
-  applyTransform();refreshModuleList();updateBottomSource();
+  if(typeof applyTransform==='function')applyTransform();refreshModuleList();updateBottomSource();
   renderAllInstances();renderAllConnectionsRaf();updateProps();
   _isDirty=false;
 }
@@ -221,13 +238,16 @@ function _checkAutoSaveRestore(){
     }
   }catch(_){}
 }
+if(typeof window!=='undefined'){
 window.addEventListener('beforeunload',e=>{
   if(typeof _isDirty!=='undefined'&&_isDirty&&Object.keys(instances).length>0){
     e.preventDefault();
     e.returnValue='';
   }
 });
-document.getElementById('btn-save-state').addEventListener('click',()=>{
+}
+if(typeof document!=='undefined'){
+document.getElementById('btn-save-state')?.addEventListener('click',()=>{
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const st=_buildWorkspacePayload(true);
   const b=new Blob([JSON.stringify(st,null,2)],{type:'application/json'});
@@ -237,9 +257,10 @@ document.getElementById('btn-save-state').addEventListener('click',()=>{
   try{localStorage.removeItem(_AUTOSAVE_KEY);}catch(_){}
   toast('Workspace saved','success');logMsg('Workspace saved to JSON');
 });
-document.getElementById('btn-load-state').addEventListener('click',()=>document.getElementById('load-state-input').click());
-document.getElementById('load-state-input').addEventListener('change',e=>{
+document.getElementById('btn-load-state')?.addEventListener('click',()=>document.getElementById('load-state-input')?.click());
+document.getElementById('load-state-input')?.addEventListener('change',e=>{
   const f=e.target.files[0];if(!f)return;
   loadWorkspaceFromFile(f);
   e.target.value='';
 });
+}

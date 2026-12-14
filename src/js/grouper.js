@@ -359,7 +359,7 @@ class PortGrouper {
 
     // Ensure PortMeta IR for every port
     const entries = ports.map((p, idx) => {
-      const meta = ensurePortMeta(p, evalParams, !!opts.forceMeta);
+      const meta = ensurePortMeta(p, evalParams, !!opts.forceMeta, opts.portOverrides?.[p.name] || null);
       if (p.declIndex == null) meta.declIndex = idx;
       return { p, meta };
     });
@@ -389,8 +389,29 @@ class PortGrouper {
       const absorbedClocks = new Set();
       const entryByName = new Map(activeEntries.map(e => [e.p.name, e]));
       const protoGroups = this._detectProtocolGroups(activeEntries, layoutStyle, splitChannels, result.clocks, absorbedClocks, evalParams);
-      for (const g of protoGroups) {
-        const splitRes = this._tryAutoSplitFlattenedGroup(g, entryByName, evalParams);
+      // [v3.7 P1-12] Symmetric split/no-split across WR/RD channels sharing the same (protocol, residualKey)
+      const splitPlans = new Map(); // group index -> splitRes | null
+      const byBaseKey = new Map();
+      for (let gi = 0; gi < protoGroups.length; gi++) {
+        const g = protoGroups[gi];
+        const bk = `${g.protocol || ''}::${g.residualKey || ''}`;
+        if (!byBaseKey.has(bk)) byBaseKey.set(bk, []);
+        byBaseKey.get(bk).push(gi);
+        splitPlans.set(gi, this._tryAutoSplitFlattenedGroup(g, entryByName, evalParams));
+      }
+      for (const idxs of byBaseKey.values()) {
+        if (idxs.length > 1) {
+          const results = idxs.map(i => splitPlans.get(i));
+          const allSplit = results.every(r => r && r.slotGroups?.length >= 2);
+          const sameN = allSplit && new Set(results.map(r => r.slotGroups.length)).size === 1;
+          if (!sameN) {
+            for (const i of idxs) splitPlans.set(i, null);
+          }
+        }
+      }
+      for (let gi = 0; gi < protoGroups.length; gi++) {
+        const g = protoGroups[gi];
+        const splitRes = splitPlans.get(gi);
         if (splitRes) {
           for (const sg of splitRes.slotGroups) {
             result.groups.push(sg);
@@ -451,6 +472,14 @@ class PortGrouper {
           result.groups.push(g);
           for (const pn of g.portNames) assignedPorts.add(pn);
         }
+      }
+    }
+
+    // [v3.7 P1-11] Tag parity/check sideband groups so matcher never pairs them with main bus groups
+    const _isPar = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
+    for (const g of result.groups) {
+      if (g.portNames?.length && g.portNames.filter(_isPar).length * 2 >= g.portNames.length) {
+        g.isParitySideband = true;
       }
     }
 
@@ -521,9 +550,12 @@ class PortGrouper {
     const allResidualSignals = new Map(); // residualKey -> Set<sig>
     const protoRawBuckets = new Map();    // protoName -> Map<residualKey, items[]>
 
+    const _isParityPort = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
     for (const [protoName, comp] of Object.entries(compiled)) {
       const buckets = new Map();
       for (const e of nonPragmaEntries) {
+        // [v3.7 P1-11] Exclude parity/check sideband ports from standard bus protocol matching
+        if (_isParityPort(e.p.name)) continue;
         let hit = this._matchTokensWithPatterns(e.meta.tokens, comp.patterns);
         // Also try rawTokens when direction suffix (_in/_out) is part of the canonical signal name (e.g. I2C_INT scl_in/scl_out)
         if (!hit && e.meta.rawTokens && e.meta.rawTokens.length !== e.meta.tokens.length) {
@@ -805,19 +837,37 @@ class PortGrouper {
     if (!items || items.length < 2) return null;
     // Path A: >= 70% of ports contain the same outer factor parameter P in raw width / 2D packed / unpacked dim
     const paramHits = new Map();
+    const _stripOuterParens = str => {
+      let cur = String(str || '');
+      while (cur.startsWith('(') && cur.endsWith(')')) {
+        let depth = 0, wrapsAll = true;
+        for (let i = 0; i < cur.length; i++) {
+          if (cur[i] === '(') depth++;
+          else if (cur[i] === ')') {
+            depth--;
+            if (depth === 0 && i < cur.length - 1) { wrapsAll = false; break; }
+          }
+        }
+        if (!wrapsAll || depth !== 0) break;
+        cur = cur.slice(1, -1);
+      }
+      return cur;
+    };
     const _extractOuterParams = expr => {
       const cands = new Set();
       let s = String(expr || '').replace(/\s+/g, '');
       // Strip matching outer parens around (expr)-1 or (expr)
       let hi = s.replace(/:0$/, '');
-      if (/^\(.+\)-1$/.test(hi)) hi = hi.slice(1, -3);
-      else if (/^\(.+\)$/.test(hi)) hi = hi.slice(1, -1);
-      else hi = hi.replace(/-1$/, '');
-      if (/^\(.+\)$/.test(hi)) hi = hi.slice(1, -1);
+      if (hi.endsWith('-1')) hi = hi.slice(0, -2);
+      hi = _stripOuterParens(hi);
       let pm;
       if ((pm = hi.match(/^([A-Za-z_]\w*)$/))) cands.add(pm[1]);
-      if ((pm = hi.match(/^([A-Za-z_]\w*)\*/))) cands.add(pm[1]);
-      if ((pm = hi.match(/\*([A-Za-z_]\w*)$/))) cands.add(pm[1]);
+      const multParts = hi.split('*').map(p => _stripOuterParens(p));
+      if (multParts.length >= 2) {
+        if (/^[A-Za-z_]\w*$/.test(multParts[0])) cands.add(multParts[0]);
+        const last = multParts[multParts.length - 1];
+        if (/^[A-Za-z_]\w*$/.test(last)) cands.add(last);
+      }
       return cands;
     };
     for (const it of items) {
@@ -829,9 +879,9 @@ class PortGrouper {
         for (const p of _extractOuterParams(dims[0])) cands.add(p);
       }
       const w = String(pObj.width || '').trim();
-      const firstBr = w.match(/^\[\s*([^\]]+)\s*\]/);
+      const firstBr = typeof _extractTopBrackets === 'function' ? _extractTopBrackets(w)[0]?.inner : (w.match(/^\[\s*([^\]]+)\s*\]/)?.[1] || null);
       if (firstBr) {
-        for (const p of _extractOuterParams(firstBr[1])) cands.add(p);
+        for (const p of _extractOuterParams(firstBr)) cands.add(p);
       }
       for (const p of cands) paramHits.set(p, (paramHits.get(p) || 0) + 1);
     }
@@ -901,11 +951,9 @@ class PortGrouper {
         if (d0 === N) { divPorts.push({ p, w: 1, mode: 'unpacked' }); continue; }
       }
       // Check 2D packed array (e.g. [3:0][31:0]) where outer packed dim == N
-      const packedBrackets = [];
-      if (p.width) {
-        const bre = /\[([^\]]+)\]/g; let bm;
-        while ((bm = bre.exec(p.width)) !== null) packedBrackets.push(bm[1].trim());
-      }
+      const packedBrackets = p.width && typeof _extractTopBrackets === 'function'
+        ? _extractTopBrackets(p.width).map(b => b.inner.trim())
+        : [];
       if (packedBrackets.length >= 2) {
         const p0 = (typeof _rangeBits === 'function' ? _rangeBits(packedBrackets[0], evalParams) : null)
           ?? (typeof _resolveExpr === 'function' ? _resolveExpr(packedBrackets[0], evalParams) : null);
@@ -988,8 +1036,7 @@ class PortGrouper {
         if (d0 === N) ok = true;
       }
       if (!ok && p.width) {
-        const br = []; const bre = /\[([^\]]+)\]/g; let bm;
-        while ((bm = bre.exec(p.width)) !== null) br.push(bm[1].trim());
+        const br = typeof _extractTopBrackets === 'function' ? _extractTopBrackets(p.width).map(b => b.inner.trim()) : [];
         if (br.length >= 2) {
           const p0 = (typeof _rangeBits === 'function' ? _rangeBits(br[0], evalParams) : null)
             ?? (typeof _resolveExpr === 'function' ? _resolveExpr(br[0], evalParams) : null);
@@ -1007,12 +1054,21 @@ class PortGrouper {
     const rawScore = this._evalWidthScore(items, pdef, 1);
     const slotScore = this._evalWidthScore(items, pdef, N);
     if (rawScore >= 0.5 || slotScore < 0.85) return null;
-    return this.splitGroupIntoSlots(grp, ports, evalParams, {
+    const splitRes = this.splitGroupIntoSlots(grp, ports, evalParams, {
       slotCount: N,
       slotCountParam: flat.slotCountParam,
       order: 'lsb',
       origin: 'auto',
     });
+    if (!splitRes) return null;
+    // [v3.7 P1-12] Abort auto-split if any required protocol core signal fell into leftover
+    const reqSet = new Set(pdef.required || []);
+    const lostReq = (splitRes.leftover || []).filter(pn => reqSet.has(grp.sigMap?.[pn]));
+    if (lostReq.length > 0) {
+      if (typeof logMsg === 'function') logMsg(`[Grouper] Aborted auto-split on ${grp.name}: required port(s) [${lostReq.join(', ')}] not divisible by ${N}`);
+      return null;
+    }
+    return splitRes;
   }
 
   _evalWidthScore(items, pdef, divisor = 1) {
@@ -1170,6 +1226,14 @@ class PortGrouper {
         pIllegal += 30;
       }
       if (hasAny(['wid'])) pIllegal += 30;
+    } else if (protoName === 'UART') {
+      // [v3.7 P1-14] UART tx/rx must be 1-bit (or unresolved parametric width)
+      for (const it of items) {
+        if (it.sig === 'tx' || it.sig === 'rx') {
+          const eb = _effBits(it);
+          if (eb != null && eb > 1) return null;
+        }
+      }
     }
 
     // [D2] Information-weighted protocol score: cov_req * log2(1 + N_matched) * 40 + W_width + W_dir + W_pos - P_illegal
