@@ -195,25 +195,24 @@
       if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
       if(typeof updateProps==='function')updateProps();
       if(typeof scanErrors==='function')scanErrors();
-      // [v3.7 P2-01] Return only modules from this load batch with file-level top detection
+      // [v3.7 P2-01 + micas #1 + mica3 1.3] Return only modules from this load batch with global & file-level top detection
       const loadedSet=new Set(loadedFiles);
       const batchMods=parser.getModules().filter(m=>!m.key.startsWith('__user__::')&&(loadedSet.has(m.filename)||loadedSet.has(m.wrapFilename)));
-      const subRefsByFile=new Map();
-      for(const m of batchMods){
-        if(!subRefsByFile.has(m.filename))subRefsByFile.set(m.filename,new Set());
-        const s=subRefsByFile.get(m.filename);
-        for(const sm of (m.subModules||[]))s.add(sm);
-      }
-      let modules=batchMods.map(m=>({
-        name:m.name,
-        filename:m.filename,
-        portCount:(m.ports||[]).length,
-        isInterface:!!m.isInterface,
-        isWrap:!!m.isWrap,
-        isFileTop:!m.isInterface&&!(subRefsByFile.get(m.filename)?.has(m.name)),
-        ...(m.isHeaderOnly?{isHeaderOnly:true}:{}),
-      }));
-      if(opts?.topOnly)modules=modules.filter(m=>m.isFileTop);
+      const hierMeta=typeof parser.getModuleHierarchy==='function'?parser.getModuleHierarchy(batchMods):new Map();
+      let modules=batchMods.map(m=>{
+        const hm=hierMeta.get(m.key);
+        return {
+          name:m.name,
+          filename:m.filename,
+          portCount:(m.ports||[]).length,
+          isInterface:!!m.isInterface,
+          isWrap:!!m.isWrap,
+          isTop:hm?!!hm.isTop:!m.isInterface,
+          isFileTop:hm?!!hm.isFileTop:!m.isInterface,
+          ...(m.isHeaderOnly?{isHeaderOnly:true}:{}),
+        };
+      });
+      if(opts?.topOnly)modules=modules.filter(m=>m.isTop);
       const reloadDiffs=parser._lastReloadDiffs||[];
       return {ok:true,loadedFiles,modules,...(reloadDiffs.length?{reloadDiffs}:{})};
     }catch(err){
@@ -227,6 +226,7 @@
   function _inspect(opts={}){
     const summaryOnly=!!opts?.summaryOnly;
     const limit=typeof opts?.limit==='number'&&opts.limit>0?Math.floor(opts.limit):null;
+    const offset=typeof opts?.offset==='number'&&opts.offset>0?Math.floor(opts.offset):0;
     const errs=_collectStructuredErrors();
     const wrapDepth=w=>{let d=0,p=w.parent;const seen=new Set();while(p&&!seen.has(p)){seen.add(p);d++;const pw=(wrappers||[]).find(x=>x.id===p);if(!pw)break;p=pw.parent;}return d;};
     const wrapByInst=new Map();
@@ -247,7 +247,7 @@
         ...(m.isHeaderOnly?{isHeaderOnly:true}:{}),
         params:(m.params||[]).filter(p=>!p.isLocal).map(p=>({name:p.name,default:p.default??p.value??''})),
       });
-    const mods=limit?allMods.slice(0,limit):allMods;
+    const mods=allMods.slice(offset,limit?offset+limit:undefined);
     const allInsts=Object.values(instances||{}).map(inst=>{
       const wired=_wiredPortsFor(inst.id);
       let unconn=0;
@@ -286,7 +286,7 @@
         wrapper:wrapByInst.get(inst.id)||null,
       };
     });
-    const instList=limit?allInsts.slice(0,limit):allInsts;
+    const instList=allInsts.slice(offset,limit?offset+limit:undefined);
     const wrapList=(wrappers||[]).map(w=>({
       name:w.name,
       instanceName:w.instanceName,
@@ -303,9 +303,10 @@
       defines:typeof confDefines!=='undefined'?confDefines:'',
       readOnly:_isReadOnly(),
       modules:mods,
-      ...(limit&&allMods.length>limit?{totalModules:allMods.length}:{}),
+      ...((offset>0||(limit&&allMods.length>offset+limit))?{totalModules:allMods.length}:{}),
       instances:instList,
-      ...(limit&&allInsts.length>limit?{totalInstances:allInsts.length}:{}),
+      ...((offset>0||(limit&&allInsts.length>offset+limit))?{totalInstances:allInsts.length}:{}),
+      ...(offset>0?{offset}:{}),
       wrappers:wrapList,
       connectionCount:(connections||[]).length,
       errorSummary:{blocking:errs.blocking.length,warnings:errs.warnings.length},
@@ -318,6 +319,7 @@
       const unconnectedOnly=!!opts?.unconnectedOnly;
       const summaryOnly=!!opts?.summaryOnly;
       const limit=typeof opts?.limit==='number'&&opts.limit>0?Math.floor(opts.limit):null;
+      const offset=typeof opts?.offset==='number'&&opts.offset>0?Math.floor(opts.offset):0;
       let filterRe=null;
       if(opts?.portFilter){
         filterRe=new RegExp(String(opts.portFilter),'i');
@@ -354,7 +356,7 @@
             });
           }
         }
-        const ports=limit?allPorts.slice(0,limit):allPorts;
+        const ports=allPorts.slice(offset,limit?offset+limit:undefined);
         const relConns=summaryOnly?[]:(connections||[])
           .filter(c=>c.srcInst===inst.id||c.dstInst===inst.id)
           .map(c=>({
@@ -379,7 +381,8 @@
           portCount:(inst.ports||[]).length,
           ...(summaryOnly?{connectionCount:(connections||[]).filter(c=>c.srcInst===inst.id||c.dstInst===inst.id).length}:{
             ports,
-            ...(limit&&allPorts.length>limit?{totalMatchedPorts:allPorts.length}:{}),
+            ...((offset>0||(limit&&allPorts.length>offset+limit))?{totalMatchedPorts:allPorts.length}:{}),
+            ...(offset>0?{offset}:{}),
             connections:relConns,
           }),
         });
@@ -439,10 +442,11 @@
     const errs=_collectStructuredErrors();
     const severity=String(opts?.severity||'all').trim().toLowerCase();
     const limit=typeof opts?.limit==='number'&&opts.limit>0?Math.floor(opts.limit):null;
+    const offset=typeof opts?.offset==='number'&&opts.offset>0?Math.floor(opts.offset):0;
     const warningSummary={};
     for(const w of errs.warnings)warningSummary[w.type]=(warningSummary[w.type]||0)+1;
-    const blocking=limit?errs.blocking.slice(0,limit):errs.blocking;
-    const warnings=severity==='blocking'?[]:(limit?errs.warnings.slice(0,limit):errs.warnings);
+    const blocking=errs.blocking.slice(offset,limit?offset+limit:undefined);
+    const warnings=severity==='blocking'?[]:errs.warnings.slice(offset,limit?offset+limit:undefined);
     return {
       ok:true,
       blocking,
@@ -451,6 +455,7 @@
       blockingCount:errs.blocking.length,
       warningCount:errs.warnings.length,
       total:errs.total,
+      ...(offset>0?{offset}:{}),
     };
   }
 

@@ -146,11 +146,11 @@ Mica ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mj
 | --- | --- |
 | `mica_status` | Check engine mode (`node-kernel` / `browser`), canvas counts, and error summary |
 | `mica_load_files` | Load local `.v`/`.sv`/`.vh`/`.svh`/`.h`/`.json` files or native `.f` filelists (`-f`, `+incdir+`, `+define+`, `$ENV`); supports `autoRebind`, `topOnly`, `headerOnly` (>2MB auto header-only) |
-| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config; supports `summaryOnly` & `limit` |
-| `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), `clockGroups`/`resetGroups`, `portOverrides`, ties, and connections; supports `summaryOnly` & `limit` |
+| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config; supports `summaryOnly`, `limit` & `offset` pagination |
+| `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), `clockGroups`/`resetGroups`, `portOverrides`, ties, and connections; supports `summaryOnly`, `limit` & `offset` pagination |
 | `mica_match_preview` | Dry-run `ConnectionMatcher` (`high` / `medium` edges with `srcSlice`/`dstSlice` + scores/warnings) without mutating canvas |
 | `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `set_port_meta`, `auto_connect`, `connect`, `connect_pattern`, `connect_bus`, `tie`, `tie_ports`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `group_op` incl. `rename`/`clk`/`rst`/`split_slots`/`merge_slots`, `expand_interface`, `expand_struct`, `create_user_module`, `wrap`, `edit_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
-| `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include ``, parse warnings & slice bounds/overlap); supports `severity` (`blocking`/`all`) & `limit` |
+| `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include ``, parse warnings & slice bounds/overlap); supports `severity` (`blocking`/`all`), `limit` & `offset` pagination |
 | `mica_export` | Export `.sv` (unconnected inputs default to `.port() /* UNCONNECTED */`, optional `group` port order) / `.mica.json` / `.zip` + `extras` (`filelist` instantiated-only absolute paths, `connectivity`, `manifest`) |
 | `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json`, or save workspace (`includeSourceFiles: false` lightweight ref mode) |
 

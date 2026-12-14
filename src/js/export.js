@@ -1069,7 +1069,7 @@ function _genExportVerilog(topName){
         else if(tie.startsWith('top:'))_pushCnn(`        .${p.name}(${_sigName(tn)})`);
         else if(inst._exposeTop?.[p.name])_pushCnn(`        .${p.name}(${_sigName(inst._exposeTop[p.name])})`);
         else if(p.direction==='output'&&inst._sliceTopTies?.[p.name]?.length&&srcWireMap[id+'::'+p.name])_pushCnn(`        .${p.name}(${_sigName(srcWireMap[id+'::'+p.name])})`);
-        else if(tie&&tie!==''){if(tie==='float')_pushCnn(`        .${p.name}()`);else{const val=_svTieVal(tie,p.width,p.direction,_exportParams(inst),p,isParamW);if(val)_pushCnn(`        .${p.name}(${val})`);}}
+        else if(tie&&tie!==''){if(tie==='float')_pushCnn(`        .${p.name}() /* UNUSED */`);else{const val=_svTieVal(tie,p.width,p.direction,_exportParams(inst),p,isParamW);if(val)_pushCnn(`        .${p.name}(${val})`);}}
         else if(p.direction==='input'){
           if(unconnMode==='tie'){
             const pMeta=typeof ensurePortMeta==='function'?ensurePortMeta(p,_exportParams(inst),false,inst._portOverrides?.[p.name]||null):p._meta;
@@ -1083,8 +1083,8 @@ function _genExportVerilog(topName){
       }
       const renderedCnns=cnns.map((item,idx)=>{
         const comma=idx<cnns.length-1?',':'';
-        const lineWithComma=item.line.includes('/* UNCONNECTED */')
-          ?item.line.replace(' /* UNCONNECTED */',comma+' /* UNCONNECTED */')
+        const lineWithComma=/ \/\* (?:UNCONNECTED|UNUSED) \*\/$/.test(item.line)
+          ?item.line.replace(/ \/\* (UNCONNECTED|UNUSED) \*\/$/,`${comma} /* $1 */`)
           :item.line+comma;
         return item.hdr?`        // --- ${item.hdr} ---\n${lineWithComma}`:lineWithComma;
       });

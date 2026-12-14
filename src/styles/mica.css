@@ -356,8 +356,24 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
 .light-theme .token.regex,.light-theme .token.important,.light-theme .token.variable{color:#e45649}
 
 /* [mica_wrap 2.3/2.4] Wrap JSON badges, instance pill, and read-only drill-down breadcrumb */
-.badge-wrap,.badge-json{display:inline-block;font-size:9px;font-weight:600;padding:0 4px;border-radius:3px;margin-left:4px;vertical-align:middle;line-height:14px}
+.badge-wrap,.badge-json,.badge-top,.badge-sub{display:inline-block;font-size:9px;font-weight:600;padding:0 4px;border-radius:3px;margin-left:4px;vertical-align:middle;line-height:14px}
 .badge-wrap{background:rgba(152,195,121,.18);color:var(--success);border:1px solid rgba(152,195,121,.45)}
+.badge-top{background:rgba(229,192,123,.2);color:var(--accent2);border:1px solid rgba(229,192,123,.55);font-weight:700}
+.badge-sub{background:rgba(171,178,191,.1);color:#7f8794;border:1px solid rgba(171,178,191,.28)}
+#module-tree .mod-item.mod-top{color:var(--text-bright);font-weight:500}
+#module-tree .mod-item.mod-sub{opacity:.82}
+#btn-filter-top{margin-left:auto;font-size:9px;font-weight:600;padding:1px 6px;border-radius:10px;border:1px solid var(--border);background:var(--bg2);color:var(--text);cursor:pointer;line-height:15px;white-space:nowrap}
+#btn-filter-top:hover{border-color:var(--accent2);color:var(--accent2)}
+#btn-filter-top.active{background:rgba(229,192,123,.2);border-color:var(--accent2);color:var(--accent2)}
+.inst-filter-bar{display:flex;align-items:center;gap:4px;height:24px;padding:2px 6px;border-bottom:1px solid var(--border);background:rgba(0,0,0,.12)}
+.inst-port-filter{flex:1;min-width:0;height:18px;padding:0 6px;font-size:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;outline:none}
+.inst-port-filter:focus{border-color:var(--accent)}
+.inst-wired-btn{flex-shrink:0;height:18px;padding:0 5px;font-size:9px;font-weight:600;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:3px;cursor:pointer;line-height:16px}
+.inst-wired-btn:hover{border-color:var(--accent);color:var(--accent)}
+.inst-wired-btn.active{background:rgba(97,175,239,.22);border-color:var(--accent);color:var(--accent)}
+.pol-badge{flex-shrink:0;font-size:8px;font-weight:700;padding:0 4px;height:14px;line-height:12px;border-radius:3px;border:1px solid var(--border);background:var(--bg2);color:#888;cursor:pointer}
+.pol-badge:hover{border-color:var(--accent2);color:var(--accent2)}
+.pol-badge.low{background:rgba(229,192,123,.2);border-color:var(--accent2);color:var(--accent2)}
 .badge-json{background:rgba(97,175,239,.18);color:var(--accent);border:1px solid rgba(97,175,239,.45)}
 .inst-json-pill{display:inline-flex;align-items:center;gap:2px;font-size:9px;font-weight:600;padding:1px 5px;margin-left:5px;border-radius:8px;background:rgba(97,175,239,.2);color:var(--accent);border:1px solid rgba(97,175,239,.5);cursor:pointer;flex-shrink:0}
 .inst-json-pill:hover{background:rgba(97,175,239,.35)}

@@ -371,7 +371,8 @@ function captureState(opts={}){
   };
   if(opts.includeParser){
     snap.parserModules=JSON.parse(JSON.stringify(parser.modules));
-    snap.sourceFiles=JSON.parse(JSON.stringify(parser.sourceFiles));
+    // [micas #6] Shallow-copy immutable source file strings to avoid repeated multi-MB JSON serialization
+    snap.sourceFiles={...(parser.sourceFiles||{})};
     snap.parserDefines=JSON.parse(JSON.stringify(parser.defines));
     snap.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
     snap.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
@@ -458,7 +459,7 @@ function _restoreSnapshot(snap){
   for(const [key,mod] of Object.entries(snap.userModules||{}))parser.modules[key]=JSON.parse(JSON.stringify(mod));
   if(snap.parserModules){
     parser.modules=JSON.parse(JSON.stringify(snap.parserModules));
-    parser.sourceFiles=JSON.parse(JSON.stringify(snap.sourceFiles||{}));
+    parser.sourceFiles={...(snap.sourceFiles||{})};
     parser.defines=JSON.parse(JSON.stringify(snap.parserDefines||{}));
     parser.packages=JSON.parse(JSON.stringify(snap.parserPackages||{}));
     parser.structs=JSON.parse(JSON.stringify(snap.parserStructs||{}));

@@ -514,6 +514,7 @@ const TOOLS = [
       properties: {
         summaryOnly: { type: 'boolean', description: 'Omit per-module params and per-instance portGroups details for large SoCs' },
         limit: { type: 'number', description: 'Max number of modules/instances to return' },
+        offset: { type: 'number', description: 'Number of leading modules/instances to skip for pagination (default 0)' },
       },
       additionalProperties: false,
     },
@@ -529,6 +530,7 @@ const TOOLS = [
         portFilter: { type: 'string', description: 'Optional case-insensitive regex to filter port names' },
         summaryOnly: { type: 'boolean', description: 'Return only groups, clocks/resets, and port/connection counts without full port list' },
         limit: { type: 'number', description: 'Max number of ports to return per instance' },
+        offset: { type: 'number', description: 'Number of leading ports to skip for pagination (default 0)' },
       },
       required: ['names'],
       additionalProperties: false,
@@ -585,6 +587,7 @@ const TOOLS = [
       properties: {
         severity: { type: 'string', enum: ['all', 'blocking'], description: 'Filter output: "all" (default) or "blocking" only' },
         limit: { type: 'number', description: 'Max number of blocking/warning items to return' },
+        offset: { type: 'number', description: 'Number of leading error/warning items to skip for pagination (default 0)' },
       },
       additionalProperties: false,
     },
@@ -754,6 +757,7 @@ async function executeTool(name, args = {}) {
     return await callEngine('inspect', {
       summaryOnly: !!args.summaryOnly,
       limit: args.limit,
+      offset: args.offset,
     });
   }
 
@@ -764,6 +768,7 @@ async function executeTool(name, args = {}) {
       portFilter: args.portFilter || '',
       summaryOnly: !!args.summaryOnly,
       limit: args.limit,
+      offset: args.offset,
     });
   }
 
@@ -787,6 +792,7 @@ async function executeTool(name, args = {}) {
     return await callEngine('getErrors', {
       severity: args.severity || 'all',
       limit: args.limit,
+      offset: args.offset,
     });
   }
 
@@ -920,18 +926,60 @@ async function executeTool(name, args = {}) {
       const abs = await resolveSafeFilePath(args.path, { forWrite: false });
       const raw = await fs.readFile(abs, 'utf8');
       const data = JSON.parse(raw);
+      // [micas #2] Recover external RTL sourceFiles & disk path mappings from lightweight sourceFileRefs
+      const restoredMap = new Map();
+      const missingSourceFileRefs = [];
+      if (Array.isArray(data.sourceFileRefs) && data.sourceFileRefs.length > 0) {
+        if (!data.sourceFiles || typeof data.sourceFiles !== 'object') data.sourceFiles = {};
+        for (const ref of data.sourceFileRefs) {
+          const dispName = typeof ref === 'string' ? ref : String(ref?.name || '').trim();
+          const refPath = typeof ref === 'string' ? ref : String(ref?.path || ref?.name || '').trim();
+          if (!dispName || !refPath) continue;
+          try {
+            const safeAbs = await resolveSafeFilePath(refPath, { forWrite: false });
+            restoredMap.set(dispName, safeAbs);
+            if (!Object.prototype.hasOwnProperty.call(data.sourceFiles, dispName) || !data.sourceFiles[dispName]) {
+              data.sourceFiles[dispName] = await fs.readFile(safeAbs, 'utf8');
+            }
+          } catch (_) {
+            if (!Object.prototype.hasOwnProperty.call(data.sourceFiles, dispName) || !data.sourceFiles[dispName]) {
+              missingSourceFileRefs.push(refPath);
+            }
+          }
+        }
+      }
       const res = await callEngine('workspace', { action: 'load', data });
       if (res?.ok) {
         loadedPathMap.clear();
         loadedDisplayToAbs.clear();
         loadedIncDirs.clear();
+        for (const [disp, absP] of restoredMap.entries()) {
+          loadedDisplayToAbs.set(disp, absP);
+          loadedPathMap.set(absP, disp);
+        }
+        if (missingSourceFileRefs.length > 0) res.missingSourceFileRefs = missingSourceFileRefs;
       }
       return res;
     }
     if (action === 'save') {
       const abs = await resolveSafeFilePath(args.path, { forWrite: true });
-      const res = await callEngine('workspace', { action: 'save', includeSourceFiles: args.includeSourceFiles !== false });
+      const includeSrc = args.includeSourceFiles !== false;
+      const res = await callEngine('workspace', { action: 'save', includeSourceFiles: includeSrc });
       if (!res?.ok) return res || { ok: false, error: 'Workspace save failed' };
+      if (!includeSrc && res.data && loadedDisplayToAbs.size > 0) {
+        const rawRefs = Array.isArray(res.data.sourceFileRefs) && res.data.sourceFileRefs.length > 0
+          ? res.data.sourceFileRefs
+          : [...loadedDisplayToAbs.keys()];
+        res.data.sourceFileRefs = rawRefs.map(r => {
+          const disp = typeof r === 'string' ? r : String(r?.name || '');
+          const absP = loadedDisplayToAbs.get(disp);
+          if (!absP) return typeof r === 'string' ? { name: disp, path: disp } : r;
+          const savedPath = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
+            ? path.relative(workspaceRoot, absP)
+            : absP;
+          return { name: disp, path: savedPath };
+        });
+      }
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, JSON.stringify(res.data, null, 2), 'utf8');
       return { ok: true, action: 'save', path: abs };

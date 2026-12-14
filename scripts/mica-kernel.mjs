@@ -178,10 +178,10 @@ export async function createMicaKernel(opts = {}) {
       const m = ctx.MICA;
       if (method === 'status') return m.status();
       if (method === 'loadFiles') return m.loadFiles(args.files || [], { autoRebind: !!args.autoRebind, topOnly: !!args.topOnly, headerOnly: !!args.headerOnly });
-      if (method === 'inspect') return m.inspect({ summaryOnly: !!args.summaryOnly, limit: args.limit });
-      if (method === 'getInstance') return m.getInstance(args.names, { unconnectedOnly: !!args.unconnectedOnly, portFilter: args.portFilter, summaryOnly: !!args.summaryOnly, limit: args.limit });
+      if (method === 'inspect') return m.inspect({ summaryOnly: !!args.summaryOnly, limit: args.limit, offset: args.offset });
+      if (method === 'getInstance') return m.getInstance(args.names, { unconnectedOnly: !!args.unconnectedOnly, portFilter: args.portFilter, summaryOnly: !!args.summaryOnly, limit: args.limit, offset: args.offset });
       if (method === 'matchPreview') return m.matchPreview(args || {});
-      if (method === 'getErrors') return m.getErrors({ severity: args.severity, limit: args.limit });
+      if (method === 'getErrors') return m.getErrors({ severity: args.severity, limit: args.limit, offset: args.offset });
       if (method === 'apply') return m.apply(args.ops || [], { dryRun: !!args.dryRun });
       if (method === 'exportArtifacts') return m.exportArtifacts(args || {});
       if (method === 'workspace') return m.workspace(args || {});

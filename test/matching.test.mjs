@@ -4900,3 +4900,242 @@ test('V37-15: Final P1-01..P1-04 struct/interface unpacked arrays, CRG moduleNam
   assert.ok(ex.sv.includes('[15:8] = 8\'b0'), `Expected default fill only on [15:8], got:\n${ex.sv}`);
   assert.equal(ex.sv.includes('[7:0] ='), false, 'Must not double-drive [7:0]');
 });
+
+test('V37-16: micas.md Items 1/3/6/8 — getFileTopMeta, Wrap JSON reload autoRebind, fast >512KB headerOnly scan, float UNUSED, offset pagination', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+
+  // Item 1 + Item 6: >512KB multi-module file with headerOnly fast sub-module scan
+  const padBody = '  wire dummy_w = 1\'b0;\n'.repeat(28000); // ~644KB
+  const bigSv = `
+    module leaf_a (input logic clk, output logic q); endmodule
+    module big_top (input logic clk, output logic q, output logic q2);
+${padBody}
+      leaf_a u_la (.clk(clk), .q(q));
+    endmodule
+  `;
+  const t0 = Date.now();
+  const ldBig = k.call('loadFiles', { headerOnly: true, files: [{ name: 'big_hier.sv', content: bigSv }] });
+  const elapsed = Date.now() - t0;
+  assert.equal(ldBig.ok, true);
+  assert.ok(elapsed < 1000, `Expected fast headerOnly scan, took ${elapsed}ms`);
+  assert.equal(ldBig.modules.find(m => m.name === 'big_top')?.isFileTop, true);
+  assert.equal(ldBig.modules.find(m => m.name === 'leaf_a')?.isFileTop, false);
+
+  // Item 8: float output emits /* UNUSED */ with comma before comment
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'big_top', name: 'u_bt' },
+      { op: 'tie', target: 'u_bt.q', value: 'float' },
+      { op: 'tie', target: 'u_bt.q2', value: 'float' },
+    ],
+  });
+  const ex = k.call('exportArtifacts', {});
+  assert.equal(ex.ok, true);
+  assert.ok(/\.q\(\),\s*\/\* UNUSED \*\//.test(ex.sv), `Expected .q(), /* UNUSED */ in:\n${ex.sv}`);
+  assert.ok(/\.q2\(\)\s*\/\* UNUSED \*\//.test(ex.sv), `Expected .q2() /* UNUSED */ in:\n${ex.sv}`);
+
+  // Item 8: offset pagination on inspect & getInstance
+  const page2 = k.call('inspect', { limit: 1, offset: 1, summaryOnly: true });
+  assert.equal(page2.modules.length, 1);
+  assert.equal(page2.offset, 1);
+  assert.equal(page2.totalModules, 2);
+  const giP2 = k.call('getInstance', { names: ['u_bt'], limit: 1, offset: 1 });
+  assert.equal(giP2.instances[0].ports.length, 1);
+  assert.equal(giP2.instances[0].offset, 1);
+  assert.equal(giP2.instances[0].totalMatchedPorts, 3);
+
+  // Item 3: Wrap JSON reload autoRebind migrates wire when port is renamed
+  const wrapV1 = JSON.stringify({
+    wrapMeta: {
+      moduleName: 'sub_wrap',
+      params: [],
+      ports: [
+        { name: 'clk', direction: 'input', width: '', dimensions: [] },
+        { name: 'data_out', direction: 'output', width: '[7:0]', dimensions: [] },
+      ],
+      portGroups: [],
+      pinMap: {},
+    },
+  });
+  const wrapV2 = JSON.stringify({
+    wrapMeta: {
+      moduleName: 'sub_wrap',
+      params: [],
+      ports: [
+        { name: 'clk', direction: 'input', width: '', dimensions: [] },
+        { name: 'data_out_v2', direction: 'output', width: '[7:0]', dimensions: [] },
+      ],
+      portGroups: [],
+      pinMap: {},
+    },
+  });
+  k.call('loadFiles', {
+    files: [
+      { name: 'sub.mica.json', content: wrapV1 },
+      { name: 'sink.sv', content: 'module sink_m (input logic [7:0] din); endmodule' },
+    ],
+  });
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'sub_wrap', name: 'u_sub' },
+      { op: 'instantiate', module: 'sink_m', name: 'u_sink' },
+      { op: 'connect', src: 'u_sub.data_out', dst: 'u_sink.din' },
+    ],
+  });
+  const reloadRes = k.call('loadFiles', {
+    autoRebind: true,
+    files: [{ name: 'sub.mica.json', content: wrapV2 }],
+  });
+  assert.equal(reloadRes.ok, true);
+  assert.ok(reloadRes.reloadDiffs?.some(d => d.module === 'sub_wrap' && d.rebindsApplied?.data_out === 'data_out_v2'));
+  const uSub = k.call('getInstance', { names: ['u_sub'] }).instances[0];
+  assert.ok(uSub.connections.some(c => c.src === 'u_sub.data_out_v2' && c.dst === 'u_sink.din'));
+});
+
+test('V37-17: micas.md Item 2 — MCP lightweight sourceFileRefs save -> reset -> load -> export .f round-trip', async () => {
+  const os = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v37-refs-'));
+  try {
+    const rtlPath = path.join(tmpDir, 'core_ip.sv');
+    const wsPath = path.join(tmpDir, 'light.mica.json');
+    const outDir = path.join(tmpDir, 'out');
+    fs.writeFileSync(rtlPath, 'module core_ip (input logic clk, output logic [7:0] dout); endmodule\n');
+
+    const child = spawn(process.execPath, [path.join(root, 'scripts/mica-mcp.mjs'), '--root', tmpDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const responses = new Map();
+    let buf = '';
+    child.stdout.on('data', d => {
+      buf += d.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id != null && responses.has(msg.id)) {
+          const resolve = responses.get(msg.id);
+          responses.delete(msg.id);
+          resolve(msg);
+        }
+      }
+    });
+    const rpc = (id, method, params) => new Promise(resolve => {
+      responses.set(id, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
+    await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
+    await rpc(2, 'tools/call', { name: 'mica_load_files', arguments: { paths: [rtlPath] } });
+    await rpc(3, 'tools/call', { name: 'mica_apply', arguments: { ops: [{ op: 'instantiate', module: 'core_ip', name: 'u_core' }] } });
+
+    const saveRes = JSON.parse((await rpc(4, 'tools/call', { name: 'mica_workspace', arguments: { action: 'save', path: wsPath, includeSourceFiles: false } })).result.content[0].text);
+    assert.equal(saveRes.ok, true);
+    const savedJson = JSON.parse(fs.readFileSync(wsPath, 'utf8'));
+    assert.equal(Object.keys(savedJson.sourceFiles || {}).length, 0);
+    assert.ok(Array.isArray(savedJson.sourceFileRefs) && savedJson.sourceFileRefs.length === 1);
+
+    await rpc(5, 'tools/call', { name: 'mica_workspace', arguments: { action: 'reset', clearFiles: true } });
+    const loadRes = JSON.parse((await rpc(6, 'tools/call', { name: 'mica_workspace', arguments: { action: 'load', path: wsPath } })).result.content[0].text);
+    assert.equal(loadRes.ok, true);
+
+    const exRes = JSON.parse((await rpc(7, 'tools/call', { name: 'mica_export', arguments: { outDir, format: 'sv', extras: ['filelist'] } })).result.content[0].text);
+    assert.equal(exRes.ok, true);
+    const flText = fs.readFileSync(path.join(outDir, 'soc_top.f'), 'utf8');
+    assert.ok(flText.includes(rtlPath), `Expected restored absolute RTL path ${rtlPath} in .f, got:\n${flText}`);
+
+    child.stdin.end();
+    await new Promise(res => child.once('exit', res));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V37-18: mica3.md Section 1 — cross-file getModuleHierarchy (array/positional inst, gate exclusion, late headerOnly backfill, topOnly)', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  // 1. Load parent in headerOnly mode BEFORE child is loaded, plus cross-file top/sub with array & positional insts + gate primitive
+  const r1 = k.call('loadFiles', {
+    headerOnly: true,
+    files: [
+      {
+        name: 'parent_hdr.sv',
+        content: `
+          module parent_hdr (input logic clk, output logic q);
+            late_leaf u_leaf (.clk(clk), .q(q));
+          endmodule
+        `,
+      },
+    ],
+  });
+  assert.equal(r1.ok, true);
+
+  const r2 = k.call('loadFiles', {
+    files: [
+      {
+        name: 'sub_arr.sv',
+        content: `module sub_arr (input logic clk); endmodule`,
+      },
+      {
+        name: 'sub_pos.sv',
+        content: `module sub_pos (input logic clk, input logic d); endmodule`,
+      },
+      {
+        name: 'late_leaf.sv',
+        content: `module late_leaf (input logic clk, output logic q); endmodule`,
+      },
+      {
+        name: 'top.sv',
+        content: `
+          module top (input logic clk, input logic d, output logic y);
+            sub_arr u_arr [1:0] (.clk(clk));
+            sub_pos u_pos (clk, d);
+            and u_gate (y, clk, d);
+          endmodule
+        `,
+      },
+    ],
+  });
+  assert.equal(r2.ok, true);
+
+  const byName = Object.fromEntries(r2.modules.map(m => [m.name, m]));
+  assert.equal(byName.top.isTop, true);
+  assert.equal(byName.top.isFileTop, true);
+  assert.equal(byName.sub_arr.isTop, false);
+  assert.equal(byName.sub_arr.isFileTop, true);
+  assert.equal(byName.sub_pos.isTop, false);
+  assert.equal(byName.sub_pos.isFileTop, true);
+  assert.equal(byName.late_leaf.isTop, false, 'late-loaded child of headerOnly parent must be marked non-Top');
+
+  // Verify hierarchy metadata & gate primitive exclusion directly on parser
+  const hCheck = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const h = parser.getModuleHierarchy();
+    return {
+      topSubs: [...(parser.modules['top.sv::top']?.subModules || [])],
+      subArrUsedBy: h.get('sub_arr.sv::sub_arr')?.usedBy || [],
+      subPosUsedBy: h.get('sub_pos.sv::sub_pos')?.usedBy || [],
+      lateLeafUsedBy: h.get('late_leaf.sv::late_leaf')?.usedBy || [],
+      parentIsTop: h.get('parent_hdr.sv::parent_hdr')?.isTop,
+    };
+  })())`, k.context));
+  assert.equal(hCheck.topSubs.includes('and'), false, 'SV gate primitive must not be recorded as subModule');
+  assert.deepEqual(hCheck.subArrUsedBy, ['top']);
+  assert.deepEqual(hCheck.subPosUsedBy, ['top']);
+  assert.deepEqual(hCheck.lateLeafUsedBy, ['parent_hdr']);
+  assert.equal(hCheck.parentIsTop, true);
+
+  // Verify topOnly filters by cross-file isTop
+  const k2 = await createMicaKernel({ projectRoot: root });
+  const rTopOnly = k2.call('loadFiles', {
+    topOnly: true,
+    files: [
+      { name: 'leaf.sv', content: 'module leaf (input logic a); endmodule' },
+      { name: 'root.sv', content: 'module root (input logic a); leaf u_l (.a(a)); endmodule' },
+    ],
+  });
+  assert.equal(rTopOnly.ok, true);
+  assert.deepEqual([...rTopOnly.modules.map(m => m.name)], ['root']);
+});

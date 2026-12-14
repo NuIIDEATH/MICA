@@ -126,8 +126,10 @@ function _scheduleAutoSave(){
         localStorage.removeItem(_AUTOSAVE_KEY);
         return;
       }
-      let json=JSON.stringify(_buildWorkspacePayload(true));
-      if(json.length>4*1024*1024)json=JSON.stringify(_buildWorkspacePayload(false));
+      let srcBytes=0;
+      for(const v of Object.values(parser.sourceFiles||{}))srcBytes+=String(v||'').length;
+      let json=JSON.stringify(_buildWorkspacePayload(srcBytes<=3*1024*1024));
+      if(srcBytes<=3*1024*1024&&json.length>4*1024*1024)json=JSON.stringify(_buildWorkspacePayload(false));
       if(json.length<=4.5*1024*1024)localStorage.setItem(_AUTOSAVE_KEY,json);
     }catch(_){}
   },2000);
@@ -203,6 +205,11 @@ function loadWorkspaceFromObject(s){
   refreshConnectionWarnings();
   if(typeof applyTransform==='function')applyTransform();refreshModuleList();updateBottomSource();
   renderAllInstances();renderAllConnectionsRaf();updateProps();
+  if(Object.keys(s.sourceFiles||{}).length===0&&Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0){
+    const msg=`Loaded lightweight workspace (${s.sourceFileRefs.length} external RTL ref(s))`;
+    if(typeof logMsg==='function')logMsg(msg);
+    if(typeof toast==='function')toast(msg,'info',3500);
+  }
   _isDirty=false;
 }
 function loadWorkspaceFromFile(f){

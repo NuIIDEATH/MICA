@@ -128,7 +128,8 @@ function updateProps(){
   for(const rn of inst.resets){
     if(inst.resetGroups&&inst.resetGroups.some(g=>g.portNames.includes(rn)))continue;
     const rp=inst.ports.find(p=>p.name===rn);const rCon=connectedPorts.has(rn);const rGrp=inst.portGroups.find(g=>g.portNames.includes(rn));
-    h+=`<div class="group-port" style="display:flex;align-items:center;gap:4px"><span class="gp-dot" style="background:var(--port-${rp?.direction==='output'?'out':'in'});${rCon?'box-shadow:0 0 0 2px var(--success)':''}"></span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(rn)}${rGrp?`<br><span style="color:#666;font-size:9px">${getProtoIcon(rGrp)[0]} ${escHtml(rGrp.name)}</span>`:''}${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:var(--accent2)">'+((p.dimensions||[]).map(d=>'['+escHtml(d)+']').join(''))+'</span>';})()}${_tieIcon(inst,rp)}</span>${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:#888;flex-shrink:0">'+(p.type?escHtml(p.type):'')+'</span><span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+(p.width?escHtml(p.width):'')+'</span>';})()}
+    const rPolBtn=rp?`<button type="button" class="pol-badge ${rp._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${rp._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(rn)}')">${rp._meta?.activeLow?'L':'H'}</button>`:'';
+    h+=`<div class="group-port" style="display:flex;align-items:center;gap:4px"><span class="gp-dot" style="background:var(--port-${rp?.direction==='output'?'out':'in'});${rCon?'box-shadow:0 0 0 2px var(--success)':''}"></span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(rn)}${rGrp?`<br><span style="color:#666;font-size:9px">${getProtoIcon(rGrp)[0]} ${escHtml(rGrp.name)}</span>`:''}${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:var(--accent2)">'+((p.dimensions||[]).map(d=>'['+escHtml(d)+']').join(''))+'</span>';})()}${_tieIcon(inst,rp)}</span>${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:#888;flex-shrink:0">'+(p.type?escHtml(p.type):'')+'</span><span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+(p.width?escHtml(p.width):'')+'</span>';})()}${rPolBtn}
       <button style="margin-left:auto;font-size:9px;color:#888;background:none;border:none;cursor:pointer;flex-shrink:0" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" onclick="rmFromReset('${escHtml(rn)}')">✕</button></div>`;
   }
   // Reset sub-groups
@@ -137,7 +138,8 @@ function updateProps(){
       h+=`<div style="font-size:10px;color:var(--port-rst);font-weight:600;padding:2px 0 0 4px;border-top:1px solid var(--border);margin-top:2px">🔄 ${escHtml(rg.name)} <span style="color:#666;font-weight:400">(${rg.portNames.length})</span></div>`;
       for(const rn of rg.portNames){
         const rp=inst.ports.find(p=>p.name===rn);const rCon=connectedPorts.has(rn);
-        h+=`<div class="group-port" style="display:flex;align-items:center;gap:4px"><span class="gp-dot" style="background:var(--port-${rp?.direction==='output'?'out':'in'});${rCon?'box-shadow:0 0 0 2px var(--success)':''}"></span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(rn)}${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:var(--accent2)">'+((p.dimensions||[]).map(d=>'['+escHtml(d)+']').join(''))+'</span>';})()}</span>${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:#888;flex-shrink:0">'+(p.type?escHtml(p.type):'')+'</span><span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+(p.width?escHtml(p.width):'')+'</span>';})()}
+        const rPolBtn=rp?`<button type="button" class="pol-badge ${rp._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${rp._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(rn)}')">${rp._meta?.activeLow?'L':'H'}</button>`:'';
+        h+=`<div class="group-port" style="display:flex;align-items:center;gap:4px"><span class="gp-dot" style="background:var(--port-${rp?.direction==='output'?'out':'in'});${rCon?'box-shadow:0 0 0 2px var(--success)':''}"></span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(rn)}${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:var(--accent2)">'+((p.dimensions||[]).map(d=>'['+escHtml(d)+']').join(''))+'</span>';})()}</span>${(()=>{const p=inst.getPort(rn);if(!p)return'';return '<span style="font-size:9px;color:#888;flex-shrink:0">'+(p.type?escHtml(p.type):'')+'</span><span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+(p.width?escHtml(p.width):'')+'</span>';})()}${rPolBtn}
           <button style="margin-left:auto;font-size:9px;color:#888;background:none;border:none;cursor:pointer" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" onclick="rmFromReset('${escHtml(rn)}')">✕</button></div>`;
       }
     }
@@ -176,13 +178,13 @@ function updateProps(){
       <div class="group-header" data-panel-group="${escHtml(g.name)}" onclick="togglePanelGroup('${_escJsAttr(g.name)}')">
         <span style="display:inline-block;font-size:9px;cursor:grab;color:#888;margin-right:2px;padding:0 2px;user-select:none" onmousedown="event.stopPropagation();startGroupReorder(event,'${_escJsAttr(g.name)}')" title="Drag to reorder">⋮⋮</span>
         <span style="display:inline-block;font-size:9px;color:${visible?'var(--success)':'#555'};margin-right:4px">${visible?'▼':'▶'}</span>
-        <span class="group-name">${getProtoIcon(g)[0]} ${g._userCreated?`<input type="text" value="${escHtml(g.name)}" style="font-size:11px;font-weight:600;font-family:inherit;background:transparent;color:var(--text-bright);border:none;border-bottom:1px dashed var(--border);outline:none;width:120px;padding:0 2px" onclick="event.stopPropagation()" onchange="saveSnapshot();var gr=instances[selectedId].portGroups.find(x=>x.name==='${_escJsAttr(g.name)}');if(gr)gr.name=this.value;syncGroupsToSameModule(instances[selectedId]);updateProps();renderAllInstances();">`:escHtml(g.name)}</span>${g.protocol?`<span class="group-role ${g.role||''}">${g.role||'--'}</span>`:''}
+        <span class="group-name">${getProtoIcon(g)[0]} ${g._userCreated?`<input type="text" value="${escHtml(g.name)}" style="font-size:11px;font-weight:600;font-family:inherit;background:transparent;color:var(--text-bright);border:none;border-bottom:1px dashed var(--border);outline:none;width:120px;padding:0 2px" onclick="event.stopPropagation()" onchange="renamePortGroupUI('${inst.id}','${_escJsAttr(g.name)}',this.value)">`:`<span class="group-name-text">${escHtml(g.name)}</span><button type="button" style="font-size:9px;color:#888;background:none;border:none;cursor:pointer;padding:0 2px;line-height:1" title="Rename group" onclick="event.stopPropagation();startInlineGroupRename(this.previousElementSibling,'${inst.id}','${_escJsAttr(g.name)}')">✏️</button>`}</span>${g.protocol?`<span class="group-role ${g.role||''}">${g.role||'--'}</span>`:''}
         <span style="font-size:9px;color:${g.protocol||g._userCreated?'var(--accent)':'#666'}">${getProtoIcon(g)[1]}</span>
         <span style="font-size:9px;color:${shown<g.portNames.length?'var(--accent2)':'#666'}">${shown}/${g.portNames.length}p</span>
         <button style="font-size:9px;color:#888;background:none;border:none;cursor:pointer;margin-left:2px;line-height:1;display:${g._open!==false?'none':'inline'}" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" title="Clear connections in this group" onclick="event.stopPropagation();clearGroupConns('${_escJsAttr(g.name)}')">⛓️‍💥</button>
         <button style="font-size:9px;color:#888;background:none;border:none;cursor:pointer;margin-left:2px;line-height:1;display:${g._open!==false?'none':'inline'}" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" title="Delete this group" onclick="event.stopPropagation();delGrp('${_escJsAttr(g.name)}')">🗑️</button></div>
       <div class="group-body">
-        ${[...new Set(g.portNames)].map(n=>{const owned=ownPorts.has(n);const port=inst.getPort(n);const sl=g.slotMeta?.portSlices?.[n]||null;const d=(port?.dimensions||[]).map(d=>'['+d+']').join('');const slTag=sl?'<span style="font-size:9px;color:var(--accent2);margin-left:2px">'+escHtml(sl)+'</span>':'';let label='<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escHtml(n)+slTag+'<span style="font-size:9px;color:var(--accent2)">'+escHtml(d)+'</span>'+_tieIcon(inst,port)+'</span>';const isStructPort=!!(port?.type&&typeof parser!=='undefined'&&parser.getStruct?.(port.type)&&!port.width&&!(port.dimensions||[]).length&&port.direction!=='inout');const stBtn=isStructPort?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(port.type)}) into unpack/pack User Module" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(n)}')">📦</button>`:'';const t=port?.type?'<span style="font-size:9px;color:#888;flex-shrink:0">'+escHtml(port.type)+'</span>':'';const w=port?.width?'<span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+escHtml(port.width)+'</span>':'';label+=t+w;if(!owned){const onr=portOwner[n];label+=' <span style="cursor:pointer;color:var(--accent2)" onclick="event.stopPropagation();rmFromGrp(\''+_escJsAttr(onr||'')+'\',\''+_escJsAttr(n)+'\');updateProps();renderAllInstances();" title="Move to '+escHtml(g.name)+'">🔄 '+escHtml(onr||'?')+'</span>';}const op=owned?'':'opacity:.4';const isConnDot=sl?(connections.some(c=>(c.srcInst===inst.id&&c.srcPort===n&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===n&&(c.dstSlice===sl||!c.dstSlice)))||(inst._constSlices?.[n]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[n]||[]).some(x=>x.slice===sl)||!!inst._ties?.[n]):connectedPorts.has(n);return '<div class="group-port" style="display:flex;align-items:center;gap:4px;'+op+'"><span class="gp-dot" style="background:var(--port-'+(inst.getPort(n)?.direction==='output'?'out':'in')+');'+(isConnDot?'box-shadow:0 0 0 2px var(--success)':'')+'"></span>'+label+stBtn+'<button style="margin-left:auto;font-size:9px;color:var(--danger);background:none;border:none;cursor:pointer;flex-shrink:0" onclick="rmFromGrp(\''+_escJsAttr(g.name)+'\',\''+_escJsAttr(n)+'\')">✕</button></div>';}).join('')}
+        ${[...new Set(g.portNames)].map(n=>{const owned=ownPorts.has(n);const port=inst.getPort(n);const sl=g.slotMeta?.portSlices?.[n]||null;const d=(port?.dimensions||[]).map(d=>'['+d+']').join('');const slTag=sl?'<span style="font-size:9px;color:var(--accent2);margin-left:2px">'+escHtml(sl)+'</span>':'';let label='<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escHtml(n)+slTag+'<span style="font-size:9px;color:var(--accent2)">'+escHtml(d)+'</span>'+_tieIcon(inst,port)+'</span>';const isStructPort=!!(port?.type&&typeof parser!=='undefined'&&parser.getStruct?.(port.type)&&!port.width&&!(port.dimensions||[]).length&&port.direction!=='inout');const stBtn=isStructPort?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(port.type)}) into unpack/pack User Module" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(n)}')">📦</button>`:'';const polBtn=(port&&port.direction!=='interface')?`<button type="button" class="pol-badge ${port._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${port._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(n)}')">${port._meta?.activeLow?'L':'H'}</button>`:'';const t=port?.type?'<span style="font-size:9px;color:#888;flex-shrink:0">'+escHtml(port.type)+'</span>':'';const w=port?.width?'<span style="font-size:9px;color:#666;flex-shrink:0;text-align:right">'+escHtml(port.width)+'</span>':'';label+=t+w;if(!owned){const onr=portOwner[n];label+=' <span style="cursor:pointer;color:var(--accent2)" onclick="event.stopPropagation();rmFromGrp(\''+_escJsAttr(onr||'')+'\',\''+_escJsAttr(n)+'\');updateProps();renderAllInstances();" title="Move to '+escHtml(g.name)+'">🔄 '+escHtml(onr||'?')+'</span>';}const op=owned?'':'opacity:.4';const isConnDot=sl?(connections.some(c=>(c.srcInst===inst.id&&c.srcPort===n&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===n&&(c.dstSlice===sl||!c.dstSlice)))||(inst._constSlices?.[n]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[n]||[]).some(x=>x.slice===sl)||!!inst._ties?.[n]):connectedPorts.has(n);return '<div class="group-port" style="display:flex;align-items:center;gap:4px;'+op+'"><span class="gp-dot" style="background:var(--port-'+(inst.getPort(n)?.direction==='output'?'out':'in')+');'+(isConnDot?'box-shadow:0 0 0 2px var(--success)':'')+'"></span>'+label+stBtn+polBtn+'<button style="margin-left:auto;font-size:9px;color:var(--danger);background:none;border:none;cursor:pointer;flex-shrink:0" onclick="rmFromGrp(\''+_escJsAttr(g.name)+'\',\''+_escJsAttr(n)+'\')">✕</button></div>';}).join('')}
         <div style="position:relative;margin-top:4px">
           <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:10px;color:var(--accent);pointer-events:none;z-index:1">🔎</span>
           <input type="text" placeholder="Ungrouped filter..." style="width:100%;font-size:10px;padding:5px 8px 5px 24px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;outline:none;box-sizing:border-box;transition:border-color .15s" onfocus="this.style.borderColor='var(--accent)';const list=this.parentElement.parentElement.querySelector('.add-port-list');list.style.display='block';const items=list.querySelectorAll('[data-signal]');const re=this.value?_safeRegExp(this.value,'i'):null;for(const c of items)c.style.display=re?re.test(c.dataset.signal)?'flex':'none':'flex'" oninput="const list=this.parentElement.parentElement.querySelector('.add-port-list');const items=list.querySelectorAll('[data-signal]');const re=this.value?_safeRegExp(this.value,'i'):null;for(const c of items)c.style.display=re?re.test(c.dataset.signal)?'flex':'none':'flex'" onblur="this.style.borderColor='var(--border)';setTimeout(()=>{const list=this.parentElement.parentElement.querySelector('.add-port-list');if(!list.contains(document.activeElement))list.style.display='none';},150)" onkeydown="if(event.key==='Enter'){event.preventDefault();const re=this.value?_safeRegExp(this.value,'i'):null;const list=this.parentElement.parentElement.querySelector('.add-port-list');const items=list.querySelectorAll('[data-signal]');for(const c of items)if(c.style.display!=='none'){if(!re||re.test(c.dataset.signal)){addToGrp('${_escJsAttr(g.name)}',c.dataset.signal);}}updateProps();}">
@@ -229,16 +231,18 @@ function updateProps(){
     for(const p of ungIn){
         const isSt=!!(p.type&&typeof parser!=='undefined'&&parser.getStruct?.(p.type)&&!p.width&&!(p.dimensions||[]).length);
         const stBtn=isSt?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(p.type)})" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(p.name)}')">📦</button>`:'';
+        const polBtn=`<button type="button" class="pol-badge ${p._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${p._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(p.name)}')">${p._meta?.activeLow?'L':'H'}</button>`;
         h+=`<div class="group-port"><span class="gp-dot" style="background:var(--port-in);${connectedPorts.has(p.name)?'box-shadow:0 0 0 2px var(--success)':''}"></span>
           <span style="flex:1;font-size:10px">${escHtml(p.name)}${_tieIcon(inst,p)}</span>
-          <span style="font-size:9px;color:#888">${p.type||''} ${p.width||''}</span>${stBtn}</div>`;
+          <span style="font-size:9px;color:#888">${p.type||''} ${p.width||''}</span>${stBtn}${polBtn}</div>`;
       }
       for(const p of ungOut){
         const isSt=!!(p.type&&typeof parser!=='undefined'&&parser.getStruct?.(p.type)&&!p.width&&!(p.dimensions||[]).length);
         const stBtn=isSt?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(p.type)})" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(p.name)}')">📦</button>`:'';
+        const polBtn=`<button type="button" class="pol-badge ${p._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${p._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(p.name)}')">${p._meta?.activeLow?'L':'H'}</button>`;
         h+=`<div class="group-port"><span class="gp-dot" style="background:var(--port-out);${connectedPorts.has(p.name)?'box-shadow:0 0 0 2px var(--success)':''}"></span>
           <span style="flex:1;font-size:10px">${escHtml(p.name)}${_tieIcon(inst,p)}</span>
-          <span style="font-size:9px;color:#888">${p.type||''} ${p.width||''}</span>${stBtn}</div>`;
+          <span style="font-size:9px;color:#888">${p.type||''} ${p.width||''}</span>${stBtn}${polBtn}</div>`;
       }
       h+=`</div></div>`;
   }
@@ -2252,6 +2256,53 @@ function addNewGroup(){
   const idx=instances[selectedId].portGroups.filter(g=>g._userCreated||g.origin==='user').length+1;
   instances[selectedId].portGroups.push({name:'Custom_'+idx,role:null,protocol:null,origin:'user',locked:true,portNames:[],_open:true,_userCreated:true});
   syncGroupsToSameModule(instances[selectedId]);updateProps();renderAllInstances();
+}
+function renamePortGroupUI(instId,oldName,rawNewName){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
+  const inst=instances[instId];if(!inst)return;
+  const nn=String(rawNewName||'').trim();
+  if(!nn||nn===oldName){updateProps();return;}
+  if(inst.portGroups.some(g=>g.name===nn)){toast(`Group "${nn}" already exists`,'error');updateProps();return;}
+  const g=inst.portGroups.find(x=>x.name===oldName);
+  if(!g){updateProps();return;}
+  saveSnapshot();
+  g.name=nn;
+  g.locked=true;
+  syncGroupsToSameModule(inst);
+  updateProps();renderAllInstances();
+}
+function startInlineGroupRename(nameEl,instId,oldName){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
+  if(!nameEl||nameEl.tagName==='INPUT')return;
+  const inp=document.createElement('input');
+  inp.type='text';
+  inp.value=oldName;
+  inp.style.cssText='font-size:11px;font-weight:600;font-family:inherit;background:var(--bg);color:var(--text-bright);border:1px solid var(--accent);border-radius:3px;outline:none;width:120px;padding:0 3px';
+  inp.addEventListener('click',e=>e.stopPropagation());
+  let done=false;
+  const commit=()=>{if(done)return;done=true;renamePortGroupUI(instId,oldName,inp.value);};
+  inp.addEventListener('keydown',e=>{
+    e.stopPropagation();
+    if(e.key==='Enter'){e.preventDefault();commit();}
+    else if(e.key==='Escape'){done=true;updateProps();}
+  });
+  inp.addEventListener('blur',commit);
+  nameEl.replaceWith(inp);
+  inp.focus();inp.select();
+}
+function togglePortActiveLow(instId,portName){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
+  const inst=instances[instId];if(!inst)return;
+  const p=inst.getPort(portName);if(!p||p.direction==='interface')return;
+  saveSnapshot();
+  const cur=!!p._meta?.activeLow;
+  if(!inst._portOverrides)inst._portOverrides={};
+  inst._portOverrides[portName]={...(inst._portOverrides[portName]||{}),activeLow:!cur};
+  inst.invalidateMeta?.();
+  syncGroupsToSameModule(inst);
+  refreshConnectionWarnings();
+  updateProps();
+  if(typeof scanErrors==='function')scanErrors();
 }
 function addToGrp(gn,pn){
   if(!selectedId||!pn)return;

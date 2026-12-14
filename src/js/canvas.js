@@ -213,9 +213,9 @@ function clearAllWaypoints(){
   });
   if(busDrag&&busDrag._srcDot)busDrag._srcDot=null;
 }
-function deleteWaypointByInstPort(instId,portName){
+function deleteWaypointByInstPort(instId,portName,srcSlice=undefined){
   for(let i=waypoints.length-1;i>=0;i--){
-    if(waypoints[i].srcInstId===instId&&waypoints[i].srcPortName===portName){
+    if(waypoints[i].srcInstId===instId&&waypoints[i].srcPortName===portName&&(srcSlice===undefined||(waypoints[i].srcSlice||null)===(srcSlice||null))){
       if(waypoints[i].dotElem)waypoints[i].dotElem.remove();
       if(waypoints[i].lineElem)waypoints[i].lineElem.remove();
       waypoints.splice(i,1);
@@ -507,7 +507,7 @@ document.addEventListener('mouseup',e=>{
           if(!hadIfUnwrap)dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
           refreshConnectionWarnings();
-          deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName);
+          deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName,connDrag.srcSlice||null);
           renderAllInstances();renderAllConnectionsRaf();updateProps();
           if(connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;
           return;
@@ -531,7 +531,7 @@ document.addEventListener('mouseup',e=>{
       const srcSl=connDrag.srcSlice||null;
       if(did&&(did!==connDrag.srcInstId||targetDot.dataset.port!==connDrag.srcPortName||dstSl!==srcSl)){
         addConnection(connDrag.srcInstId,connDrag.srcPortName,did,targetDot.dataset.port,{srcSlice:srcSl,dstSlice:dstSl});
-        deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName);
+        deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName,srcSl);
         renderAllInstances();renderAllConnectionsRaf();updateProps();
       }
     }else{
@@ -540,11 +540,11 @@ document.addEventListener('mouseup',e=>{
       if(wpDot){
         const wp=waypoints.find(w=>w.dotElem===wpDot);
         if(wp&&(wp.srcInstId!==connDrag.srcInstId||wp.srcPortName!==connDrag.srcPortName)){
-          addConnection(connDrag.srcInstId,connDrag.srcPortName,wp.srcInstId,wp.srcPortName);
+          addConnection(connDrag.srcInstId,connDrag.srcPortName,wp.srcInstId,wp.srcPortName,{srcSlice:connDrag.srcSlice||null,dstSlice:wp.srcSlice||null});
           // Remove both waypoints
           for(const w of [wp])deleteWaypoint(w);
           for(let i=waypoints.length-1;i>=0;i--){
-            if(waypoints[i].srcInstId===connDrag.srcInstId&&waypoints[i].srcPortName===connDrag.srcPortName)deleteWaypoint(waypoints[i]);
+            if(waypoints[i].srcInstId===connDrag.srcInstId&&waypoints[i].srcPortName===connDrag.srcPortName&&(waypoints[i].srcSlice||null)===(connDrag.srcSlice||null))deleteWaypoint(waypoints[i]);
           }
           renderAllInstances();renderAllConnectionsRaf();updateProps();
           if(connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;
@@ -563,9 +563,10 @@ document.addEventListener('mouseup',e=>{
         const wx=e.clientX-r.left,wy=e.clientY-r.top;
         // [mica4 A5] Protect 1-to-N fanout: only detach on Alt+drag or single-connection input
         const srcPortObj=instances[connDrag.srcInstId]?.getPort(connDrag.srcPortName);
+        const dragSlice=connDrag.srcSlice||null;
         const related=connections.filter(c=>
-          (c.srcInst===connDrag.srcInstId&&c.srcPort===connDrag.srcPortName)||
-          (c.dstInst===connDrag.srcInstId&&c.dstPort===connDrag.srcPortName));
+          (c.srcInst===connDrag.srcInstId&&c.srcPort===connDrag.srcPortName&&(!dragSlice||(c.srcSlice||null)===dragSlice))||
+          (c.dstInst===connDrag.srcInstId&&c.dstPort===connDrag.srcPortName&&(!dragSlice||(c.dstSlice||null)===dragSlice)));
         const isInput=srcPortObj?.direction==='input';
         const allowDetach=e.altKey||(isInput&&related.length===1);
         let detached=false;
