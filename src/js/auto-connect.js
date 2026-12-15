@@ -180,6 +180,14 @@ function _applyAutoConnectCandidates(btn) {
     logMsg(`  [Confirmed] ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
     applied++;
   }
+  if (applied === 0) {
+    if (typeof undoStack !== 'undefined' && undoStack.length > 0) {
+      undoStack.pop();
+      if (typeof updateUndoButtons === 'function') updateUndoButtons();
+    }
+    toast('No new signals connected', 'info');
+    return;
+  }
   refreshConnectionWarnings();
   renderAllInstances();
   renderAllConnectionsRaf();

@@ -52,6 +52,7 @@ class Instance{
   // [D8 + v3.7 P2-03] Unified derived-cache invalidation entry point (honors _portOverrides)
   invalidateMeta(){
     delete this._evalCache;
+    delete this._portMap;
     const ep=this.getEvalParams();
     if(typeof annotateDiffPairs==='function')annotateDiffPairs(this.ports,ep);
     for(const p of this.ports){
@@ -153,22 +154,41 @@ class Instance{
     }
   }
   autoGroupProtocols(){
-    // If another instance of same module already has groups AND identical port set & params, copy them
+    // [v3.7.1 P2-11] Priority 1: inherit from any sibling instance with same moduleKey & port set (incl. _portOverrides);
+    // Priority 2: fallback to persisted parser.modules[moduleKey]._savedGroupTemplate
+    const modDef=typeof parser!=='undefined'?parser.modules[this.moduleKey]:null;
     if(this.moduleKey){
       const myPortSig=this.ports.map(p=>p.name).sort().join('\0');
-      const myParamSig=JSON.stringify(Object.keys(this.params||{}).sort().map(k=>[k,this.params[k]]));
-      const peer=Object.values(instances).find(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.portGroups.length>0&&Object.keys(inst._portOverrides||{}).length===0&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig&&JSON.stringify(Object.keys(inst.params||{}).sort().map(k=>[k,inst.params[k]]))===myParamSig);
+      const _applyTemplate=src=>{
+        const defCol=this.ports.length>120;
+        const cleanUi=g=>{const c=JSON.parse(JSON.stringify(g));c._collapsed=defCol;delete c._open;return c;};
+        this.portGroups=(src.portGroups||[]).filter(g=>g.portNames.length>=2||g._userCreated||g._roleUser).map(cleanUi);
+        this.clocks=[...(src.clocks||[])];
+        this.resets=[...(src.resets||[])];
+        this.ungroupedPorts=[...(src.ungroupedPorts||[])];
+        this.clockGroups=src.clockGroups?src.clockGroups.map(cleanUi):null;
+        this.resetGroups=src.resetGroups?src.resetGroups.map(cleanUi):null;
+        this._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
+        if(defCol){
+          if(this.clocks.length>0)this._clkCollapsed=true;
+          if(this.resets.length>0)this._rstCollapsed=true;
+        }
+        this.invalidateMeta?.();
+      };
+      const myParamsSig=JSON.stringify(this.params||{});
+      const _hasUserEdits=inst=>(inst.portGroups||[]).some(g=>g._userCreated||g.locked||g._roleUser)||Object.keys(inst._portOverrides||{}).length>0;
+      const peers=Object.values(instances||{}).filter(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig);
+      const peer=peers.find(inst=>JSON.stringify(inst.params||{})===myParamsSig)||peers.find(inst=>_hasUserEdits(inst));
       if(peer){
-        this.portGroups=JSON.parse(JSON.stringify(peer.portGroups)).filter(g=>g.portNames.length>=2||g._userCreated);
-        this.clocks=[...peer.clocks];this.resets=[...peer.resets];
-        this.ungroupedPorts=[...peer.ungroupedPorts];
-        this.clockGroups=peer.clockGroups?JSON.parse(JSON.stringify(peer.clockGroups)):null;
-        this.resetGroups=peer.resetGroups?JSON.parse(JSON.stringify(peer.resetGroups)):null;
+        _applyTemplate(peer);
+        return;
+      }
+      if(modDef?._savedGroupTemplate&&modDef._savedGroupTemplate.portSig===myPortSig){
+        _applyTemplate(modDef._savedGroupTemplate);
         return;
       }
     }
     // [micanew P1 #11] Inherit wrapMeta.portGroups when instantiating a Wrap module
-    const modDef=typeof parser!=='undefined'?parser.modules[this.moduleKey]:null;
     if(modDef?.wrapMeta?.portGroups?.length>0){
       const validNames=new Set(this.ports.map(p=>p.name));
       this.portGroups=modDef.wrapMeta.portGroups
@@ -184,6 +204,13 @@ class Instance{
         else this.ungroupedPorts.push(p.name);
       }
       this._subGroupClkRst();
+      if(this.ports.length>120){
+        for(const grp of this.portGroups)if(grp.portNames.length>0)grp._collapsed=true;
+        if(this.clocks.length>0)this._clkCollapsed=true;
+        if(this.resets.length>0)this._rstCollapsed=true;
+        if(this.clockGroups)for(const cg of this.clockGroups)cg._collapsed=true;
+        if(this.resetGroups)for(const rg of this.resetGroups)rg._collapsed=true;
+      }
       return;
     }
     // Exclude interface ports from grouping
@@ -218,7 +245,18 @@ class Instance{
     this.ungroupedPorts=this.ports.filter(p=>!grouped.has(p.name)).map(p=>p.name);
     this.portGroups=this.portGroups.filter(g=>g.portNames.length>=2||g._userCreated);
   }
-  getPort(name){return this.ports.find(p=>p.name===name)}
+  getPort(name){
+    if(!name)return undefined;
+    if(this._portMap&&this._portMapSrc===this.ports&&this._portMapLen===this.ports.length){
+      const hit=this._portMap.get(name);
+      if(hit===undefined)return undefined;
+      if(hit.name===name)return hit;
+    }
+    const m=new Map();
+    for(const p of this.ports)m.set(p.name,p);
+    this._portMap=m;this._portMapSrc=this.ports;this._portMapLen=this.ports.length;
+    return m.get(name);
+  }
   getEvalParams(){
     // [micartl #3 + mica8 #2] Keep top/wrapper defaults separate so self-ref (DATA_W=DATA_W) overrides module default
     const scopeDefaults={};

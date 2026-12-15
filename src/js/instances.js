@@ -25,6 +25,9 @@ function deleteInstance(id,opts={}){
   for(const w of wrappers)w.instances.delete(id);
   delete instances[id];multiSelected.delete(id);
   if(selectedId===id)selectedId=null;
+  if(inst.moduleKey&&inst.moduleKey.startsWith('__user__::')&&!Object.values(instances).some(x=>x.moduleKey===inst.moduleKey)){
+    delete parser.modules[inst.moduleKey];
+  }
   rebuildWrapperHierarchy();
   renderAllInstances();renderAllConnectionsRaf();updateProps();logMsg(`Deleted instance: ${inst.instanceName}`);
 }
@@ -46,13 +49,13 @@ function duplicateInstance(id){
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
       inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
       // [audit P1-12] Clear output top: ties and _exposeTop on duplicates to prevent duplicate-driver top conflicts
-      for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&inst.getPort(pn)?.direction==='output'){delete inst._ties[pn];delete inst._tiesKind[pn];}}
+      for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&['output','interface'].includes(inst.getPort(pn)?.direction)){delete inst._ties[pn];delete inst._tiesKind[pn];}}
       inst._exposeTop={};
       inst._dstDefaultFill={...(src._dstDefaultFill||{})};
       inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
       inst._sliceTopTies={};
       for(const [pn,list] of Object.entries(src._sliceTopTies||{})){
-        if(inst.getPort(pn)?.direction==='output')continue;
+        if(['output','interface'].includes(inst.getPort(pn)?.direction))continue;
         if(Array.isArray(list))inst._sliceTopTies[pn]=list.map(x=>({...x}));
       }
       inst._userContent=src._userContent;
@@ -101,13 +104,13 @@ function duplicateInstance(id){
   inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];
   inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
-  for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&inst.getPort(pn)?.direction==='output'){delete inst._ties[pn];delete inst._tiesKind[pn];}}
+  for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&['output','interface'].includes(inst.getPort(pn)?.direction)){delete inst._ties[pn];delete inst._tiesKind[pn];}}
   inst._exposeTop={};
   inst._dstDefaultFill={...(src._dstDefaultFill||{})};
   inst._constSlices=JSON.parse(JSON.stringify(src._constSlices||{}));
   inst._sliceTopTies={};
   for(const [pn,list] of Object.entries(src._sliceTopTies||{})){
-    if(inst.getPort(pn)?.direction==='output')continue;
+    if(['output','interface'].includes(inst.getPort(pn)?.direction))continue;
     if(Array.isArray(list))inst._sliceTopTies[pn]=list.map(x=>({...x}));
   }
   inst._userContent=src._userContent;

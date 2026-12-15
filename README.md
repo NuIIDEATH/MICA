@@ -16,7 +16,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🖱️ Drag-and-Drop Instantiation** — Drag modules from the sidebar onto the canvas to instantiate them. Resize, reposition, and organize instances freely.
 
-- **🧠 Intelligent Auto-Grouping & Flattened Bus Slot Splitting** — Deterministic protocol recognition (AXI3/4/5, ACE5, APB, AHB, Wishbone, I2C, SPI, UART, SWD, etc.) with residual-signature bucketing, width/direction disambiguation, differential pair protection, 4-axis non-protocol grouping, and automatic/manual **virtual slot splitting** (`SLOT0..N-1`) for flattened N-port interconnect/crossbar buses (e.g. `S_COUNT*ADDR_WIDTH`) with `LSB`/`MSB` order toggle and slice-aware wiring.
+- **🧠 Intelligent Auto-Grouping & Flattened Bus Slot Splitting** — Deterministic protocol recognition (70 built-in protocols: AMBA AXI3/4/5, ACE/ACE5, CHI, APB/AHB, LTI, CXS; PIPE, UTMI+, ULPI, MDIO, XGMII/RGMII, MIPI-PPI/IPI, DPI; TileLink/TL-C, Avalon-MM/ST, OBI, Wishbone; UCIe RDI/FDI; DMA-DW/PL330, SRAM/SRAM-2P, DFI; I2C/I3C, SPI/QSPI/xSPI, SDIO/eMMC, UART, CAN, SWD, etc.) with residual-signature bucketing, width/direction disambiguation, differential pair protection, 4-axis non-protocol grouping, and automatic/manual **virtual slot splitting** (`SLOT0..N-1`) for flattened N-port interconnect/crossbar buses (e.g. `S_COUNT*ADDR_WIDTH`) with `LSB`/`MSB` order toggle and slice-aware wiring.
 
 - **⚡ One-Click Auto-Connect** — Unified `ConnectionMatcher` with hard gates, 1-to-N clock/reset broadcast, Hub/Crossbar topology bias, Dry-Run preview confirmation modal, and PBE online rule mining.
 
@@ -68,7 +68,7 @@ A lightweight, browser-based Verilog/SystemVerilog integration platform. Drag-an
 
 - **🔌 Multi-Select & Batch Operations** — Ctrl+click to select multiple instances or modules. Batch drag, auto-group, auto-connect.
 
-- **🤖 Declarative Kernel API (`window.MICA` v3.7) & Pure Node.js MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including `set_port_meta`, `connect_pattern`, `group_op(rename/clk/rst/split_slots)`, `expand_struct`, `tie_ports`, `set_const_slices`, `edit_wrapper`, `unpack_wrap`, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs` + `scripts/mica-kernel.mjs`) running on a **pure Node.js headless kernel by default** (zero browser/Playwright dependency, millisecond startup, native `.f` filelist loader & absolute-path export, optional `--open` / `--browser-cmd` live browser sync) exposing **9 tools**. Dormant with zero network activity when opened directly offline.
+- **🤖 Declarative Kernel API (`window.MICA` v3.7.1) & Pure Node.js MCP Server** — Built-in `window.MICA` API with deterministic candidate recall (`matchPreview`), atomic undoable `apply(ops, { dryRun })` transactions (including `set_port_meta`, `connect_pattern`, `edit_connection`, `group_op(rename/clk/rst/split_slots)`, `expand_struct`, `tie_ports`, `set_const_slices`, `edit_wrapper`, `delete_wrapper`, `unpack_wrap`, and SV interface expansion), and zero-dependency companion MCP server (`scripts/mica-mcp.mjs` + `scripts/mica-kernel.mjs`) running on a **pure Node.js headless kernel by default** (zero browser/Playwright dependency, millisecond startup, native `.f` filelist loader & two-tier `.f` filelist export (`self` default / `standalone`), optional `--open` / `--browser-cmd` live browser sync) exposing **9 tools**. Dormant with zero network activity when opened directly offline.
 
 - **🚀 Zero Dependencies** — Single-file HTML with pure JS recursive Sugiyama layered auto-layout. Everything inlined: Prism.js and fflate ZIP compression. Works offline after first load.
 
@@ -146,21 +146,22 @@ Mica ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mj
 | --- | --- |
 | `mica_status` | Check engine mode (`node-kernel` / `browser`), canvas counts, and error summary |
 | `mica_load_files` | Load local `.v`/`.sv`/`.vh`/`.svh`/`.h`/`.json` files or native `.f` filelists (`-f`, `+incdir+`, `+define+`, `$ENV`); supports `autoRebind`, `topOnly`, `headerOnly` (>2MB auto header-only) |
-| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config; supports `summaryOnly`, `limit` & `offset` pagination |
+| `mica_inspect` | Inspect loaded modules, instances, wrappers, `slotMeta`, top config; supports `summaryOnly`, `topOnly`, `limit` & `offset` pagination |
 | `mica_get_instance` | Inspect detailed ports, groups (`slotMeta`), `clockGroups`/`resetGroups`, `portOverrides`, ties, and connections; supports `summaryOnly`, `limit` & `offset` pagination |
 | `mica_match_preview` | Dry-run `ConnectionMatcher` (`high` / `medium` edges with `srcSlice`/`dstSlice` + scores/warnings) without mutating canvas |
-| `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `set_port_meta`, `auto_connect`, `connect`, `connect_pattern`, `connect_bus`, `tie`, `tie_ports`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `group_op` incl. `rename`/`clk`/`rst`/`split_slots`/`merge_slots`, `expand_interface`, `expand_struct`, `create_user_module`, `wrap`, `edit_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
+| `mica_apply` | Execute atomic, undoable batches (`instantiate`, `set_params`, `set_port_meta` & `group_op` with default module-level `syncPeers: true` / optional `false`, `auto_connect`, `connect`, `edit_connection`, `connect_pattern`, `connect_bus`, `tie`, `tie_ports` incl. `top:<sharedName>`, `set_const_slices`, `set_dst_fill`, `tie_group`, `promote_group_to_top`, `clear_group_conns`, `add_custom_protocol`, `expand_interface`, `expand_struct`, `create_user_module` auto-instantiating `u_<name>`, `wrap`, `edit_wrapper`, `delete_wrapper`, `unpack_wrap`, `set_top_config`, `layout`) |
 | `mica_lint` | Run full RTL/connectivity validation (incl. missing `` `include ``, parse warnings & slice bounds/overlap); supports `severity` (`blocking`/`all`), `limit` & `offset` pagination |
-| `mica_export` | Export `.sv` (unconnected inputs default to `.port() /* UNCONNECTED */`, optional `group` port order) / `.mica.json` / `.zip` + `extras` (`filelist` instantiated-only absolute paths, `connectivity`, `manifest`) |
-| `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json`, or save workspace (`includeSourceFiles: false` lightweight ref mode) |
+| `mica_export` | Export `.sv` (unconnected inputs default to `.port() /* UNCONNECTED */`, optional `group` port order) / `.mica.json` / `.zip` + `extras` (`filelist` with `filelistMode: "self"` default relative generated `.sv` only, or `"standalone"` with `+define+`/`+incdir+`/upstream RTL; `connectivity`; `manifest`) |
+| `mica_workspace` | Reset canvas (optionally `clearFiles: true`), load a saved `.mica.json`, or save workspace (`includeSourceFiles: false` ultra-lightweight ref mode with `incDirs`) |
 
 ### Recommended Agent Workflow
 
 1. `mica_load_files` → `mica_apply([{ op: "instantiate", ... }])` → `mica_inspect`
-2. `mica_apply([{ op: "auto_connect", categories: ["clkrst"] }])` to activate runtime CDC detection
-3. `mica_apply([{ op: "connect_bus" | "auto_connect", categories: ["protocol"] }])`
-4. `mica_match_preview` to inspect medium candidates & CDC/width warnings, then apply manual `connect` / `tie_group` / `promote_group_to_top` / `wrap` / `layout`
-5. `mica_lint` (confirm 0 blocking errors) → `mica_export`
+2. Audit & adjust metadata and grouping (`set_port_meta` / `group_op`, default module-level `syncPeers: true`)
+3. `mica_match_preview({ categories: ["clkrst"] })` → `auto_connect({ categories: ["clkrst"] })`
+4. Bus & rule wiring (`connect_bus` / `auto_connect({ categories: ["protocol"] })` / `connect_pattern` / `mica_match_preview`)
+5. `tie` / `tie_ports` / `tie_group` / `promote_group_to_top` / `wrap` / `layout`
+6. `mica_lint` (confirm 0 blocking errors) → `mica_export` (`filelistMode: "self"` default, or `"standalone"`)
 
 ## 📸 Screenshots
 

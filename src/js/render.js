@@ -256,7 +256,7 @@ function updateProps(){
   // Tie Values (check actual wires only) - skip for interface instances
   const isIf=!!parser.modules[inst.moduleKey]?.isInterface;
   if(!isIf){
-  const tieUncs=inst.ports.filter(p=>!wiredPorts.has(p.name)&&p.direction!=='output');
+  const tieUncs=inst.ports.filter(p=>!wiredPorts.has(p.name)&&!_hasSliceBinding(inst,p.name)&&p.direction!=='output');
   {const dp=inst.getDisplayPorts();const ord={};dp.forEach((p,i)=>ord[p.name]=i);tieUncs.sort((a,b)=>(ord[a.name]??999)-(ord[b.name]??999));}
   // Same-module instances for migration
   const sameMods=[];for(const [iid,i] of Object.entries(instances)){if(iid!=='inst'&&iid!==inst.id&&i.moduleKey===inst.moduleKey)sameMods.push(i);}
@@ -372,7 +372,7 @@ function updateProps(){
     h+=`<datalist id="mica-top-inputs">${[...topInputOpts].sort().map(n=>`<option value="${escHtml(n)}"></option>`).join('')}</datalist></div>`;
   }
   // Unconnected outputs
-  const uncOut=inst.ports.filter(p=>!wiredPorts.has(p.name)&&p.direction==='output');
+  const uncOut=inst.ports.filter(p=>!wiredPorts.has(p.name)&&!_hasSliceBinding(inst,p.name)&&p.direction==='output');
   {const dp=inst.getDisplayPorts();const ord={};dp.forEach((p,i)=>ord[p.name]=i);uncOut.sort((a,b)=>(ord[a.name]??999)-(ord[b.name]??999));}
   if(uncOut.length>0){
     h+='<div class="tie-section"><div style="display:flex;align-items:center;gap:4px"><label style="margin:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">↳ Float (unconnected out)</label>';
@@ -402,6 +402,7 @@ function updateProps(){
     }
     for(const p of uncOut){
       const tv=inst._ties[p.name]||'';
+      const expTopVal=inst._exposeTop?.[p.name]||'';
       let defTop=_topName(inst,p);
       if(usedTops2.has(defTop)){let n=1;while(usedTops2.has(defTop+'_'+n))n++;defTop+='_'+n;}
       const isFloat=tv==='float',isTop=tv.startsWith('top:');
@@ -413,13 +414,18 @@ function updateProps(){
       let tagO='';if(isClkO)tagO=`<br><span style="color:#666;font-size:9px"><span style="color:var(--port-clk);font-size:11px">◷</span> Clock</span>`;else if(isRstO)tagO=`<br><span style="color:#666;font-size:9px"><span style="color:var(--port-rst);font-size:11px">↺</span> Reset</span>`;
       else if(grpOut)tagO=`<br><span style="color:#666;font-size:9px">${getProtoIcon(grpOut)[0]} ${escHtml(grpOut.name)}</span>`;
       h+=`<div class="tie-row" data-signal="${escHtml(p.name)}">
-        <span style="flex:1;font-size:10px">${escHtml(p.name)}${p.width?' '+p.width:''}${(p.dimensions||[]).map(d=>'['+escHtml(d)+']').join('')}${tagO}</span>
-        <select style="width:48px;font-size:10px" onchange="setTieVal('${escHtml(p.name)}',this.value);updateProps();">
+        <span style="flex:1;font-size:10px">${escHtml(p.name)}${p.width?' '+p.width:''}${(p.dimensions||[]).map(d=>'['+escHtml(d)+']').join('')}${tagO}</span>`;
+      if(expTopVal){
+        h+=`<span style="font-size:9px;color:var(--accent);padding:1px 4px;border:1px solid var(--border);border-radius:3px" title="Expose to Top (Tee)">⊤ ${escHtml(expTopVal)}</span>
+          <button style="font-size:9px;padding:1px 5px;background:var(--bg2);color:var(--danger);border:1px solid var(--border);border-radius:3px;cursor:pointer" title="Clear Expose Top" onclick="if(typeof guardReadOnly==='function'&&guardReadOnly())return;saveSnapshot();delete instances['${inst.id}']._exposeTop['${escHtml(p.name)}'];scanErrors();updateProps();">✕</button>`;
+      }else{
+        h+=`<select style="width:48px;font-size:10px" onchange="setTieVal('${escHtml(p.name)}',this.value);updateProps();">
           <option value="">--</option><option value="float" ${isFloat?'selected':''}>float</option>
           <option value="top:${escHtml(topName)}" ${isTop?'selected':''}>top</option></select>`;
-      if(isTop)h+=`<input type="text" value="${escHtml(topName)}" style="width:120px;font-size:10px${topConflict?';border-color:var(--danger);background:rgba(224,108,117,.1)':''}" title="${topConflict||'Top-level port name'}" onchange="setTopName('${escHtml(p.name)}',this.value);updateProps();">`;
+        if(isTop)h+=`<input type="text" value="${escHtml(topName)}" style="width:120px;font-size:10px${topConflict?';border-color:var(--danger);background:rgba(224,108,117,.1)':''}" title="${topConflict||'Top-level port name'}" onchange="setTopName('${escHtml(p.name)}',this.value);updateProps();">`;
+      }
       h+=`</div>`;
-      if(topConflict)h+=`<div style="font-size:9px;color:var(--danger);padding:1px 0 2px 4px">${escHtml(topConflict)}</div>`;
+      if(!expTopVal&&topConflict)h+=`<div style="font-size:9px;color:var(--danger);padding:1px 0 2px 4px">${escHtml(topConflict)}</div>`;
     }
     h+='</div>';
   }
@@ -916,6 +922,8 @@ function batchRegexTie(mode,patternOverride){
   const pushTarget=(inst,p)=>{
     if(!inst||!p||p.direction==='interface')return;
     if(wiredByInst.get(inst.id)?.has(p.name))return;
+    const hasSl=(typeof _hasSliceBinding==='function')?_hasSliceBinding(inst,p.name):!!((inst?._constSlices?.[p.name]?.length>0)||(inst?._sliceTopTies?.[p.name]?.length>0));
+    if(mode!=='clear'&&(hasSl||!!inst._exposeTop?.[p.name]))return;
     const k=inst.id+'::'+p.name;
     if(seenKeys.has(k))return;
     seenKeys.add(k);
@@ -955,6 +963,7 @@ function batchRegexTie(mode,patternOverride){
   }
   saveSnapshot();
   let cnt=0;
+  const usedTopNames=mode==='top'&&(typeof _collectUsedTopNames==='function')?_collectUsedTopNames():null;
   for(const {inst,p} of targets){
     if(!inst._ties)inst._ties={};
     if(!inst._tiesKind)inst._tiesKind={};
@@ -967,7 +976,8 @@ function batchRegexTie(mode,patternOverride){
       if(p.direction!=='output')continue;
       inst._ties[p.name]='float';inst._tiesKind[p.name]='F';cnt++;
     }else if(mode==='top'){
-      inst._ties[p.name]='top:'+_topName(inst,p);inst._tiesKind[p.name]='T';cnt++;
+      const tn=(usedTopNames&&typeof _allocUniqueTopName==='function')?_allocUniqueTopName(inst,p,usedTopNames):_topName(inst,p);
+      inst._ties[p.name]='top:'+tn;inst._tiesKind[p.name]='T';cnt++;
     }
   }
   if(cnt===0&&typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
@@ -1122,7 +1132,7 @@ function _bpCollectUnconnList(ctx,colFilter,wiredMap,re){
     const wSet=wiredMap.get(iid)||new Set();
     for(const p of inst.ports){
       if(wSet.has(p.name))continue;
-      const hasTie=!!(inst._ties&&inst._ties[p.name]!==undefined&&inst._ties[p.name]!=='');
+      const hasTie=!!(inst._ties&&inst._ties[p.name]!==undefined&&inst._ties[p.name]!=='')||_hasSliceBinding(inst,p.name);
       if(!ctx._showTied&&hasTie)continue;
       if(re&&!re.test(p.name)&&!re.test(inst.instanceName+'.'+p.name))continue;
       out.push({instId:iid,instName:inst.instanceName,portName:p.name,port:p,hasTie});
@@ -1277,9 +1287,21 @@ function _bpAutoMatch(bEl){
   }
   const extDrivenInputs=new Set();
   for(const c of connections){
-    if(ctx._pendingDels.has(c.id)||c.dstSlice)continue;
+    if(ctx._pendingDels.has(c.id))continue;
     if(ctx.selSet.has(c.dstInst)&&instances[c.dstInst]?.getPort(c.dstPort)?.direction==='input'){
       extDrivenInputs.add(`${c.dstInst}|${c.dstPort}`);
+    }
+    if(ctx.selSet.has(c.srcInst)&&instances[c.srcInst]?.getPort(c.srcPort)?.direction==='input'){
+      extDrivenInputs.add(`${c.srcInst}|${c.srcPort}`);
+    }
+  }
+  for(const iid of ctx.selIds){
+    const inst=instances[iid];if(!inst)continue;
+    for(const [pn,list] of Object.entries(inst._constSlices||{})){
+      if(Array.isArray(list)&&list.length>0&&inst.getPort(pn)?.direction==='input')extDrivenInputs.add(`${iid}|${pn}`);
+    }
+    for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
+      if(Array.isArray(list)&&list.length>0&&inst.getPort(pn)?.direction==='input')extDrivenInputs.add(`${iid}|${pn}`);
     }
   }
   for(const a of ctx._pendingAdds){
@@ -1475,10 +1497,13 @@ function promoteGroupToTop(instId,grpName){
       cnt++;
     }
   }else{
+    const usedTopNames=(typeof _collectUsedTopNames==='function')?_collectUsedTopNames():null;
     for(const pn of g.portNames){
-      if(wired.has(pn))continue;
+      const hasSl=typeof _hasSliceBinding==='function'?_hasSliceBinding(inst,pn):!!((inst?._constSlices?.[pn]?.length>0)||(inst?._sliceTopTies?.[pn]?.length>0));
+      if(wired.has(pn)||hasSl||inst._exposeTop?.[pn])continue;
       const p=inst.getPort(pn);if(!p)continue;
-      inst._ties[pn]='top:'+_topName(inst,p);
+      const tn=(usedTopNames&&typeof _allocUniqueTopName==='function')?_allocUniqueTopName(inst,p,usedTopNames):_topName(inst,p);
+      inst._ties[pn]='top:'+tn;
       if(!inst._tiesKind)inst._tiesKind={};
       inst._tiesKind[pn]='T';
       cnt++;
@@ -1500,6 +1525,7 @@ function splitGroupSlotsUI(instId,grpName){
   saveSnapshot();
   inst.portGroups.splice(gIdx,1,...res.slotGroups);
   for(const pn of res.leftover){if(!inst.ungroupedPorts.includes(pn))inst.ungroupedPorts.push(pn);}
+  syncGroupsToSameModule(inst);
   renderAllInstances();updateProps();
   toast(`Split "${grpName}" into ${N} slots`,'success');
 }
@@ -1514,6 +1540,7 @@ function mergeGroupSlotsUI(instId,grpName){
   const merged={name:pk,role:g.role,protocol:g.protocol,family:g.family||null,origin:'user',locked:true,residualKey:g.residualKey||'',sigMap:{...(g.sigMap||{})},portNames:[...g.portNames]};
   inst.portGroups=inst.portGroups.filter(x=>x.slotMeta?.parentGroup!==pk);
   inst.portGroups.splice(firstIdx,0,merged);
+  syncGroupsToSameModule(inst);
   renderAllInstances();updateProps();
   toast(`Merged slots back into "${pk}"`,'success');
 }
@@ -1526,6 +1553,7 @@ function toggleSlotOrderUI(instId,grpName){
   saveSnapshot();
   for(const gr of inst.portGroups){if(gr.slotMeta?.parentGroup===pk)gr.slotMeta.order=nextOrder;}
   inst.invalidateMeta?.();
+  syncGroupsToSameModule(inst);
   renderAllInstances();updateProps();
   toast(`Switched "${pk}" slot order to ${nextOrder.toUpperCase()}`,'info');
 }
@@ -1567,7 +1595,8 @@ function tieGroupZero(instId,grpName){
     const wired=new Set();
     for(const c of connections){if(c.srcInst===instId)wired.add(c.srcPort);if(c.dstInst===instId)wired.add(c.dstPort);}
     for(const pn of g.portNames){
-      if(wired.has(pn))continue;
+      const hasSl=typeof _hasSliceBinding==='function'?_hasSliceBinding(inst,pn):!!((inst?._constSlices?.[pn]?.length>0)||(inst?._sliceTopTies?.[pn]?.length>0));
+      if(wired.has(pn)||hasSl)continue;
       const p=inst.getPort(pn);if(!p||p.direction!=='input')continue;
       setTieValNoUpdate(inst,p,'0');
       cnt++;
@@ -1578,6 +1607,7 @@ function tieGroupZero(instId,grpName){
   toast(`Tied ${cnt} input(s) in ${grpName} to 0`,'success');
 }
 function _setWrapperPortRename(wid,autoName,newName){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w)return;
   saveSnapshot();
   if(!w.portRenames)w.portRenames={};
@@ -1587,6 +1617,7 @@ function _setWrapperPortRename(wid,autoName,newName){
   renderWrappers();renderAllConnectionsRaf();updateProps();
 }
 function _addWrapperParam(wid){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w)return;
   saveSnapshot();
   if(!w.params)w.params=[];
@@ -1595,6 +1626,7 @@ function _addWrapperParam(wid){
   updateProps();
 }
 function _editWrapperParam(wid,idx,field,val){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w||!w.params?.[idx])return;
   saveSnapshot();
   w.params[idx][field]=String(val||'').trim();
@@ -1602,6 +1634,7 @@ function _editWrapperParam(wid,idx,field,val){
   updateProps();
 }
 function _delWrapperParam(wid,idx){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w||!w.params)return;
   saveSnapshot();
   w.params.splice(idx,1);
@@ -1609,6 +1642,7 @@ function _delWrapperParam(wid,idx){
   updateProps();
 }
 function _applyUserModTemplate(kind){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId||!instances[selectedId])return;
   const inst=instances[selectedId];
   const ins=inst.ports.filter(p=>p.direction==='input').map(p=>p.name);
@@ -1669,14 +1703,17 @@ function _quickFixSplice(cid){
   userModuleIdx++;
   const modName='adapter_'+userModuleIdx;
   const key='__user__::'+modName;
-  // [v3 #13] Resolve parameterized widths/dims before building adapter module & delegate body to _genUserContent
-  const rsp=typeof resolvePortForExport==='function'?resolvePortForExport(sp,si.getEvalParams()):sp;
-  const rdp=typeof resolvePortForExport==='function'?resolvePortForExport(dp,di.getEvalParams()):dp;
+  // [v3 #13 + micasoc2 P1-10] Resolve parameterized & sliced widths/dims before building adapter module
+  const spEp=si.getEvalParams(),dpEp=di.getEvalParams();
+  const rspRaw=typeof resolvePortForExport==='function'?resolvePortForExport(sp,spEp):sp;
+  const rdpRaw=typeof resolvePortForExport==='function'?resolvePortForExport(dp,dpEp):dp;
+  const rsp=(c.srcSlice&&typeof _slicePortShape==='function')?_slicePortShape(rspRaw,c.srcSlice,spEp):rspRaw;
+  const rdp=(c.dstSlice&&typeof _slicePortShape==='function')?_slicePortShape(rdpRaw,c.dstSlice,dpEp):rdpRaw;
   const modDef={
     name:modName,filename:'__user__',key,params:[],
     ports:[
-      {name:'din',direction:'input',width:rsp.width||'',dimensions:[...(rsp.dimensions||[])],type:rsp.type||''},
-      {name:'dout',direction:'output',width:rdp.width||'',dimensions:[...(rdp.dimensions||[])],type:rdp.type||''},
+      {name:'din',direction:'input',width:rsp.width||'',dimensions:[...(rsp.dimensions||[])],type:c.srcSlice?'':(rspRaw.type||'')},
+      {name:'dout',direction:'output',width:rdp.width||'',dimensions:[...(rdp.dimensions||[])],type:c.dstSlice?'':(rdpRaw.type||'')},
     ]
   };
   parser.modules[key]=modDef;
@@ -1686,8 +1723,8 @@ function _quickFixSplice(cid){
   // [mica3 P2] Leave _userContent undefined so _genUserContent(adp) dynamically honors confUserModTrunc/confUserModPad
   instances[adp.id]=adp;
   connections=connections.filter(x=>x.id!==cid);
-  addConnection(c.srcInst,c.srcPort,adp.id,'din',{skipSnapshot:true,fromAutoConnect:true});
-  addConnection(adp.id,'dout',c.dstInst,c.dstPort,{skipSnapshot:true,fromAutoConnect:true});
+  addConnection(c.srcInst,c.srcPort,adp.id,'din',{skipSnapshot:true,fromAutoConnect:true,srcSlice:c.srcSlice||null,invert:!!c.invert});
+  addConnection(adp.id,'dout',c.dstInst,c.dstPort,{skipSnapshot:true,fromAutoConnect:true,dstSlice:c.dstSlice||null});
   selectedConnId=null;selectedId=adp.id;
   refreshConnectionWarnings();
   if(typeof scanErrors==='function')scanErrors();
@@ -1696,6 +1733,7 @@ function _quickFixSplice(cid){
 }
 
 function renameWrapperInstance(value){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedWrapper)return;
   const next=String(value||'').trim();
   if(!next||next===selectedWrapper.instanceName)return;
@@ -1704,6 +1742,7 @@ function renameWrapperInstance(value){
   renderWrappers();updateProps();
 }
 function renameWrapperType(value){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedWrapper)return;
   const next=String(value||'').trim();
   if(!next||next===selectedWrapper.name)return;
@@ -1713,16 +1752,21 @@ function renameWrapperType(value){
   renderWrappers();updateProps();
 }
 function renameFromProp(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inp=document.getElementById('prop-inst-name');
   if(!inp)return;
   const inst=instances[selectedId];
-  if(!inst||inp.value===inst.instanceName)return;
+  const next=String(inp.value||'').trim();
+  if(!inst)return;
+  if(!next){inp.value=inst.instanceName;if(typeof toast==='function')toast('Instance name cannot be empty','error');return;}
+  if(next===inst.instanceName)return;
   saveSnapshot();
-  inst.instanceName=inp.value;
+  inst.instanceName=next;
   renderAllInstances();updateProps();
 }
 function renameUserModule(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inst=instances[selectedId],inp=document.getElementById('prop-mod-type');
   if(!inst||!inp||!inst.moduleKey.startsWith('__user__::'))return;
@@ -1738,6 +1782,7 @@ function renameUserModule(){
   refreshModuleList();renderAllInstances();updateProps();
 }
 function toggleModuleLock(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const inp=document.getElementById('prop-mod-type');if(!inp||!selectedId)return;
   const btn=document.getElementById('btn-mod-lock');
   // Use data attribute to track state (avoid emoji textContent issues)
@@ -1759,8 +1804,14 @@ function toggleModuleLock(){
     inst.clocks=inst.clocks.filter(n=>newPorts.has(n));
     inst.resets=inst.resets.filter(n=>newPorts.has(n));
     inst.ungroupedPorts=inst.ungroupedPorts.filter(n=>newPorts.has(n));
-    inst.clockGroups=inst.clockGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
-    inst.resetGroups=inst.resetGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
+    if(inst.clockGroups){
+      inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+      if(inst.clockGroups.length===0)inst.clockGroups=null;
+    }
+    if(inst.resetGroups){
+      inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+      if(inst.resetGroups.length===0)inst.resetGroups=null;
+    }
     const newTies={};for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}inst._ties=newTies;
     inst._tiesKind=Object.fromEntries(Object.entries(inst._tiesKind||{}).filter(([k])=>newPorts.has(k)));
     inst._exposeTop=Object.fromEntries(Object.entries(inst._exposeTop||{}).filter(([k])=>newPorts.has(k)));
@@ -1770,7 +1821,16 @@ function toggleModuleLock(){
     inst._portOverrides={};
     // Connection migration: skip for interface (handled separately)
     if(!mod.isInterface){
-      for(const c of connections.filter(c=>c.srcInst===selectedId||c.dstInst===selectedId)){const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];const srcOk=srcInst?(c.srcInst===selectedId?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;const dstOk=dstInst?(c.dstInst===selectedId?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;if(!srcOk||!dstOk)connections=connections.filter(x=>x.id!==c.id);}
+      for(const c of connections.filter(c=>c.srcInst===selectedId||c.dstInst===selectedId)){
+        const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];
+        const srcOk=srcInst?(c.srcInst===selectedId?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;
+        const dstOk=dstInst?(c.dstInst===selectedId?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;
+        if(!srcOk||!dstOk){
+          if(typeof selectedConnId!=='undefined'&&selectedConnId===c.id)selectedConnId=null;
+          connections=connections.filter(x=>x.id!==c.id);
+          if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
+        }
+      }
     }
     inst.moduleKey=newKey;    inst.moduleName=mod.name;
     inst.instanceName=inst._autoName(mod.name);
@@ -1860,21 +1920,22 @@ function checkModuleConflict(){
 }
 function _genUserContent(inst){
   function _score(a,b){
-    if(a===b)return 100;
+    const al=String(a||'').toLowerCase(),bl=String(b||'').toLowerCase();
+    if(al===bl)return 100;
     let s=0;
-    // Substring containment
-    if(a.includes(b))s+=Math.min(a.length,b.length)/Math.max(a.length,b.length)*35;
-    else if(b.includes(a))s+=Math.min(a.length,b.length)/Math.max(a.length,b.length)*30;
+    // Substring containment (case-insensitive)
+    if(al.includes(bl))s+=Math.min(al.length,bl.length)/Math.max(al.length,bl.length)*35;
+    else if(bl.includes(al))s+=Math.min(al.length,bl.length)/Math.max(al.length,bl.length)*30;
     // Common prefix
-    let cs=0;for(let i=0;i<Math.min(a.length,b.length);i++){if(a[i]===b[i])cs++;else break;}
-    s+=cs/Math.max(a.length,b.length)*20;
+    let cs=0;for(let i=0;i<Math.min(al.length,bl.length);i++){if(al[i]===bl[i])cs++;else break;}
+    s+=cs/Math.max(al.length,bl.length)*20;
     // Character overlap (how many of the same chars appear, weighted by frequency)
     const fa={},fb={};
-    for(const c of a)fa[c]=(fa[c]||0)+1;
-    for(const c of b)fb[c]=(fb[c]||0)+1;
+    for(const c of al)fa[c]=(fa[c]||0)+1;
+    for(const c of bl)fb[c]=(fb[c]||0)+1;
     let shared=0;
     for(const c in fa)shared+=Math.min(fa[c],fb[c]||0);
-    s+=shared/Math.max(a.length,b.length)*20;
+    s+=shared/Math.max(al.length,bl.length)*20;
     return s;
   }
   const inputs=inst.ports.filter(p=>p.direction==='input').map(p=>p.name);
@@ -1948,8 +2009,9 @@ function _genUserContent(inst){
   for(const p of ifs)vv+=`// interface ${p}\n`;
   return vv.trim();
 }
-function changeParam(n,v){if(selectedId){saveSnapshot();const inst=instances[selectedId];inst.params[n]=v;inst.invalidateMeta?.();renderAllInstances();updateProps();logMsg(`Param ${n}=${v}`);}}
+function changeParam(n,v){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(selectedId){saveSnapshot();const inst=instances[selectedId];inst.params[n]=v;inst.invalidateMeta?.();renderAllInstances();updateProps();logMsg(`Param ${n}=${v}`);}}
 function saveUserModuleContent(value){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inst=instances[selectedId];
   if(!inst||!inst.moduleKey.startsWith('__user__::'))return;
@@ -1991,15 +2053,22 @@ function _doAddUserPort(inst,name,dir,width){
   const mod=parser.modules[inst.moduleKey];if(mod)mod.ports.push({...port});
 }
 function removeUserPort(pname){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;const inst=instances[selectedId];
   if(!inst||!inst.moduleKey.startsWith('__user__::'))return;
   saveSnapshot();
   const peers=Object.values(instances).filter(peer=>peer.moduleKey===inst.moduleKey);
   const peerIds=new Set(peers.map(peer=>peer.id));
-  connections=connections.filter(c=>!(
-    (peerIds.has(c.srcInst)&&c.srcPort===pname)||
-    (peerIds.has(c.dstInst)&&c.dstPort===pname)
-  ));
+  const removedConns=[];
+  connections=connections.filter(c=>{
+    const hit=(peerIds.has(c.srcInst)&&c.srcPort===pname)||(peerIds.has(c.dstInst)&&c.dstPort===pname);
+    if(hit)removedConns.push(c);
+    return !hit;
+  });
+  for(const rc of removedConns){
+    if(typeof selectedConnId!=='undefined'&&selectedConnId===rc.id)selectedConnId=null;
+    if(rc.dstSlice&&!peerIds.has(rc.dstInst)&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);
+  }
   for(const peer of peers){
     peer.ports=peer.ports.filter(p=>p.name!==pname);
     peer.ungroupedPorts=peer.ungroupedPorts.filter(n=>n!==pname);
@@ -2014,6 +2083,9 @@ function removeUserPort(pname){
     if(peer._exposeTop)delete peer._exposeTop[pname];
     if(peer._dstDefaultFill)delete peer._dstDefaultFill[pname];
     if(peer._constSlices)delete peer._constSlices[pname];
+    if(peer._sliceTopTies)delete peer._sliceTopTies[pname];
+    if(peer._portOverrides)delete peer._portOverrides[pname];
+    delete peer._portMap;
   }
   const mod=parser.modules[inst.moduleKey];if(mod)mod.ports=mod.ports.filter(p=>p.name!==pname);
   syncUserModuleInstances(inst);
@@ -2021,6 +2093,7 @@ function removeUserPort(pname){
   renderAllInstances();updateProps();refreshModuleList();
 }
 function editUserPort(oldName,field,value,opts={}){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;const inst=instances[selectedId];
   if(!inst||!inst.moduleKey.startsWith('__user__::'))return;
   const port=inst.ports.find(p=>p.name===oldName);
@@ -2074,8 +2147,17 @@ function editUserPort(oldName,field,value,opts={}){
         peer._constSlices[newName]=peer._constSlices[oldName];
         delete peer._constSlices[oldName];
       }
+      if(peer._sliceTopTies&&Object.prototype.hasOwnProperty.call(peer._sliceTopTies,oldName)){
+        peer._sliceTopTies[newName]=peer._sliceTopTies[oldName];
+        delete peer._sliceTopTies[oldName];
+      }
+      if(peer._portOverrides&&Object.prototype.hasOwnProperty.call(peer._portOverrides,oldName)){
+        peer._portOverrides[newName]=peer._portOverrides[oldName];
+        delete peer._portOverrides[oldName];
+      }
       const peerPort=peer.getPort(oldName);
       if(peerPort)peerPort.name=newName;
+      delete peer._portMap;
     }
     const mod=parser.modules[inst.moduleKey];
     if(mod){const mp=mod.ports.find(p=>p.name===oldName);if(mp)mp.name=newName;}
@@ -2148,10 +2230,17 @@ function syncUserModuleInstances(source){
   }
 }
 function parseUserPortName(oldName,raw){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
-  const m=raw.match(/^(\w+)((?:\[[^\]]*\])*)$/);
-  if(!m)return;
+  const inst=instances[selectedId];if(!inst)return;
+  const m=String(raw||'').trim().match(/^(\w+)((?:\[[^\]]*\])*)$/);
+  if(!m){updateProps();return;}
   const newName=m[1];
+  if(!newName||(newName!==oldName&&inst.getPort(newName))){
+    if(newName&&newName!==oldName&&typeof toast==='function')toast(`Port "${newName}" already exists`,'error');
+    updateProps();
+    return;
+  }
   const dims=[];const re=/\[([^\]]*)\]/g;let dm;
   while((dm=re.exec(m[2]))!==null)if(dm[1])dims.push(dm[1]);
   saveSnapshot();
@@ -2191,13 +2280,21 @@ function parseUserPortTypeWidth(oldName,raw){
 }
 function autoGroupAll(preserveUserGroups=true){
   for(const [id,inst] of Object.entries(instances)){
+    const prevUi=new Map((inst.portGroups||[]).map(g=>[g.name,{_collapsed:g._collapsed,_open:g._open}]));
+    const defCol=(inst.ports||[]).length>120;
     const userGroups=preserveUserGroups
       ? inst.portGroups.filter(g=>g.locked||g._userCreated||g._roleUser).map(g=>({...g,portNames:[...g.portNames]}))
       : [];
     const locked=new Set(userGroups.flatMap(g=>g.portNames));
     const g=grouper.groupPortsProtocol(inst.ports.filter(p=>p.direction!=='interface'&&!locked.has(p.name)),{evalParams:inst.getEvalParams(),layoutStyle:inst.layoutStyle,portOverrides:inst._portOverrides});
     inst.portGroups=[
-      ...g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:[...x.portNames],...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(x=>x.portNames.length>=2),
+      ...g.groups.map(x=>{
+        const prev=prevUi.get(x.name);
+        const grp={name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:[...x.portNames],...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})};
+        grp._collapsed=prev&&prev._collapsed!==undefined?prev._collapsed:defCol;
+        if(prev&&prev._open!==undefined)grp._open=prev._open;
+        return grp;
+      }).filter(x=>x.portNames.length>=2),
       ...userGroups,
     ];
     inst.clocks=g.clocks.map(p=>p.name);
@@ -2229,28 +2326,71 @@ function autoGroupSelected(){
     // Insert before existing loose groups (those with _LOOSE suffix)
     const looseIdx=inst.portGroups.findIndex(g=>g.name.endsWith('_LOOSE'));
     const insertAt=looseIdx>=0?looseIdx:inst.portGroups.length;
-    inst.portGroups.splice(insertAt,0,...newGrps.filter(g=>g.portNames.length>=2));
+    const validNew=newGrps.filter(g=>g.portNames.length>=2);
+    inst.portGroups.splice(insertAt,0,...validNew);
+    const newlyTaken=new Set(validNew.flatMap(g=>g.portNames));
+    inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>!newlyTaken.has(n));
+    syncGroupsToSameModule(inst);
     count++;
   }
   confLooseGroups=prevLoose;
   renderAllInstances();updateProps();
   logMsg(`Auto-grouped ${count} instance(s)`);
 }
-// Apply group edits to all instances of the same module
-function syncGroupsToSameModule(srcInst){
-  for(const [id,inst] of Object.entries(instances)){
+// [v3.7.1 P2-11] Apply group/meta edits to siblings of the same module (preserving each card's _collapsed/_open) + persist module-level template
+function _saveModuleGroupTemplate(srcInst){
+  if(!srcInst?.moduleKey||typeof parser==='undefined'||!parser?.modules?.[srcInst.moduleKey])return;
+  const stripUi=g=>{const c=JSON.parse(JSON.stringify(g));delete c._collapsed;delete c._open;return c;};
+  parser.modules[srcInst.moduleKey]._savedGroupTemplate={
+    portSig:(srcInst.ports||[]).map(p=>p.name).sort().join('\0'),
+    portGroups:(srcInst.portGroups||[]).filter(g=>g.portNames.length>=2||g._userCreated||g._roleUser).map(stripUi),
+    clocks:[...(srcInst.clocks||[])],
+    resets:[...(srcInst.resets||[])],
+    ungroupedPorts:[...(srcInst.ungroupedPorts||[])],
+    clockGroups:srcInst.clockGroups?srcInst.clockGroups.map(stripUi):null,
+    resetGroups:srcInst.resetGroups?srcInst.resetGroups.map(stripUi):null,
+    _portOverrides:JSON.parse(JSON.stringify(srcInst._portOverrides||{})),
+  };
+}
+function syncGroupsToSameModule(srcInst,opts={}){
+  if(!srcInst)return [];
+  if(opts.syncPeers===false)return [];
+  _saveModuleGroupTemplate(srcInst);
+  const srcPortSig=(srcInst.ports||[]).map(p=>p.name).sort().join('\0');
+  const syncedNames=[];
+  for(const [id,inst] of Object.entries(instances||{})){
     if(inst.id===srcInst.id)continue;
     if(inst.moduleKey!==srcInst.moduleKey)continue;
-    inst.portGroups=JSON.parse(JSON.stringify(srcInst.portGroups)).filter(g=>g.portNames.length>=2||g._userCreated||g._roleUser);
-    inst.clocks=[...srcInst.clocks];inst.resets=[...srcInst.resets];
-    inst.ungroupedPorts=[...srcInst.ungroupedPorts];
-    inst.clockGroups=srcInst.clockGroups?JSON.parse(JSON.stringify(srcInst.clockGroups)):null;
-    inst.resetGroups=srcInst.resetGroups?JSON.parse(JSON.stringify(srcInst.resetGroups)):null;
+    if((inst.ports||[]).map(p=>p.name).sort().join('\0')!==srcPortSig)continue;
+    const prevGrpUi=new Map((inst.portGroups||[]).map(g=>[g.name,{_collapsed:g._collapsed,_open:g._open}]));
+    const prevClkUi=new Map((inst.clockGroups||[]).map(g=>[g.name,{_collapsed:g._collapsed,_open:g._open}]));
+    const prevRstUi=new Map((inst.resetGroups||[]).map(g=>[g.name,{_collapsed:g._collapsed,_open:g._open}]));
+    const restoreUi=(list,prevMap,defaultCollapsed)=>list.map(g=>{
+      const prev=prevMap.get(g.name);
+      if(prev){
+        if(prev._collapsed!==undefined)g._collapsed=prev._collapsed;else delete g._collapsed;
+        if(prev._open!==undefined)g._open=prev._open;else delete g._open;
+      }else{
+        g._collapsed=defaultCollapsed;
+        delete g._open;
+      }
+      return g;
+    });
+    const defCol=(inst.ports||[]).length>120;
+    const clonedGrps=JSON.parse(JSON.stringify(srcInst.portGroups||[])).filter(g=>g.portNames.length>=2||g._userCreated||g._roleUser);
+    inst.portGroups=restoreUi(clonedGrps,prevGrpUi,defCol);
+    inst.clocks=[...(srcInst.clocks||[])];inst.resets=[...(srcInst.resets||[])];
+    inst.ungroupedPorts=[...(srcInst.ungroupedPorts||[])];
+    inst.clockGroups=srcInst.clockGroups?restoreUi(JSON.parse(JSON.stringify(srcInst.clockGroups)),prevClkUi,!!inst._clkCollapsed):null;
+    inst.resetGroups=srcInst.resetGroups?restoreUi(JSON.parse(JSON.stringify(srcInst.resetGroups)),prevRstUi,!!inst._rstCollapsed):null;
     inst._portOverrides=JSON.parse(JSON.stringify(srcInst._portOverrides||{}));
     inst.invalidateMeta?.();
+    syncedNames.push(inst.instanceName);
   }
+  return syncedNames;
 }
 function addNewGroup(){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   saveSnapshot();
   const idx=instances[selectedId].portGroups.filter(g=>g._userCreated||g.origin==='user').length+1;
@@ -2305,6 +2445,7 @@ function togglePortActiveLow(instId,portName){
   if(typeof scanErrors==='function')scanErrors();
 }
 function addToGrp(gn,pn){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId||!pn)return;
   saveSnapshot();
   const inst=instances[selectedId];
@@ -2410,6 +2551,7 @@ function _onGroupDragUp(){
   updateProps();renderAllInstances();
 }
 function setGRole(gn,r){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   saveSnapshot();
   const inst=instances[selectedId];
@@ -2520,7 +2662,6 @@ function toggleInstanceGroups(instId){
     inst._rstCollapsed=anyExpanded;
     if(inst.resetGroups)for(const rg of inst.resetGroups)rg._collapsed=anyExpanded;
   }
-  syncGroupsToSameModule(inst);
   renderAllInstances();updateProps();
 }
 function addToClock(pn){
@@ -2595,51 +2736,104 @@ function rmFromReset(pn){
   updateProps();
   renderAllInstances();
 }
+function _collectUsedTopNames(){
+  const used=new Set();
+  for(const inst of Object.values(instances||{})){
+    for(const tv of Object.values(inst._ties||{})){
+      if(typeof tv==='string'&&tv.startsWith('top:'))used.add(tv.slice(4));
+    }
+    for(const en of Object.values(inst._exposeTop||{})){
+      if(en)used.add(en);
+    }
+    for(const list of Object.values(inst._sliceTopTies||{})){
+      if(Array.isArray(list))for(const st of list)if(st?.topName)used.add(st.topName);
+    }
+  }
+  return used;
+}
+function _allocUniqueTopName(inst,p,usedSet){
+  let base=_topName(inst,p);
+  if((p.direction==='output'||p.direction==='interface')&&usedSet.has(base)){
+    let k=1;
+    while(usedSet.has(base+'_'+k))k++;
+    base=base+'_'+k;
+  }
+  usedSet.add(base);
+  return base;
+}
 function _migrateTies(fromId){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const src=instances[fromId],dst=instances[selectedId];if(!src||!dst)return;
+  const dstWired=new Set();
+  for(const c of connections){
+    if(c.srcInst===dst.id)dstWired.add(c.srcPort);
+    if(c.dstInst===dst.id)dstWired.add(c.dstPort);
+  }
+  const usedTopNames=_collectUsedTopNames();
   saveSnapshot();let n=0;
   for(const [pn,v] of Object.entries(src._ties||{})){
     const p=dst.getPort(pn);if(!p||p.direction==='output')continue;
-    if(dst._ties[pn])continue; // skip already configured
-    dst._ties[pn]=v;n++;
+    if(dst._ties[pn]||dstWired.has(pn)||_hasSliceBinding(dst,pn))continue;
+    const mappedVal=(typeof v==='string'&&v.startsWith('top:')&&p.direction==='interface')
+      ?('top:'+_allocUniqueTopName(dst,p,usedTopNames)):v;
+    dst._ties[pn]=mappedVal;
+    if(src._tiesKind?.[pn]){
+      if(!dst._tiesKind)dst._tiesKind={};
+      dst._tiesKind[pn]=src._tiesKind[pn];
+    }
+    n++;
   }
-  if(src._tiesKind)for(const [pn,k] of Object.entries(src._tiesKind)){
-    const p=dst.getPort(pn);if(!p||p.direction==='output')continue;
-    if(dst._tiesKind&&dst._tiesKind[pn])continue; // skip already configured
-    if(!dst._tiesKind)dst._tiesKind={};dst._tiesKind[pn]=k;
-  }
+  if(n===0&&typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
   if(n===0)toast('No unconfigured ties to migrate','info');
   else toast(`Migrated ${n} tie(s) from ${src.instanceName}`,'success');
 }
 function _migrateFloats(fromId){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const src=instances[fromId],dst=instances[selectedId];if(!src||!dst)return;
+  const dstWired=new Set();
+  for(const c of connections){
+    if(c.srcInst===dst.id)dstWired.add(c.srcPort);
+    if(c.dstInst===dst.id)dstWired.add(c.dstPort);
+  }
+  const usedTopNames=_collectUsedTopNames();
   saveSnapshot();let n=0;
   for(const [pn,v] of Object.entries(src._ties||{})){
     const p=dst.getPort(pn);if(!p||p.direction!=='output')continue;
-    if(dst._ties[pn])continue; // skip already configured
-    dst._ties[pn]=v;n++;
+    if(dst._ties[pn]||dstWired.has(pn)||_hasSliceBinding(dst,pn)||dst._exposeTop?.[pn])continue;
+    dst._ties[pn]=(typeof v==='string'&&v.startsWith('top:'))?('top:'+_allocUniqueTopName(dst,p,usedTopNames)):v;
+    if(src._tiesKind?.[pn]){
+      if(!dst._tiesKind)dst._tiesKind={};
+      dst._tiesKind[pn]=src._tiesKind[pn];
+    }
+    n++;
   }
-  if(src._tiesKind)for(const [pn,k] of Object.entries(src._tiesKind)){
-    const p=dst.getPort(pn);if(!p||p.direction!=='output')continue;
-    if(dst._tiesKind&&dst._tiesKind[pn])continue; // skip already configured
-    if(!dst._tiesKind)dst._tiesKind={};dst._tiesKind[pn]=k;
-  }
+  if(n===0&&typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
   if(n===0)toast('No unconfigured floats to migrate','info');
   else toast(`Migrated ${n} float(s) from ${src.instanceName}`,'success');
 }
 function setTieVal(pn,v){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inst=instances[selectedId];
+  const clean=v===null||v===undefined?'':String(v).trim();
+  if(clean.startsWith('top:')&&!clean.slice(4).trim()){
+    if(typeof toast==='function')toast('Top port name cannot be empty','error');
+    updateProps();return;
+  }
+  if(clean&&inst._exposeTop?.[pn]){
+    if(typeof toast==='function')toast('Clear Expose Top on this port before setting a tie','error');
+    updateProps();return;
+  }
   saveSnapshot();
-  if(v===null||v===undefined||v===''){delete inst._ties[pn];if(inst._tiesKind)delete inst._tiesKind[pn];}
-  else{inst._ties[pn]=v;
+  if(!clean){delete inst._ties[pn];if(inst._tiesKind)delete inst._tiesKind[pn];}
+  else{inst._ties[pn]=clean;
     if(!inst._tiesKind)inst._tiesKind={};
-    if(v==='float')inst._tiesKind[pn]='F';
-    else if(v.startsWith('top:'))inst._tiesKind[pn]='T';
-    else if(v==="'0"||v.includes("'b0")||v.includes("'0}"))inst._tiesKind[pn]='0';
-    else if(v==="'1"||v.includes("'b1")||v.includes("'1}"))inst._tiesKind[pn]='1';
+    if(clean==='float')inst._tiesKind[pn]='F';
+    else if(clean.startsWith('top:'))inst._tiesKind[pn]='T';
+    else if(clean==="'0"||clean.includes("'b0")||clean.includes("'0}"))inst._tiesKind[pn]='0';
+    else if(clean==="'1"||clean.includes("'b1")||clean.includes("'1}"))inst._tiesKind[pn]='1';
     else if(inst._tiesKind[pn]==='U'){} // keep user
     else inst._tiesKind[pn]='?';
   }
@@ -2674,8 +2868,13 @@ function _topName(inst,p){
   return base;
 }
 function setTieKindSel(pn,idx,v){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inst=instances[selectedId];
+  if(idx!==0&&v&&inst._exposeTop?.[pn]){
+    if(typeof toast==='function')toast('Clear Expose Top on this port before setting a tie','error');
+    updateProps();return;
+  }
   saveSnapshot();
   if(!inst._tiesKind)inst._tiesKind={};
   const pDir=inst.ports.find(p=>p.name===pn)?.direction;
@@ -2687,10 +2886,16 @@ function setTieKindSel(pn,idx,v){
   updateProps();renderAllInstances();
 }
 function setTopName(pn,v){
+  if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   const inst=instances[selectedId];
+  const clean=String(v||'').trim();
+  if(!clean){
+    if(typeof toast==='function')toast('Top port name cannot be empty','error');
+    updateProps();return;
+  }
   const old=inst._ties[pn]||'';
-  if(old.startsWith('top:')&&old!=='top:'+v){saveSnapshot();inst._ties[pn]='top:'+v;}
+  if(old.startsWith('top:')&&old!=='top:'+clean){saveSnapshot();inst._ties[pn]='top:'+clean;}
   updateProps();renderAllInstances();
 }
 function _getTieFilterRegex(kind='in'){
@@ -2723,13 +2928,14 @@ function _finishBulkTie(inst,kind,renderConnections=false){
   updateProps();renderAllInstances();
   if(renderConnections)renderAllConnections();
 }
-function bulkTie0(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'0');}_finishBulkTie(inst,'in');}
-function bulkTie1(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'1');}_finishBulkTie(inst,'in');}
-function bulkFloat(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction==='output'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&_tieFiltered(p.name,'out')){inst._ties[p.name]='float';inst._tiesKind[p.name]='F';}}_finishBulkTie(inst,'out');}
-function bulkClearTies(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction!=='output'&&_tieFiltered(p.name,'in')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'in',true);}
-function bulkClearOut(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='output'&&_tieFiltered(p.name,'out')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'out');}
-function bulkTop(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();const cp=inst.getConnectedPorts();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction!=='output'&&p.direction!=='interface'&&!inst._ties[p.name]&&!cp.has(p.name)&&_tieFiltered(p.name,'in')){inst._ties[p.name]='top:'+_topName(inst,p);inst._tiesKind[p.name]='T';}}_finishBulkTie(inst,'in');}
-function bulkTopOut(){if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();const cp=inst.getConnectedPorts();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction==='output'&&!inst._ties[p.name]&&!cp.has(p.name)&&_tieFiltered(p.name,'out')){inst._ties[p.name]='top:'+_topName(inst,p);inst._tiesKind[p.name]='T';}}_finishBulkTie(inst,'out');}
+function _hasSliceBinding(inst,pn){return !!((inst?._constSlices?.[pn]?.length>0)||(inst?._sliceTopTies?.[pn]?.length>0));}
+function bulkTie0(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&!_hasSliceBinding(inst,p.name)&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'0');}_finishBulkTie(inst,'in');}
+function bulkTie1(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='input'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&!_hasSliceBinding(inst,p.name)&&_tieFiltered(p.name,'in'))setTieValNoUpdate(inst,p,'1');}_finishBulkTie(inst,'in');}
+function bulkFloat(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction==='output'&&!inst.getConnectedPorts().has(p.name)&&!inst._ties[p.name]&&!_hasSliceBinding(inst,p.name)&&!inst._exposeTop?.[p.name]&&_tieFiltered(p.name,'out')){inst._ties[p.name]='float';inst._tiesKind[p.name]='F';}}_finishBulkTie(inst,'out');}
+function bulkClearTies(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction!=='output'&&_tieFiltered(p.name,'in')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'in',true);}
+function bulkClearOut(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();for(const p of inst.ports){if(p.direction==='output'&&_tieFiltered(p.name,'out')){delete inst._ties[p.name];if(inst._tiesKind)delete inst._tiesKind[p.name];}}_finishBulkTie(inst,'out');}
+function bulkTop(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();const cp=inst.getConnectedPorts();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction!=='output'&&p.direction!=='interface'&&!inst._ties[p.name]&&!cp.has(p.name)&&!_hasSliceBinding(inst,p.name)&&_tieFiltered(p.name,'in')){inst._ties[p.name]='top:'+_topName(inst,p);inst._tiesKind[p.name]='T';}}_finishBulkTie(inst,'in');}
+function bulkTopOut(){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(!selectedId)return;const inst=instances[selectedId];saveSnapshot();const cp=inst.getConnectedPorts();const usedTopNames=_collectUsedTopNames();if(!inst._tiesKind)inst._tiesKind={};for(const p of inst.ports){if(p.direction==='output'&&!inst._ties[p.name]&&!cp.has(p.name)&&!_hasSliceBinding(inst,p.name)&&!inst._exposeTop?.[p.name]&&_tieFiltered(p.name,'out')){inst._ties[p.name]='top:'+_allocUniqueTopName(inst,p,usedTopNames);inst._tiesKind[p.name]='T';}}_finishBulkTie(inst,'out');}
 function setTieValNoUpdate(inst,p,val){
   const w=p.width||'';
   let tie0="1'b0",tie1="1'b1";
@@ -2811,15 +3017,15 @@ function renderTopPorts(){
   if(map.size===0){el.innerHTML='<span class="no-content">No top-level ports configured.</span>';return;}
   let rows='';
   for(const [tn,refs] of [...map.entries()].sort((a,b)=>a[0].localeCompare(b[0]))){
-    const outCnt=refs.filter(r=>r.dir==='output').length,inCnt=refs.filter(r=>r.dir==='input').length;
-    const conflict=outCnt>1||(outCnt>=1&&inCnt>=1);
+    const outCnt=refs.filter(r=>r.dir==='output').length,inCnt=refs.filter(r=>r.dir==='input').length,ioCnt=refs.filter(r=>r.dir==='inout').length;
+    const conflict=refs.length>1&&!(inCnt===refs.length||ioCnt===refs.length);
     const dirLabel=outCnt>0&&inCnt===0?'output':(inCnt>0&&outCnt===0?'input':refs[0].dir);
     const w=refs[0].width||'1b';
     const refLinks=refs.map(r=>`<span style="cursor:pointer;color:var(--accent);margin-right:6px" onclick="selectInstanceQuiet('${r.instId}');centerOnInstance('${r.instId}');flashPort('${r.instId}','${escHtml(r.portName)}');updateProps()">${escHtml(r.instName)}.${escHtml(r.portName)}${r.slice?escHtml(r.slice):''}${r.isExpose?' (tee)':''}</span>`).join('');
     rows+=`<tr${conflict?' style="background:rgba(224,108,117,.14)"':''}>
       <td>${escHtml(dirLabel)}</td>
       <td style="color:#888">${escHtml(w)}</td>
-      <td><input type="text" value="${escHtml(tn)}" style="width:150px;${conflict?'border-color:var(--danger)':''}" onchange="_renameTopPortGlobal('${escHtml(tn)}',this.value)"></td>
+      <td><input type="text" value="${escHtml(tn)}" style="width:150px;${conflict?'border-color:var(--danger)':''}" onchange="_renameTopPortGlobal('${_escJsAttr(tn)}',this.value)"></td>
       <td>${refLinks}${conflict?'<span style="color:var(--danger);font-size:9px">⚠ conflict</span>':''}</td>
     </tr>`;
   }
@@ -2977,6 +3183,11 @@ function _resolveExpr(expr,params){
         try{bVal=BigInt(prefix+digits);}catch(_){fail();}
         return {type:'num',value:bVal,litBits};
       }
+      const fillLit=rest.match(/^'([01])(?![\w$])/);
+      if(fillLit){
+        pos+=fillLit[0].length;
+        return {type:'num',value:fillLit[1]==='1'?1n:0n,litBits:1};
+      }
       const num=rest.match(/^\d[\d_]*(?:\.\d+)?/);
       if(num){
         pos+=num[0].length;
@@ -2985,7 +3196,7 @@ function _resolveExpr(expr,params){
       }
       const id=rest.match(/^[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)?/);
       if(id){pos+=id[0].length;return {type:'id',value:id[0]};}
-      for(const op of ['**','<<','>>','<=','>=','==','!=','&&','||','+:','-:']){
+      for(const op of ['===','!==','<<<','>>>','**','<<','>>','<=','>=','==','!=','&&','||','+:','-:']){
         if(rest.startsWith(op)){pos+=op.length;return {type:'op',value:op};}
       }
       if('+-*/%&|^~?:(),<>![]{}'.includes(rest[0])){pos++;return {type:'op',value:rest[0]};}
@@ -3067,10 +3278,10 @@ function _resolveExpr(expr,params){
     };
     parseEquality=()=>{
       let v=parseRelational();
-      while(token.type==='op'&&(token.value==='=='||token.value==='!=')){
+      while(token.type==='op'&&(token.value==='=='||token.value==='!='||token.value==='==='||token.value==='!==')){
         const op=token.value;token=readToken();const r=parseRelational();
         const eq=_isBig(v,r)?((typeof v==='bigint'||Number.isInteger(v))&&(typeof r==='bigint'||Number.isInteger(r))?_toBig(v)===_toBig(r):_toNum(v)===_toNum(r)):v===r;
-        v=(op==='=='?eq:!eq)?1n:0n;lastBits=null;
+        v=((op==='=='||op==='===')?eq:!eq)?1n:0n;lastBits=null;
       }
       return v;
     };
@@ -3086,10 +3297,10 @@ function _resolveExpr(expr,params){
     };
     parseShift=()=>{
       let v=parseAdd();
-      while(token.type==='op'&&(token.value==='<<'||token.value==='>>')){
+      while(token.type==='op'&&(token.value==='<<'||token.value==='>>'||token.value==='<<<'||token.value==='>>>')){
         const op=token.value;token=readToken();const r=_toBig(parseAdd());
         if(r<0n||r>4096n){if(suppressEval>0){v=0n;lastBits=null;continue;}fail();}
-        v=op==='<<'?(_toBig(v)<<r):(_toBig(v)>>r);lastBits=null;
+        v=(op==='<<'||op==='<<<')?(_toBig(v)<<r):(_toBig(v)>>r);lastBits=null;
       }
       return v;
     };
@@ -3291,10 +3502,14 @@ function _rangeBits(range,params){
 function portWidthBits(port,params){
   if(!port)return 1;
   const w=port.width||'';let bits=1;
-  if(port.type&&typeof parser!=='undefined'&&typeof parser.getStruct==='function'){
-    const st=parser.getStruct(port.type);
-    if(st){
-      if(typeof st.totalBits==='number'&&st.totalBits>0)bits=st.totalBits;
+  const _BUILTIN_TYPE_BITS={byte:8,shortint:16,int:32,integer:32,longint:64};
+  if(port.type){
+    const cleanT=String(port.type).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
+    if(_BUILTIN_TYPE_BITS[cleanT]){
+      bits=_BUILTIN_TYPE_BITS[cleanT];
+    }else if(cleanT){
+      const st=typeof parser!=='undefined'&&typeof parser.getStruct==='function'?parser.getStruct(cleanT):null;
+      if(st&&typeof st.totalBits==='number'&&st.totalBits>0)bits=st.totalBits;
       else return null;
     }
   }

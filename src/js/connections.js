@@ -1,7 +1,7 @@
 // ====== connections.js ======
 // ============================================================
 function addConnection(si,sp,di,dp,opts={}){
-  if(si===di&&sp===dp)return null;
+  if(si===di&&sp===dp&&(opts.srcSlice??null)===(opts.dstSlice??null))return null;
   // [v3 #2] Orient output -> input FIRST and keep siInst/diInst in sync before dedup & PBE learning
   let siInst=instances[si],diInst=instances[di];
   const spPort=siInst?.getPort(sp),dpPort=diInst?.getPort(dp);
@@ -11,7 +11,7 @@ function addConnection(si,sp,di,dp,opts={}){
     [siInst,diInst]=[diInst,siInst];
     [sSlice,dSlice]=[dSlice,sSlice];
   }
-  const isBidir=spPort?.direction===dpPort?.direction&&['inout','interface','input'].includes(spPort?.direction);
+  const isBidir=spPort?.direction===dpPort?.direction&&['inout','interface','input','output'].includes(spPort?.direction);
   const ex=connections.find(c=>
     (c.srcInst===si&&c.srcPort===sp&&c.dstInst===di&&c.dstPort===dp&&(c.srcSlice??null)===sSlice&&(c.dstSlice??null)===dSlice)||
     (isBidir&&c.srcInst===di&&c.srcPort===dp&&c.dstInst===si&&c.dstPort===sp&&(c.srcSlice??null)===dSlice&&(c.dstSlice??null)===sSlice)
@@ -34,14 +34,21 @@ function addConnection(si,sp,di,dp,opts={}){
   if(!opts.fromAutoConnect&&typeof matcher!=='undefined'&&matcher&&siInst&&diInst){
     matcher.learnConnection(siInst,sp,diInst,dp);
   }
-  // Clear ties on connected ports
-  for(const [instId,portName] of [[si,sp],[di,dp]]){
+  // Clear ties (and orphan slice bindings on full-port connections)
+  for(const [instId,portName,sl] of [[si,sp,sSlice],[di,dp,dSlice]]){
     const ii=instances[instId];if(!ii)continue;
     if(ii._ties)delete ii._ties[portName];
     if(ii._tiesKind)delete ii._tiesKind[portName];
+    if(!sl){
+      if(ii._constSlices)delete ii._constSlices[portName];
+      if(ii._sliceTopTies)delete ii._sliceTopTies[portName];
+      if(ii._dstDefaultFill)delete ii._dstDefaultFill[portName];
+    }
   }
   if(warn){
-    const reason=srcOut&&dstOut?'output→output':'input→input no driver';
+    const reason=(srcPort?.direction==='interface')!==(dstPort?.direction==='interface')
+      ?'interface↔signal mismatch'
+      :(srcOut&&dstOut?'output→output':'input→input no driver');
     toast(`⚠ ${sp}→${dp}: ${reason}`,'error',4000);
     logMsg(`WARNING: ${reason}: ${sp} → ${dp}`);
   }
@@ -75,6 +82,7 @@ function connectionShouldWarn(c){
   const sp=instances[c.srcInst]?.getPort(c.srcPort);
   const dp=instances[c.dstInst]?.getPort(c.dstPort);
   if(!sp||!dp)return false;
+  if((sp.direction==='interface')!==(dp.direction==='interface'))return true;
   if(['interface','inout'].includes(sp.direction)&&sp.direction===dp.direction)return false;
   if(sp.direction==='output'&&dp.direction==='output')return true;
   if(sp.direction==='input'&&dp.direction==='input')return !netHasOutput(c.srcInst,c.srcPort);
@@ -195,24 +203,37 @@ function renderPortSections(inst,dp,conn){
     }
     return conn.has(p.name)||!!inst._exposeTop?.[p.name]||(inst._constSlices?.[p.name]?.length>0)||(inst._sliceTopTies?.[p.name]?.length>0);
   };
-  let h='';let prevSec='';
+  let h='';let prevSec='';let hasClkSecHdr=false,hasRstSecHdr=false;
+  const _clkSecHdrHtml=()=>{
+    const collapsed=!filterQ&&inst._clkCollapsed;
+    return `<div class="port-section-divider group-header" data-section="clk">
+      <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
+      ⏱ Clock
+      <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all clock connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','clk')">⛓️‍💥</span></div>`;
+  };
+  const _rstSecHdrHtml=()=>{
+    const collapsed=!filterQ&&inst._rstCollapsed;
+    return `<div class="port-section-divider group-header" data-section="rst">
+      <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
+      🔄 Reset
+      <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all reset connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','rst')">⛓️‍💥</span></div>`;
+  };
   for(const p of dp){
     if(!p.name){
-      if(filterQ||wiredOnly)continue;
+      if(filterQ)continue;
       // Placeholder: render the section header but skip the port
       const sec=p.section;
-      if(sec==='clk'){
-        const collapsed=inst._clkCollapsed;
-        h+=`<div class="port-section-divider group-header" data-section="clk">
-          <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-          ⏱ Clock
-          <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all clock connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','clk')">⛓️‍💥</span></div>`;
-      }else if(sec==='rst'){
-        const collapsed=inst._rstCollapsed;
-        h+=`<div class="port-section-divider group-header" data-section="rst">
-          <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-          🔄 Reset
-          <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all reset connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','rst')">⛓️‍💥</span></div>`;
+      if(wiredOnly){
+        const secList=sec==='clk'?(inst.clocks||[]):(sec==='rst'?(inst.resets||[]):[]);
+        const hasWiredInSec=secList.some(pn=>{const sp=inst.getPort(pn);return sp&&_isPortWiredOrTied(sp);});
+        if(!hasWiredInSec)continue;
+      }
+      if(sec==='clk'&&!hasClkSecHdr){
+        h+=_clkSecHdrHtml();
+        hasClkSecHdr=true;
+      }else if(sec==='rst'&&!hasRstSecHdr){
+        h+=_rstSecHdrHtml();
+        hasRstSecHdr=true;
       }
       prevSec=p.section;continue;
     }
@@ -225,29 +246,27 @@ function renderPortSections(inst,dp,conn){
       else if(sec==='group'&&p.groupName)dividerKey='group_'+p.groupName;
       if(dividerKey!==prevSec){
         if(sec==='clk'){
-          const collapsed=!filterQ&&inst._clkCollapsed;
-          h+=`<div class="port-section-divider group-header" data-section="clk">
-            <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-            ⏱ Clock
-            <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all clock connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','clk')">⛓️‍💥</span></div>`;
+          if(!hasClkSecHdr){h+=_clkSecHdrHtml();hasClkSecHdr=true;}
         }else if(sec==='clk_grp'&&p.groupName){
-          const g=inst.clockGroups?.find(x=>x.name===p.groupName);
-          const collapsed=!filterQ&&g?._collapsed;
-          h+=`<div class="port-section-divider group-header" data-clk-group="${escHtml(p.groupName)}" style="padding-left:16px">
-            <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-            ⏱ ${escHtml(p.groupName)}</div>`;
+          if(!hasClkSecHdr&&!filterQ){h+=_clkSecHdrHtml();hasClkSecHdr=true;}
+          if(filterQ||!inst._clkCollapsed){
+            const g=inst.clockGroups?.find(x=>x.name===p.groupName);
+            const collapsed=!filterQ&&g?._collapsed;
+            h+=`<div class="port-section-divider group-header" data-clk-group="${escHtml(p.groupName)}" style="padding-left:16px">
+              <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
+              ⏱ ${escHtml(p.groupName)}</div>`;
+          }
         }else if(sec==='rst'){
-          const collapsed=!filterQ&&inst._rstCollapsed;
-          h+=`<div class="port-section-divider group-header" data-section="rst">
-            <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-            🔄 Reset
-            <span style="margin-left:auto;font-size:12px;color:var(--danger);cursor:pointer;padding:2px 8px" title="Clear all reset connections" onclick="event.stopPropagation();selectInstance('${inst.id}');clearSectionConns('${inst.id}','rst')">⛓️‍💥</span></div>`;
+          if(!hasRstSecHdr){h+=_rstSecHdrHtml();hasRstSecHdr=true;}
         }else if(sec==='rst_grp'&&p.groupName){
-          const g=inst.resetGroups?.find(x=>x.name===p.groupName);
-          const collapsed=!filterQ&&g?._collapsed;
-          h+=`<div class="port-section-divider group-header" data-rst-group="${escHtml(p.groupName)}" style="padding-left:16px">
-            <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
-            🔄 ${escHtml(p.groupName)}</div>`;
+          if(!hasRstSecHdr&&!filterQ){h+=_rstSecHdrHtml();hasRstSecHdr=true;}
+          if(filterQ||!inst._rstCollapsed){
+            const g=inst.resetGroups?.find(x=>x.name===p.groupName);
+            const collapsed=!filterQ&&g?._collapsed;
+            h+=`<div class="port-section-divider group-header" data-rst-group="${escHtml(p.groupName)}" style="padding-left:16px">
+              <span class="collapse-icon ${collapsed?'collapsed':''}" style="color:${collapsed?'#555':'var(--success)'}">${collapsed?'▶':'▼'}</span>
+              🔄 ${escHtml(p.groupName)}</div>`;
+          }
       }else if(sec==='group'&&p.groupName){
         const g=p._gidx!=null?inst.portGroups[p._gidx]:inst.portGroups.find(x=>x.name===p.groupName);
         const roleLbl=g?.role==='master'?'M':(g?.role==='slave'?'S':'Mon');
@@ -503,6 +522,15 @@ function _showGroupBusProps(label,si,sg,di,dg,conns){
     });
     _gpFilterConns();
     _gpAutoMatch();
+    if(typeof isReadOnlyView==='function'&&isReadOnlyView()){
+      bEl.querySelectorAll('button, input[type="checkbox"]').forEach(el=>{
+        const oc=el.getAttribute('onclick')||'';
+        if(oc.includes('centerOnInstance'))return;
+        el.disabled=true;
+        el.style.opacity='0.45';
+        el.style.pointerEvents='none';
+      });
+    }
   }
 function _gpFilterConns(){
     const bEl=document.getElementById('props-body');if(!bEl._gpCtx)return;
@@ -758,7 +786,8 @@ function _gpAutoMatch(){
         if(!prx.test(sn+','+dn))continue;
         if(activeSet.has(`${sn}${sSlice||''}|${dn}${dSlice||''}`))continue;
         // Also skip if already pending-delete (handled by recovery below)
-        if(_pairInPendingDel(sn,dn,ctx))continue;
+        if(_pairInPendingDel(sn,dn,ctx,sSlice,dSlice))continue;
+        if((sp.direction==='interface')!==(dp.direction==='interface'))continue;
         if(sp.direction==='output'&&dp.direction==='output')continue;
         if(sp.direction==='input'&&dp.direction==='input')continue;
         cands.push({id:'ac_'+sn+(sSlice||'')+'|'+dn+(dSlice||''),sn,dn,srcSlice:sSlice,dstSlice:dSlice,srcDir:sp.direction,dstDir:dp.direction});
@@ -787,10 +816,13 @@ function _gpPendingSet(){
     const bEl=document.getElementById('props-body');
     return bEl?._gpCtx?._pendingDels||new Set();
   }
-function _pairInPendingDel(sn,dn,ctx){
+function _pairInPendingDel(sn,dn,ctx,sSlice=null,dSlice=null){
     const pd=ctx._pendingDels||new Set();
+    const ns=sSlice||null,nd=dSlice||null;
     for(const c of ctx.conns){
-      if(pd.has(c.id)&&((c.srcPort===sn&&c.dstPort===dn)||(c.srcPort===dn&&c.dstPort===sn)))return true;
+      if(!pd.has(c.id))continue;
+      const cs=c.srcSlice||null,cd=c.dstSlice||null;
+      if((c.srcPort===sn&&c.dstPort===dn&&cs===ns&&cd===nd)||(c.srcPort===dn&&c.dstPort===sn&&cs===nd&&cd===ns))return true;
     }
     return false;
   }
@@ -847,7 +879,7 @@ function cacheInstancePortOffsets(inst,dom){
   const z=(typeof zoom==='number'&&zoom>0)?zoom:1;
   const card=dom.getBoundingClientRect();
   if(!card.width&&!card.height)return;
-  const ports={},groups={},sections={};
+  const ports={},groups={},sections={},clkGroups={},rstGroups={};
   dom.querySelectorAll('[data-port]').forEach(dot=>{
     const pn=dot.dataset.port;if(!pn)return;
     const r=dot.getBoundingClientRect();
@@ -876,7 +908,19 @@ function cacheInstancePortOffsets(inst,dom){
     if(!r.width&&!r.height)return;
     sections[sc]={cy:(r.top+r.height/2-card.top)/z};
   });
-  inst._portOffsets={ports,groups,sections,w:card.width/z,h:card.height/z};
+  dom.querySelectorAll('.group-header[data-clk-group]').forEach(hdr=>{
+    const gn=hdr.dataset.clkGroup;if(!gn)return;
+    const r=hdr.getBoundingClientRect();
+    if(!r.width&&!r.height)return;
+    clkGroups[gn]={cy:(r.top+r.height/2-card.top)/z};
+  });
+  dom.querySelectorAll('.group-header[data-rst-group]').forEach(hdr=>{
+    const gn=hdr.dataset.rstGroup;if(!gn)return;
+    const r=hdr.getBoundingClientRect();
+    if(!r.width&&!r.height)return;
+    rstGroups[gn]={cy:(r.top+r.height/2-card.top)/z};
+  });
+  inst._portOffsets={ports,groups,sections,clkGroups,rstGroups,w:card.width/z,h:card.height/z};
 }
 // [v3.6 3.2] Rounded orthogonal path builder (90-degree corners with quadratic Bezier radius r)
 function _buildRoundedOrthoPath(pts,r=6){
@@ -1309,20 +1353,33 @@ function renderAllConnections(){
       }
       const pObj=instObj.getPort(portName);
       const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
-      if(sec&&cache?.sections?.[sec]){
-        const x=side==='.side-right'?(instObj.x+cache.w-4):(instObj.x+4);
-        return {x,y:instObj.y+cache.sections[sec].cy};
+      const filterQ=String(instObj._portFilter||'').trim().toLowerCase();
+      const hasPortFilter=!!filterQ;
+      if(hasPortFilter&&!portName.toLowerCase().includes(filterQ))return null;
+      const secCollapsed=(sec==='clk'&&instObj._clkCollapsed&&!hasPortFilter)||(sec==='rst'&&instObj._rstCollapsed&&!hasPortFilter);
+      const subClkGrp=(!hasPortFilter&&sec==='clk'&&!instObj._clkCollapsed)?instObj.clockGroups?.find(g=>g._collapsed&&g.portNames?.includes(portName)):null;
+      const subRstGrp=(!hasPortFilter&&sec==='rst'&&!instObj._rstCollapsed)?instObj.resetGroups?.find(g=>g._collapsed&&g.portNames?.includes(portName)):null;
+      const edgeX=side==='.side-right'?(instObj.x+(cache?.w||220)-4):(instObj.x+4);
+      if(secCollapsed&&cache?.sections?.[sec]){
+        return {x:edgeX,y:instObj.y+cache.sections[sec].cy};
+      }
+      if(subClkGrp&&cache?.clkGroups?.[subClkGrp.name]){
+        return {x:edgeX,y:instObj.y+cache.clkGroups[subClkGrp.name].cy};
+      }
+      if(subRstGrp&&cache?.rstGroups?.[subRstGrp.name]){
+        return {x:edgeX,y:instObj.y+cache.rstGroups[subRstGrp.name].cy};
       }
       const dot=(sliceStr?dom.querySelector(`[data-port="${CSS.escape(portName)}"][data-slice="${CSS.escape(sliceStr)}"]${side}`):null)||dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
-      if(!dot)return null;
-      const r=dot.getBoundingClientRect();
-      if(r.width===0&&r.height===0){
-        const hdr=sec?dom.querySelector(`.group-header[data-section="${sec}"]`):null;
+      if(!dot){
+        const hdr=secCollapsed?dom.querySelector(`.group-header[data-section="${sec}"]`)
+          :(subClkGrp?dom.querySelector(`.group-header[data-clk-group="${CSS.escape(subClkGrp.name)}"]`)
+            :(subRstGrp?dom.querySelector(`.group-header[data-rst-group="${CSS.escape(subRstGrp.name)}"]`):null));
         if(!hdr)return null;
         const hr=hdr.getBoundingClientRect(),card=dom.getBoundingClientRect();
-        const x=side==='.side-right'?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
-        return {x,y:_toCvY(hr.top+hr.height/2)};
+        return {x:side==='.side-right'?(_toCvX(card.right)-4):(_toCvX(card.left)+4),y:_toCvY(hr.top+hr.height/2)};
       }
+      const r=dot.getBoundingClientRect();
+      if(r.width===0&&r.height===0)return null;
       return {x:_toCvX(r.left+r.width/2),y:_toCvY(r.top+r.height/2)};
     };
     const p1=resolveEnd(si,c.srcInst,c.srcPort,c.srcSlice||null,srcSide,sWrap,sg,sDom,true);
@@ -1392,8 +1449,14 @@ function renderAllConnections(){
       ay=_toCvY(r.top+r.height/2);
     }else{
       const instObj=instances[instId];
+      const filterQ=String(instObj?._portFilter||'').trim().toLowerCase();
+      if(filterQ&&!portName.toLowerCase().includes(filterQ))return;
       const cache=instObj?._portOffsets;
       const grpObj=portGroup(instId,portName);
+      const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
+      const secCollapsed=(sec==='clk'&&instObj?._clkCollapsed&&!filterQ)||(sec==='rst'&&instObj?._rstCollapsed&&!filterQ);
+      const subClkGrp=(!filterQ&&sec==='clk'&&!instObj?._clkCollapsed)?instObj?.clockGroups?.find(g=>g._collapsed&&g.portNames?.includes(portName)):null;
+      const subRstGrp=(!filterQ&&sec==='rst'&&!instObj?._rstCollapsed)?instObj?.resetGroups?.find(g=>g._collapsed&&g.portNames?.includes(portName)):null;
       if(_isGrpEffectivelyCollapsed(instId,grpObj)){
         const cg=cache?.groups?.[grpObj.name];
         if(cg){ax=dirSign>0?(instObj.x+cache.w-4):(instObj.x+4);ay=instObj.y+cg.cy;}
@@ -1413,17 +1476,25 @@ function renderAllConnections(){
           const dot=dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
           const r=dot?dot.getBoundingClientRect():null;
           if(!dot||(r.width===0&&r.height===0)){
-            const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
-            const hdr=(grpObj?dom.querySelector(`.group-header[data-group="${CSS.escape(grpObj.name)}"]`):null)
-              ||(sec?dom.querySelector(`.group-header[data-section="${sec}"]`):null)
-              ||dom.querySelector('.inst-header');
-            if(!hdr)return;
-            const hr=hdr.getBoundingClientRect();
-            const slotKey=`${instId}|${sec}|${dirSign}`;
+            if(!secCollapsed&&!subClkGrp&&!subRstGrp)return;
+            const subKey=subClkGrp?('cg:'+subClkGrp.name):(subRstGrp?('rg:'+subRstGrp.name):sec);
+            const cachedY=secCollapsed?cache?.sections?.[sec]?.cy
+              :(subClkGrp?cache?.clkGroups?.[subClkGrp.name]?.cy:(subRstGrp?cache?.rstGroups?.[subRstGrp.name]?.cy:null));
+            const slotKey=`${instId}|${subKey}|${dirSign}`;
             const slotIdx=collapsedSecStubSlots.get(slotKey)||0;
             collapsedSecStubSlots.set(slotKey,slotIdx+1);
-            ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
-            ay=_toCvY(hr.top+hr.height/2)+slotIdx*19;
+            if(cachedY!=null){
+              ax=dirSign>0?(instObj.x+(cache?.w||220)-4):(instObj.x+4);
+              ay=instObj.y+cachedY+slotIdx*19;
+            }else{
+              const hdr=secCollapsed?dom.querySelector(`.group-header[data-section="${sec}"]`)
+                :(subClkGrp?dom.querySelector(`.group-header[data-clk-group="${CSS.escape(subClkGrp.name)}"]`)
+                  :(subRstGrp?dom.querySelector(`.group-header[data-rst-group="${CSS.escape(subRstGrp.name)}"]`):null));
+              if(!hdr)return;
+              const hr=hdr.getBoundingClientRect();
+              ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
+              ay=_toCvY(hr.top+hr.height/2)+slotIdx*19;
+            }
           }else{
             ax=_toCvX(r.left+r.width/2);
             ay=_toCvY(r.top+r.height/2);

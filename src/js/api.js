@@ -40,7 +40,7 @@
 
   function _isBlockingError(e){
     const blockUnconn=typeof confUnconnInput!=='undefined'&&confUnconnInput==='block';
-    return e&&e.severity!=='warning'&&e.type!=='unconn-out'&&(blockUnconn||e.type!=='unconn-in');
+    return e&&e.severity!=='warning'&&e.type!=='unconn-out'&&(e.type==='unconn-if'||blockUnconn||e.type!=='unconn-in');
   }
 
   function _serializeError(e){
@@ -78,6 +78,13 @@
       if(c.dstInst===instId)s.add(c.dstPort);
     }
     return s;
+  }
+  function _isPortBound(inst,portName,wiredSet){
+    return wiredSet.has(portName)
+      ||!!(inst._ties&&inst._ties[portName])
+      ||!!(inst._exposeTop&&inst._exposeTop[portName])
+      ||(inst._constSlices?.[portName]?.length>0)
+      ||(inst._sliceTopTies?.[portName]?.length>0);
   }
 
   function _assertUniqueInstName(name,excludeId=null){
@@ -139,7 +146,7 @@
     ]);
     return {
       ok:true,
-      version:'3.7',
+      version:'3.7.1',
       readOnly:_isReadOnly(),
       topName:typeof confTopName!=='undefined'?confTopName:'soc_top',
       fileCount:files.size,
@@ -158,10 +165,11 @@
     const rollback=captureState({includeParser:true});
     const loadedFiles=[];
     const _fileOrder=(nm,txt)=>{
+      if(typeof _micaFileOrder==='function')return _micaFileOrder(nm,txt);
       if(/\.(?:vh|svh|h)$/i.test(nm))return 0;
       if(/\.json$/i.test(nm))return 4;
       const s=String(txt||'');
-      const hasDef=/^\s*`define\b/m.test(s)||/\bpackage\s+\w+/m.test(s);
+      const hasDef=/^\s*`define\b/m.test(s)||/^\s*package\s+\w+/m.test(s);
       const hasIf=/^\s*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
       const hasMod=/^\s*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
       if(hasDef&&!hasMod&&!hasIf)return 1;
@@ -225,37 +233,41 @@
 
   function _inspect(opts={}){
     const summaryOnly=!!opts?.summaryOnly;
+    const topOnly=!!opts?.topOnly;
     const limit=typeof opts?.limit==='number'&&opts.limit>0?Math.floor(opts.limit):null;
     const offset=typeof opts?.offset==='number'&&opts.offset>0?Math.floor(opts.offset):0;
     const errs=_collectStructuredErrors();
+    const hier=typeof parser.getModuleHierarchy==='function'?parser.getModuleHierarchy():new Map();
     const wrapDepth=w=>{let d=0,p=w.parent;const seen=new Set();while(p&&!seen.has(p)){seen.add(p);d++;const pw=(wrappers||[]).find(x=>x.id===p);if(!pw)break;p=pw.parent;}return d;};
     const wrapByInst=new Map();
     const sortedWraps=[...(wrappers||[])].sort((a,b)=>wrapDepth(a)-wrapDepth(b));
     for(const w of sortedWraps){
       for(const iid of w.instances||[])wrapByInst.set(iid,w.instanceName);
     }
-    const allMods=parser.getModules().map(m=>summaryOnly
-      ?{name:m.name,filename:m.filename,portCount:(m.ports||[]).length,isInterface:!!m.isInterface,isWrap:!!m.isWrap}
-      :{
-        name:m.name,
-        filename:m.filename,
-        portCount:(m.ports||[]).length,
-        isInterface:!!m.isInterface,
-        isWrap:!!m.isWrap,
-        hasWrapData:!!m.wrapData,
-        isUser:m.key.startsWith('__user__::'),
-        ...(m.isHeaderOnly?{isHeaderOnly:true}:{}),
-        params:(m.params||[]).filter(p=>!p.isLocal).map(p=>({name:p.name,default:p.default??p.value??''})),
-      });
+    const rawMods=topOnly?parser.getModules().filter(m=>!!hier.get(m.key)?.isTop):parser.getModules();
+    const allMods=rawMods.map(m=>{
+      const hm=hier.get(m.key);
+      return summaryOnly
+        ?{name:m.name,filename:m.filename,portCount:(m.ports||[]).length,isInterface:!!m.isInterface,isWrap:!!m.isWrap,...(hm?{isTop:!!hm.isTop}:{}) }
+        :{
+          name:m.name,
+          filename:m.filename,
+          portCount:(m.ports||[]).length,
+          isInterface:!!m.isInterface,
+          isWrap:!!m.isWrap,
+          hasWrapData:!!m.wrapData,
+          isUser:m.key.startsWith('__user__::'),
+          ...(hm?{isTop:!!hm.isTop}:{}),
+          ...(m.isHeaderOnly?{isHeaderOnly:true}:{}),
+          params:(m.params||[]).filter(p=>!p.isLocal).map(p=>({name:p.name,default:p.default??p.value??''})),
+        };
+    });
     const mods=allMods.slice(offset,limit?offset+limit:undefined);
     const allInsts=Object.values(instances||{}).map(inst=>{
       const wired=_wiredPortsFor(inst.id);
       let unconn=0;
       for(const p of inst.ports||[]){
-        const hasTie=!!(inst._ties&&inst._ties[p.name]);
-        const hasConst=!!(inst._constSlices?.[p.name]?.length);
-        const hasSliceTop=!!(inst._sliceTopTies?.[p.name]?.length);
-        if(!wired.has(p.name)&&!hasTie&&!hasConst&&!hasSliceTop)unconn++;
+        if(!_isPortBound(inst,p.name,wired))unconn++;
       }
       const _isSlotWired=(pn,sl)=>connections.some(c=>(c.srcInst===inst.id&&c.srcPort===pn&&(!c.srcSlice||c.srcSlice===sl))||(c.dstInst===inst.id&&c.dstPort===pn&&(!c.dstSlice||c.dstSlice===sl)));
       const portGroups=summaryOnly?undefined:(inst.portGroups||[]).map(g=>({
@@ -336,8 +348,11 @@
         if(!summaryOnly){
           for(const p of inst.ports||[]){
             const isWired=wired.has(p.name);
-            if(unconnectedOnly&&isWired)continue;
+            if(unconnectedOnly&&_isPortBound(inst,p.name,wired))continue;
             if(filterRe&&!filterRe.test(p.name))continue;
+            const cSlices=inst._constSlices?.[p.name];
+            const stTies=inst._sliceTopTies?.[p.name];
+            const dFill=inst._dstDefaultFill?.[p.name];
             allPorts.push({
               name:p.name,
               direction:p.direction,
@@ -353,6 +368,9 @@
               wired:isWired,
               tie:inst._ties?.[p.name]||null,
               exposeTop:inst._exposeTop?.[p.name]||null,
+              ...(Array.isArray(cSlices)&&cSlices.length?{constSlices:JSON.parse(JSON.stringify(cSlices))}:{}),
+              ...(Array.isArray(stTies)&&stTies.length?{sliceTopTies:JSON.parse(JSON.stringify(stTies))}:{}),
+              ...(dFill?{dstDefaultFill:dFill}:{}),
             });
           }
         }
@@ -426,7 +444,7 @@
         ?opts.instances.map(nm=>_findInstanceByName(nm))
         :Object.values(instances||{});
       if(instObjs.length<2)return {ok:false,error:'matchPreview requires at least 2 instances or a groupPair'};
-      const res=matcher.matchInstances(instObjs,{existingConns:connections});
+      const res=matcher.matchInstances(instObjs,{existingConns:connections,categories:opts?.categories});
       return {
         ok:true,
         hasHub:!!res.hasHub,
@@ -495,6 +513,22 @@
 
     const logs=[];
     const opResults=[];
+    const syncedOpsInBatch=new Set();
+    const _runPeerSync=(inst,syncPeersOpt,actionKeys=[])=>{
+      if(syncPeersOpt===false||typeof syncGroupsToSameModule!=='function')return '';
+      const synced=syncGroupsToSameModule(inst)||[];
+      if(synced.length){
+        const keys=Array.isArray(actionKeys)?actionKeys:(actionKeys?[actionKeys]:[]);
+        for(const sObj of Object.values(instances||{})){
+          if(sObj.id!==inst.id&&sObj.moduleKey===inst.moduleKey&&synced.includes(sObj.instanceName)){
+            for(const ak of keys)syncedOpsInBatch.add(`${sObj.id}::${ak}`);
+          }
+        }
+        return ` (synced to ${synced.length} sibling${synced.length>1?'s':''}: ${synced.join(', ')})`;
+      }
+      return '';
+    };
+    const _wasSyncedOp=(instId,ak)=>syncedOpsInBatch.has(`${instId}::${ak}`);
     let applied=0;
     try{
       for(let i=0;i<ops.length;i++){
@@ -511,6 +545,12 @@
               inst.instanceName=_assertUniqueInstName(op.name,inst.id);
             }
             if(op.params&&typeof op.params==='object'){
+              if(!mod.key.startsWith('__user__::')){
+                const validParamNames=new Set((mod.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
+                for(const k of Object.keys(op.params)){
+                  if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${mod.name}"`);
+                }
+              }
               for(const [k,v] of Object.entries(op.params))inst.params[k]=String(v);
               inst.invalidateMeta?.();
             }
@@ -540,6 +580,13 @@
               ?op.params
               :(typeof op.param==='string'&&op.param.trim()&&op.value!==undefined?{[op.param.trim()]:op.value}:null);
             if(!pMap)throw new Error('set_params requires params object (or param + value)');
+            if(!inst.moduleKey.startsWith('__user__::')){
+              const md=parser.getModule?.(inst.moduleKey);
+              const validParamNames=new Set((md?.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
+              for(const k of Object.keys(pMap)){
+                if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${inst.moduleName}"`);
+              }
+            }
             for(const [k,v] of Object.entries(pMap))inst.params[k]=String(v);
             inst.invalidateMeta?.();
             logs.push(`Updated params on ${inst.instanceName}`);
@@ -552,18 +599,89 @@
             const di=_findInstanceByName(d.instName);
             if(!si.getPort(s.memberName))throw new Error(`Port not found: ${op.src}`);
             if(!di.getPort(d.memberName))throw new Error(`Port not found: ${op.dst}`);
-            if(si.id===di.id&&s.memberName===d.memberName)throw new Error(`Cannot connect port to itself: ${op.src}`);
+            const normSrcSl=op.srcSlice?String(op.srcSlice).trim():null;
+            const normDstSl=op.dstSlice?String(op.dstSlice).trim():null;
+            if(si.id===di.id&&s.memberName===d.memberName&&normSrcSl===normDstSl)throw new Error(`Cannot connect port to itself: ${op.src}`);
             const _checkSlice=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
             if(op.srcSlice&&!_checkSlice(op.srcSlice))throw new Error(`Invalid srcSlice: ${op.srcSlice}`);
             if(op.dstSlice&&!_checkSlice(op.dstSlice))throw new Error(`Invalid dstSlice: ${op.dstSlice}`);
+            const existingConn=connections.find(c=>
+              (c.srcInst===si.id&&c.srcPort===s.memberName&&c.dstInst===di.id&&c.dstPort===d.memberName&&(c.srcSlice||null)===normSrcSl&&(c.dstSlice||null)===normDstSl)
+              ||(c.srcInst===di.id&&c.srcPort===d.memberName&&c.dstInst===si.id&&c.dstPort===s.memberName&&(c.srcSlice||null)===normDstSl&&(c.dstSlice||null)===normSrcSl)
+            );
+            if(existingConn){
+              const hasMod=(op.invert!==undefined)||(op.netName!==undefined);
+              if(hasMod){
+                if(op.invert!==undefined)existingConn.invert=!!op.invert;
+                if(op.netName!==undefined)existingConn.netName=op.netName?String(op.netName).trim():null;
+                logs.push(`Updated existing connection ${op.src} -> ${op.dst}`);
+              }else{
+                logs.push(`Already connected ${op.src} -> ${op.dst}`);
+              }
+              break;
+            }
             addConnection(si.id,s.memberName,di.id,d.memberName,{
               skipSnapshot:true,
-              srcSlice:op.srcSlice?String(op.srcSlice).trim():null,
-              dstSlice:op.dstSlice?String(op.dstSlice).trim():null,
+              srcSlice:normSrcSl,
+              dstSlice:normDstSl,
               invert:!!op.invert,
               netName:op.netName?String(op.netName).trim():null,
             });
             logs.push(`Connected ${op.src} -> ${op.dst}`);
+            break;
+          }
+          case 'edit_connection':{
+            const s=_parseTarget(op.src,'src');
+            const d=_parseTarget(op.dst,'dst');
+            const si=_findInstanceByName(s.instName);
+            const di=_findInstanceByName(d.instName);
+            const filterSrcSlice=op.srcSlice!==undefined;
+            const filterDstSlice=op.dstSlice!==undefined;
+            const sSl=(op.srcSlice!==undefined&&op.srcSlice!==null&&String(op.srcSlice).trim()!=='')?String(op.srcSlice).trim():null;
+            const dSl=(op.dstSlice!==undefined&&op.dstSlice!==null&&String(op.dstSlice).trim()!=='')?String(op.dstSlice).trim():null;
+            const conn=connections.find(c=>{
+              const fwd=c.srcInst===si.id&&c.srcPort===s.memberName&&c.dstInst===di.id&&c.dstPort===d.memberName
+                &&(!filterSrcSlice||(c.srcSlice||null)===sSl)&&(!filterDstSlice||(c.dstSlice||null)===dSl);
+              const rev=c.srcInst===di.id&&c.srcPort===d.memberName&&c.dstInst===si.id&&c.dstPort===s.memberName
+                &&(!filterSrcSlice||(c.dstSlice||null)===sSl)&&(!filterDstSlice||(c.srcSlice||null)===dSl);
+              return fwd||rev;
+            });
+            if(!conn)throw new Error(`Connection not found: ${op.src} -> ${op.dst}`);
+            const _checkSlice=str=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(str):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(str));
+            const samePortSelf=conn.srcInst===conn.dstInst&&conn.srcPort===conn.dstPort;
+            let isFwd=conn.srcInst===si.id&&conn.srcPort===s.memberName;
+            if(samePortSelf&&(filterSrcSlice||filterDstSlice)){
+              const fwdMatch=(!filterSrcSlice||(conn.srcSlice||null)===sSl)&&(!filterDstSlice||(conn.dstSlice||null)===dSl);
+              const revMatch=(!filterSrcSlice||(conn.dstSlice||null)===sSl)&&(!filterDstSlice||(conn.srcSlice||null)===dSl);
+              if(!fwdMatch&&revMatch)isFwd=false;
+            }
+            const prevDstSlice=conn.dstSlice||null;
+            let nextSrcSlice=conn.srcSlice||null;
+            let nextDstSlice=conn.dstSlice||null;
+            if(op.newSrcSlice!==undefined){
+              const ns=op.newSrcSlice?String(op.newSrcSlice).trim():null;
+              if(ns&&!_checkSlice(ns))throw new Error(`Invalid newSrcSlice: ${op.newSrcSlice}`);
+              if(isFwd)nextSrcSlice=ns; else nextDstSlice=ns;
+            }
+            if(op.newDstSlice!==undefined){
+              const nd=op.newDstSlice?String(op.newDstSlice).trim():null;
+              if(nd&&!_checkSlice(nd))throw new Error(`Invalid newDstSlice: ${op.newDstSlice}`);
+              if(isFwd)nextDstSlice=nd; else nextSrcSlice=nd;
+            }
+            if(conn.srcInst===conn.dstInst&&conn.srcPort===conn.dstPort&&nextSrcSlice===nextDstSlice){
+              throw new Error(`edit_connection would create self-loop on ${op.src}`);
+            }
+            const dupConn=connections.find(c=>c!==conn&&(
+              (c.srcInst===conn.srcInst&&c.srcPort===conn.srcPort&&c.dstInst===conn.dstInst&&c.dstPort===conn.dstPort&&(c.srcSlice||null)===nextSrcSlice&&(c.dstSlice||null)===nextDstSlice)||
+              (c.srcInst===conn.dstInst&&c.srcPort===conn.dstPort&&c.dstInst===conn.srcInst&&c.dstPort===conn.srcPort&&(c.srcSlice||null)===nextDstSlice&&(c.dstSlice||null)===nextSrcSlice)
+            ));
+            if(dupConn)throw new Error(`edit_connection would duplicate existing connection on ${op.src} -> ${op.dst}`);
+            conn.srcSlice=nextSrcSlice;
+            conn.dstSlice=nextDstSlice;
+            if(op.invert!==undefined)conn.invert=!!op.invert;
+            if(op.netName!==undefined)conn.netName=op.netName?String(op.netName).trim():null;
+            if(prevDstSlice&&!conn.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(conn.dstInst,conn.dstPort);
+            logs.push(`Edited connection ${op.src} -> ${op.dst}`);
             break;
           }
           case 'connect_bus':{
@@ -615,7 +733,7 @@
             const catSet=Array.isArray(op.categories)&&op.categories.length>0
               ?new Set(op.categories.map(c=>String(c).toLowerCase()))
               :null;
-            const res=matcher.matchInstances(targetList,{existingConns:connections,highThreshold:minScore});
+            const res=matcher.matchInstances(targetList,{existingConns:connections,highThreshold:minScore,categories:op.categories});
             const allEdges=[...(res.high||[]),...(res.medium||[])]
               .filter(e=>e.score>=minScore&&(!catSet||catSet.has((e.category||'ungrouped').toLowerCase())));
             const appliedDstInputs=new Set();
@@ -651,6 +769,10 @@
             const dParsed=op.dst?_parseTarget(op.dst,'dst'):null;
             const si=sParsed?_findInstanceByName(sParsed.instName):null;
             const di=dParsed?_findInstanceByName(dParsed.instName):null;
+            const hasSSl=op.srcSlice!==undefined&&op.srcSlice!==null&&String(op.srcSlice).trim()!=='';
+            const hasDSl=op.dstSlice!==undefined&&op.dstSlice!==null&&String(op.dstSlice).trim()!=='';
+            const sSl=hasSSl?String(op.srcSlice).trim():null;
+            const dSl=hasDSl?String(op.dstSlice).trim():null;
             const removed=[];
             const keep=[];
             for(const c of connections){
@@ -658,12 +780,17 @@
               if(op.netName){
                 match=(c.netName===op.netName);
               }else if(si&&di){
-                match=(c.srcInst===si.id&&c.srcPort===sParsed.memberName&&c.dstInst===di.id&&c.dstPort===dParsed.memberName)||
-                  (c.srcInst===di.id&&c.srcPort===dParsed.memberName&&c.dstInst===si.id&&c.dstPort===sParsed.memberName);
+                const fwd=c.srcInst===si.id&&c.srcPort===sParsed.memberName&&c.dstInst===di.id&&c.dstPort===dParsed.memberName
+                  &&(!hasSSl||(c.srcSlice||null)===sSl)&&(!hasDSl||(c.dstSlice||null)===dSl);
+                const rev=c.srcInst===di.id&&c.srcPort===dParsed.memberName&&c.dstInst===si.id&&c.dstPort===sParsed.memberName
+                  &&(!hasSSl||(c.dstSlice||null)===sSl)&&(!hasDSl||(c.srcSlice||null)===dSl);
+                match=fwd||rev;
               }else if(si){
-                match=(c.srcInst===si.id&&c.srcPort===sParsed.memberName)||(c.dstInst===si.id&&c.dstPort===sParsed.memberName);
+                match=(c.srcInst===si.id&&c.srcPort===sParsed.memberName&&(!hasSSl||(c.srcSlice||null)===sSl))
+                  ||(c.dstInst===si.id&&c.dstPort===sParsed.memberName&&(!hasSSl||(c.dstSlice||null)===sSl));
               }else if(di){
-                match=(c.srcInst===di.id&&c.srcPort===dParsed.memberName)||(c.dstInst===di.id&&c.dstPort===dParsed.memberName);
+                match=(c.srcInst===di.id&&c.srcPort===dParsed.memberName&&(!hasDSl||(c.srcSlice||null)===dSl))
+                  ||(c.dstInst===di.id&&c.dstPort===dParsed.memberName&&(!hasDSl||(c.dstSlice||null)===dSl));
               }
               if(match)removed.push(c);
               else keep.push(c);
@@ -688,22 +815,37 @@
               delete inst._ties[port.name];
               delete inst._tiesKind[port.name];
               logs.push(`Cleared tie on ${op.target}`);
-            }else if(val==='0'||val==='1'){
-              if(port.direction!=='input')throw new Error(`Cannot tie ${port.direction} port ${op.target} to ${val}`);
-              setTieValNoUpdate(inst,port,val);
-              logs.push(`Tied ${op.target} = ${val}`);
-            }else if(val==='float'){
-              if(port.direction==='input')throw new Error(`Cannot float input port ${op.target}`);
-              inst._ties[port.name]='float';inst._tiesKind[port.name]='F';
-              logs.push(`Floated ${op.target}`);
-            }else if(val.startsWith('top:')){
-              const tn=val.slice(4).trim();
-              if(!tn)throw new Error(`Top port name cannot be empty in "${val}"`);
-              inst._ties[port.name]='top:'+tn;inst._tiesKind[port.name]='T';
-              logs.push(`Promoted ${op.target} to top:${tn}`);
             }else{
-              inst._ties[port.name]=val;inst._tiesKind[port.name]='U';
-              logs.push(`Tied ${op.target} = ${val}`);
+              if(_wiredPortsFor(inst.id).has(port.name)){
+                throw new Error(`Port ${op.target} is already wired; disconnect it first${port.direction==='output'?' (or use expose_top for output tee)':''}`);
+              }
+              if(inst._exposeTop?.[port.name]){
+                throw new Error(`Port ${op.target} has expose_top "${inst._exposeTop[port.name]}"; clear expose_top before setting tie`);
+              }
+              if((inst._constSlices?.[port.name]?.length>0)||(inst._sliceTopTies?.[port.name]?.length>0)){
+                throw new Error(`Port ${op.target} has active slice bindings (_constSlices/_sliceTopTies); clear them before setting a full-port tie`);
+              }
+              if(val==='0'||val==='1'){
+                if(port.direction!=='input')throw new Error(`Cannot tie ${port.direction} port ${op.target} to ${val}`);
+                setTieValNoUpdate(inst,port,val);
+                logs.push(`Tied ${op.target} = ${val}`);
+              }else if(val==='float'){
+                if(port.direction!=='output')throw new Error(`Cannot float ${port.direction} port ${op.target} (output only)`);
+                inst._ties[port.name]='float';inst._tiesKind[port.name]='F';
+                logs.push(`Floated ${op.target}`);
+              }else if(val.startsWith('top:')){
+                const tn=val.slice(4).trim();
+                if(!tn)throw new Error(`Top port name cannot be empty in "${val}"`);
+                if(!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(tn))throw new Error(`Invalid SV top port identifier: "${tn}"`);
+                inst._ties[port.name]='top:'+tn;inst._tiesKind[port.name]='T';
+                logs.push(`Promoted ${op.target} to top:${tn}`);
+              }else{
+                if(port.direction!=='input'&&port.direction!=='inout'){
+                  throw new Error(`Cannot tie ${port.direction} port ${op.target} to custom expression "${val}"`);
+                }
+                inst._ties[port.name]=val;inst._tiesKind[port.name]='U';
+                logs.push(`Tied ${op.target} = ${val}`);
+              }
             }
             break;
           }
@@ -719,6 +861,10 @@
               logs.push(`Removed expose_top on ${op.target}`);
             }else{
               if(port.direction!=='output')throw new Error(`expose_top requires output port: ${op.target}`);
+              if(!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(tn))throw new Error(`Invalid SV top port identifier: "${tn}"`);
+              if(inst._ties?.[port.name]){
+                throw new Error(`Port ${op.target} already has tie "${inst._ties[port.name]}"; clear tie before setting expose_top`);
+              }
               inst._exposeTop[port.name]=tn;
               logs.push(`Exposed ${op.target} to top:${tn}`);
             }
@@ -793,38 +939,108 @@
               inst.portGroups=survivors;
               inst._subGroupClkRst?.();
             }
-            logs.push(`Updated port meta ${op.target} (${JSON.stringify(inst._portOverrides[port.name]||{})})`);
+            const sn=_runPeerSync(inst,op.syncPeers);
+            logs.push(`Updated port meta ${op.target} (${JSON.stringify(inst._portOverrides[port.name]||{})})${sn}`);
             break;
           }
           case 'connect_pattern':{
-            // [v3.7 4.4] Regex/template bulk port connection between two instances
+            // [v3.7 4.4 + v3.7.1 P2-13] Regex/template bulk port connection with usedInputs pre-check & skipped reporting
             const si=_findInstanceByName(op.srcInst);
             const di=_findInstanceByName(op.dstInst);
             const pat=String(op.srcPattern||'').trim();
             const tmpl=String(op.dstTemplate||'');
             if(!pat)throw new Error('connect_pattern requires non-empty srcPattern');
             const re=new RegExp(pat);
+            const usedInputs=new Set();
+            const slicedBaseInputs=new Set();
+            for(const c of connections){
+              const dObj=instances[c.dstInst],sObj=instances[c.srcInst];
+              if(dObj?.getPort(c.dstPort)?.direction==='input'){
+                const bk=`${c.dstInst}::${c.dstPort}`;
+                if(c.dstSlice){usedInputs.add(`${bk}::${c.dstSlice}`);slicedBaseInputs.add(bk);}
+                else usedInputs.add(bk);
+              }
+              if(sObj?.getPort(c.srcPort)?.direction==='input'){
+                const bk=`${c.srcInst}::${c.srcPort}`;
+                if(c.srcSlice){usedInputs.add(`${bk}::${c.srcSlice}`);slicedBaseInputs.add(bk);}
+                else usedInputs.add(bk);
+              }
+            }
+            for(const instObj of [si,di]){
+              for(const [pn,tv] of Object.entries(instObj._ties||{})){
+                if(tv&&instObj.getPort(pn)?.direction==='input')usedInputs.add(`${instObj.id}::${pn}`);
+              }
+              for(const [pn,list] of Object.entries(instObj._constSlices||{})){
+                if(instObj.getPort(pn)?.direction!=='input'||!Array.isArray(list))continue;
+                const bk=`${instObj.id}::${pn}`;
+                for(const cs of list)if(cs?.slice){usedInputs.add(`${bk}::${cs.slice}`);slicedBaseInputs.add(bk);}
+              }
+              for(const [pn,list] of Object.entries(instObj._sliceTopTies||{})){
+                if(instObj.getPort(pn)?.direction!=='input'||!Array.isArray(list))continue;
+                const bk=`${instObj.id}::${pn}`;
+                for(const st of list)if(st?.slice){usedInputs.add(`${bk}::${st.slice}`);slicedBaseInputs.add(bk);}
+              }
+            }
+            const isInputDriven=(instObj,portObj,sl)=>{
+              if(!portObj||portObj.direction!=='input')return false;
+              const base=`${instObj.id}::${portObj.name}`;
+              if(usedInputs.has(base))return true;
+              if(!sl&&slicedBaseInputs.has(base))return true;
+              if(sl&&usedInputs.has(`${base}::${sl}`))return true;
+              return false;
+            };
             const pairs=[];
+            const skipped=[];
             const beforeLen=connections.length;
+            const _checkSlice=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
+            const sSl=op.srcSlice?String(op.srcSlice).trim():null;
+            const dSl=op.dstSlice?String(op.dstSlice).trim():null;
+            if(sSl&&!_checkSlice(sSl))throw new Error(`Invalid srcSlice: ${op.srcSlice}`);
+            if(dSl&&!_checkSlice(dSl))throw new Error(`Invalid dstSlice: ${op.dstSlice}`);
             for(const sp of (si.ports||[])){
               if(!re.test(sp.name))continue;
               const dstNm=sp.name.replace(re,tmpl);
               const dp=di.getPort(dstNm);
               if(!dp)continue;
+              if(si.id===di.id&&sp.name===dp.name&&sSl===dSl){
+                skipped.push({src:`${si.instanceName}.${sp.name}`,dst:`${di.instanceName}.${dp.name}`,reason:'self_loop'});
+                continue;
+              }
+              const dirIncompatible=(sp.direction==='output'&&dp.direction==='output')
+                ||(sp.direction==='input'&&dp.direction==='input')
+                ||((sp.direction==='interface')!==(dp.direction==='interface'));
+              if(dirIncompatible){
+                skipped.push({src:`${si.instanceName}.${sp.name}`,dst:`${di.instanceName}.${dp.name}`,reason:'dir_mismatch'});
+                continue;
+              }
+              if(isInputDriven(di,dp,dSl)||isInputDriven(si,sp,sSl)){
+                skipped.push({src:`${si.instanceName}.${sp.name}`,dst:`${di.instanceName}.${dp.name}`,reason:'input_already_driven'});
+                continue;
+              }
               const prevLen=connections.length;
               addConnection(si.id,sp.name,di.id,dp.name,{
                 skipSnapshot:true,
-                srcSlice:op.srcSlice||null,
-                dstSlice:op.dstSlice||null,
+                srcSlice:sSl,
+                dstSlice:dSl,
                 invert:!!op.invert,
               });
               if(connections.length>prevLen){
                 pairs.push(`${si.instanceName}.${sp.name} -> ${di.instanceName}.${dp.name}`);
+                if(dp.direction==='input'){
+                  const bk=`${di.id}::${dp.name}`;
+                  if(dSl){usedInputs.add(`${bk}::${dSl}`);slicedBaseInputs.add(bk);}
+                  else usedInputs.add(bk);
+                }
+                if(sp.direction==='input'){
+                  const bk=`${si.id}::${sp.name}`;
+                  if(sSl){usedInputs.add(`${bk}::${sSl}`);slicedBaseInputs.add(bk);}
+                  else usedInputs.add(bk);
+                }
               }
             }
             const cnt=connections.length-beforeLen;
-            opResults.push({index:i,op:'connect_pattern',connected:cnt,pairs});
-            logs.push(`Pattern connected ${si.instanceName} -> ${di.instanceName} (${cnt} wire(s))`);
+            opResults.push({index:i,op:'connect_pattern',connected:cnt,pairs,skipped});
+            logs.push(`Pattern connected ${si.instanceName} -> ${di.instanceName} (${cnt} wire(s)${skipped.length?`, ${skipped.length} skipped`:''})`);
             break;
           }
           case 'group_op':{
@@ -863,7 +1079,7 @@
               inst.portGroups=survivors;
               for(const rem of toReturn)returnToBuckets(rem);
             };
-            // [v3.7 P2-03 + P1-07] Support clockGroups / resetGroups management when targetKind is clk or rst
+            // [v3.7 P2-03 + P1-07 + v3.7.1 P2-11] Support clockGroups / resetGroups management with default peer sync & batch idempotency
             if(targetKind==='clk'||targetKind==='rst'){
               const prop=targetKind==='clk'?'clockGroups':'resetGroups';
               const bucket=targetKind==='clk'?'clocks':'resets';
@@ -875,55 +1091,81 @@
                 if(!inst[bucket].includes(pn))inst[bucket].push(pn);
                 if(!inst._portOverrides)inst._portOverrides={};
                 inst._portOverrides[pn]={...(inst._portOverrides[pn]||{}),kind:targetKind};
-                inst.invalidateMeta?.();
               };
               if(action==='create'){
                 if(!gName)throw new Error(`group_op(create, ${targetKind}) requires group name`);
-                if(list.some(x=>x.name===gName))throw new Error(`Group "${gName}" already exists in ${prop}`);
+                const ak=`${targetKind}:create:${gName}`;
+                if(list.some(x=>x.name===gName)){
+                  if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ${targetKind} group ${inst.instanceName}.${gName} already created via sibling sync`);break;}
+                  throw new Error(`Group "${gName}" already exists in ${prop}`);
+                }
                 const pList=Array.isArray(op.ports)?op.ports.map(String):[];
                 for(const pn of pList){
                   if(!validPortSet.has(pn))throw new Error(`Port not found: ${inst.instanceName}.${pn}`);
                   moveToBucket(pn);
                   for(const og of list)og.portNames=og.portNames.filter(x=>x!==pn);
                 }
+                if(pList.length)inst.invalidateMeta?.();
                 dissolveSmallAutoGroups();
                 list.push({name:gName,portNames:[...new Set(pList)],_userCreated:true});
-                logs.push(`Created ${targetKind} group ${inst.instanceName}.${gName} (${pList.length} ports)`);
+                const sn=_runPeerSync(inst,op.syncPeers,ak);
+                logs.push(`Created ${targetKind} group ${inst.instanceName}.${gName} (${pList.length} ports)${sn}`);
               }else if(action==='rename'){
-                const g=list.find(x=>x.name===gName);
-                if(!g)throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
                 const nn=String(op.newName||'').trim();
                 if(!nn)throw new Error('group_op(rename) requires newName');
+                const ak=`${targetKind}:rename:${gName}->${nn}`;
+                const g=list.find(x=>x.name===gName);
+                if(!g){
+                  if(_wasSyncedOp(inst.id,ak)&&list.some(x=>x.name===nn)){logs.push(`Idempotent no-op: ${targetKind} group ${inst.instanceName}.${gName} already renamed to ${nn} via sibling sync`);break;}
+                  throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
+                }
                 if(nn!==gName&&list.some(x=>x.name===nn))throw new Error(`Group "${nn}" already exists in ${prop}`);
                 g.name=nn;
                 g._userCreated=true;
-                logs.push(`Renamed ${targetKind} group ${inst.instanceName}.${gName} -> ${nn}`);
+                const sn=_runPeerSync(inst,op.syncPeers,ak);
+                logs.push(`Renamed ${targetKind} group ${inst.instanceName}.${gName} -> ${nn}${sn}`);
               }else if(action==='add_ports'){
+                if(!Array.isArray(op.ports)||op.ports.length===0)throw new Error(`group_op(add_ports, ${targetKind}) requires non-empty ports array`);
+                const pSig=[...op.ports].map(String).sort().join(',');
+                const ak=`${targetKind}:add_ports:${gName}:${pSig}`;
                 const g=list.find(x=>x.name===gName);
                 if(!g)throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
-                for(const rawP of (op.ports||[])){
+                if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ${targetKind} group ${inst.instanceName}.${gName} ports already added via sibling sync`);break;}
+                for(const rawP of op.ports){
                   const pn=String(rawP);
                   if(!validPortSet.has(pn))throw new Error(`Port not found: ${inst.instanceName}.${pn}`);
                   moveToBucket(pn);
                   for(const og of list)og.portNames=og.portNames.filter(x=>x!==pn);
-                  g.portNames.push(pn);
+                  if(!g.portNames.includes(pn))g.portNames.push(pn);
                 }
+                inst.invalidateMeta?.();
                 dissolveSmallAutoGroups();
                 g._userCreated=true;
-                logs.push(`Added ports to ${targetKind} group ${inst.instanceName}.${gName}`);
+                const sn=_runPeerSync(inst,op.syncPeers,ak);
+                logs.push(`Added ports to ${targetKind} group ${inst.instanceName}.${gName}${sn}`);
               }else if(action==='remove_ports'){
+                if(!Array.isArray(op.ports)||op.ports.length===0)throw new Error(`group_op(remove_ports, ${targetKind}) requires non-empty ports array`);
+                const pSig=[...op.ports].map(String).sort().join(',');
+                const ak=`${targetKind}:remove_ports:${gName}:${pSig}`;
                 const g=list.find(x=>x.name===gName);
                 if(!g)throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
-                const rm=new Set((op.ports||[]).map(String));
+                if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ${targetKind} group ${inst.instanceName}.${gName} ports already removed via sibling sync`);break;}
+                const rm=new Set(op.ports.map(String));
                 g.portNames=g.portNames.filter(x=>!rm.has(x));
                 g._userCreated=true;
-                logs.push(`Removed ports from ${targetKind} group ${inst.instanceName}.${gName}`);
+                const sn=_runPeerSync(inst,op.syncPeers,ak);
+                logs.push(`Removed ports from ${targetKind} group ${inst.instanceName}.${gName}${sn}`);
               }else if(action==='delete'){
+                const ak=`${targetKind}:delete:${gName}`;
                 const idx=list.findIndex(x=>x.name===gName);
-                if(idx<0)throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
+                if(idx<0){
+                  if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ${targetKind} group ${inst.instanceName}.${gName} already deleted via sibling sync`);break;}
+                  throw new Error(`${targetKind} group not found: ${inst.instanceName}.${gName}`);
+                }
                 list.splice(idx,1);
                 if(list.length===0)inst[prop]=null;
-                logs.push(`Deleted ${targetKind} group ${inst.instanceName}.${gName}`);
+                const sn=_runPeerSync(inst,op.syncPeers,ak);
+                logs.push(`Deleted ${targetKind} group ${inst.instanceName}.${gName}${sn}`);
               }else{
                 throw new Error(`Unsupported group_op action "${action}" for targetKind="${targetKind}"`);
               }
@@ -949,22 +1191,28 @@
                 inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>!newlyTaken.has(n));
                 addedGrps=validNew.length;
               }
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Auto-grouped ${inst.instanceName} (+${addedGrps} heuristic group(s))`);
+              const sn=_runPeerSync(inst,op.syncPeers,'port:auto_group');
+              logs.push(`Auto-grouped ${inst.instanceName} (+${addedGrps} heuristic group(s))${sn}`);
             }else if(action==='set_role'){
               const gName=String(op.group||'').trim();
               const g=(inst.portGroups||[]).find(x=>x.name===gName);
               if(!g)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               const role=op.role===null||op.role===undefined?'':String(op.role).trim().toLowerCase();
               if(role&&!['master','slave','monitor'].includes(role))throw new Error(`Invalid role "${role}" (expected master, slave, monitor, or empty)`);
+              const ak=`port:set_role:${gName}=${role||''}`;
+              if(_wasSyncedOp(inst.id,ak)&&g.role===(role||null)){logs.push(`Idempotent no-op: ${inst.instanceName}.${gName} role already ${role||'auto'} via sibling sync`);break;}
               g.role=role||null;
               g._roleUser=!!role;
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Set role ${inst.instanceName}.${gName} = ${role||'auto'}`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Set role ${inst.instanceName}.${gName} = ${role||'auto'}${sn}`);
             }else if(action==='create'){
               const gName=String(op.group||'').trim();
               if(!gName)throw new Error('group_op(create) requires group name');
-              if((inst.portGroups||[]).some(x=>x.name===gName))throw new Error(`Group "${gName}" already exists on ${inst.instanceName}`);
+              const ak=`port:create:${gName}`;
+              if((inst.portGroups||[]).some(x=>x.name===gName)){
+                if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: group ${inst.instanceName}.${gName} already exists via sibling sync`);break;}
+                throw new Error(`Group "${gName}" already exists on ${inst.instanceName}`);
+              }
               const role=op.role?String(op.role).trim().toLowerCase():null;
               if(role&&!['master','slave','monitor'].includes(role))throw new Error(`Invalid role "${role}"`);
               const proto=op.protocol?String(op.protocol).trim():null;
@@ -977,24 +1225,31 @@
               dissolveSmallAutoGroups();
               inst.portGroups.push({name:gName,role,protocol:proto,family:fam,origin:'user',locked:true,portNames:[...new Set(pList)],_open:true,_userCreated:true,_roleUser:!!role});
               inst._subGroupClkRst?.();
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Created group ${inst.instanceName}.${gName} (${pList.length} ports${proto?`, protocol=${proto}`:''})`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Created group ${inst.instanceName}.${gName} (${pList.length} ports${proto?`, protocol=${proto}`:''})${sn}`);
             }else if(action==='rename'){
               const gName=String(op.group||'').trim();
-              const g=(inst.portGroups||[]).find(x=>x.name===gName);
-              if(!g)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               const nn=String(op.newName||'').trim();
               if(!nn)throw new Error('group_op(rename) requires newName');
+              const ak=`port:rename:${gName}->${nn}`;
+              const g=(inst.portGroups||[]).find(x=>x.name===gName);
+              if(!g){
+                if(_wasSyncedOp(inst.id,ak)&&(inst.portGroups||[]).some(x=>x.name===nn)){logs.push(`Idempotent no-op: group ${inst.instanceName}.${gName} already renamed to ${nn} via sibling sync`);break;}
+                throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
+              }
               if(nn!==gName&&(inst.portGroups||[]).some(x=>x.name===nn))throw new Error(`Group "${nn}" already exists on ${inst.instanceName}`);
               g.name=nn;
               g.locked=true;
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Renamed group ${inst.instanceName}.${gName} -> ${nn}`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Renamed group ${inst.instanceName}.${gName} -> ${nn}${sn}`);
             }else if(action==='add_ports'){
               const gName=String(op.group||'').trim();
               const g=(inst.portGroups||[]).find(x=>x.name===gName);
               if(!g)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               if(!Array.isArray(op.ports)||op.ports.length===0)throw new Error('group_op(add_ports) requires non-empty ports array');
+              const pSig=[...op.ports].map(String).sort().join(',');
+              const ak=`port:add_ports:${gName}:${pSig}`;
+              if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ports already added to ${inst.instanceName}.${gName} via sibling sync`);break;}
               for(const rawP of op.ports){
                 const pn=String(rawP);
                 if(!validPortSet.has(pn))throw new Error(`Port not found: ${inst.instanceName}.${pn}`);
@@ -1004,60 +1259,81 @@
               g.locked=true;
               dissolveSmallAutoGroups();
               inst._subGroupClkRst?.();
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Added ${op.ports.length} port(s) to ${inst.instanceName}.${gName}`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Added ${op.ports.length} port(s) to ${inst.instanceName}.${gName}${sn}`);
             }else if(action==='remove_ports'){
               const gName=String(op.group||'').trim();
-              const g=(inst.portGroups||[]).find(x=>x.name===gName);
-              if(!g)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               if(!Array.isArray(op.ports)||op.ports.length===0)throw new Error('group_op(remove_ports) requires non-empty ports array');
+              const pSig=[...op.ports].map(String).sort().join(',');
+              const ak=`port:remove_ports:${gName}:${pSig}`;
+              const g=(inst.portGroups||[]).find(x=>x.name===gName);
+              if(!g){
+                if(_wasSyncedOp(inst.id,`port:dissolved:${gName}`)){logs.push(`Idempotent no-op: group ${inst.instanceName}.${gName} already dissolved via sibling sync`);break;}
+                throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
+              }
+              if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: ports already removed from ${inst.instanceName}.${gName} via sibling sync`);break;}
               const existingSet=new Set(g.portNames||[]);
               const rmSet=new Set(op.ports.map(String).filter(pn=>existingSet.has(pn)));
               g.portNames=g.portNames.filter(n=>!rmSet.has(n));
               for(const pn of rmSet)returnToBuckets(pn);
+              let dissolved=false;
               if(g.portNames.length<2&&!g._userCreated&&g.origin!=='user'){
                 const remPorts=[...g.portNames];
                 const gIdx=inst.portGroups.indexOf(g);
                 if(gIdx>=0)inst.portGroups.splice(gIdx,1);
                 for(const rem of remPorts)returnToBuckets(rem);
+                dissolved=true;
               }else{
                 g.locked=true;
               }
               inst._subGroupClkRst?.();
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Removed ${rmSet.size} port(s) from ${inst.instanceName}.${gName}`);
+              const sn=_runPeerSync(inst,op.syncPeers,dissolved?[ak,`port:dissolved:${gName}`]:ak);
+              logs.push(`Removed ${rmSet.size} port(s) from ${inst.instanceName}.${gName}${sn}`);
             }else if(action==='split_slots'){
               const gName=String(op.group||'').trim();
-              const gIdx=(inst.portGroups||[]).findIndex(x=>x.name===gName);
-              if(gIdx<0)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               const N=Number(op.slotCount||0);
-              if(!Number.isInteger(N)||N<2)throw new Error('group_op(split_slots) requires integer slotCount >= 2');
               const order=op.order==='msb'?'msb':'lsb';
+              const ak=`port:split_slots:${gName}:${N}:${order}`;
+              const gIdx=(inst.portGroups||[]).findIndex(x=>x.name===gName);
+              if(gIdx<0){
+                if(_wasSyncedOp(inst.id,ak)&&(inst.portGroups||[]).some(x=>x.slotMeta?.parentGroup===gName)){logs.push(`Idempotent no-op: ${inst.instanceName}.${gName} already split via sibling sync`);break;}
+                throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
+              }
+              if(!Number.isInteger(N)||N<2)throw new Error('group_op(split_slots) requires integer slotCount >= 2');
               const res=grouper.splitGroupIntoSlots(inst.portGroups[gIdx],inst.ports,inst.getEvalParams(),{slotCount:N,order,slotCountParam:op.slotCountParam||null,origin:'user',locked:true});
               if(!res)throw new Error(`Cannot split ${inst.instanceName}.${gName} into ${N} slots`);
               inst.portGroups.splice(gIdx,1,...res.slotGroups);
               for(const pn of res.leftover)returnToBuckets(pn);
               inst._subGroupClkRst?.();
-              logs.push(`Split ${inst.instanceName}.${gName} into ${N} virtual slots (${order.toUpperCase()})`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Split ${inst.instanceName}.${gName} into ${N} virtual slots (${order.toUpperCase()})${sn}`);
             }else if(action==='merge_slots'){
               const gName=String(op.group||'').trim();
               const g=(inst.portGroups||[]).find(x=>x.name===gName||x.slotMeta?.parentGroup===gName);
-              if(!g||!g.slotMeta)throw new Error(`Virtual slot group not found: ${inst.instanceName}.${gName}`);
+              if(!g||!g.slotMeta){
+                if(_wasSyncedOp(inst.id,`port:merge_slots:${gName}`)&&(inst.portGroups||[]).some(x=>x.name===gName&&!x.slotMeta)){logs.push(`Idempotent no-op: ${inst.instanceName}.${gName} already merged via sibling sync`);break;}
+                throw new Error(`Virtual slot group not found: ${inst.instanceName}.${gName}`);
+              }
               const pk=g.slotMeta.parentGroup;
               const firstIdx=inst.portGroups.findIndex(x=>x.slotMeta?.parentGroup===pk);
               const merged={name:pk,role:g.role,protocol:g.protocol,family:g.family||null,origin:'user',locked:true,residualKey:g.residualKey||'',sigMap:{...(g.sigMap||{})},portNames:[...g.portNames]};
               inst.portGroups=inst.portGroups.filter(x=>x.slotMeta?.parentGroup!==pk);
               inst.portGroups.splice(firstIdx,0,merged);
-              logs.push(`Merged virtual slots of ${inst.instanceName}.${pk}`);
+              const sn=_runPeerSync(inst,op.syncPeers,[`port:merge_slots:${pk}`,`port:merge_slots:${gName}`]);
+              logs.push(`Merged virtual slots of ${inst.instanceName}.${pk}${sn}`);
             }else if(action==='delete'){
               const gName=String(op.group||'').trim();
+              const ak=`port:delete:${gName}`;
               const idx=(inst.portGroups||[]).findIndex(x=>x.name===gName);
-              if(idx<0)throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
+              if(idx<0){
+                if(_wasSyncedOp(inst.id,ak)){logs.push(`Idempotent no-op: group ${inst.instanceName}.${gName} already deleted via sibling sync`);break;}
+                throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
+              }
               const [removed]=inst.portGroups.splice(idx,1);
               for(const pn of removed.portNames||[])returnToBuckets(pn);
               inst._subGroupClkRst?.();
-              if(typeof syncGroupsToSameModule==='function')syncGroupsToSameModule(inst);
-              logs.push(`Deleted group ${inst.instanceName}.${gName}`);
+              const sn=_runPeerSync(inst,op.syncPeers,ak);
+              logs.push(`Deleted group ${inst.instanceName}.${gName}${sn}`);
             }else{
               throw new Error(`Unknown group_op action: "${action}"`);
             }
@@ -1109,13 +1385,14 @@
                 if(wired.has(pn))continue;
                 const p=inst.getPort(pn);
                 if(!p||p.direction==='interface')continue;
+                const hasSlice=(inst._constSlices?.[pn]?.length>0)||(inst._sliceTopTies?.[pn]?.length>0);
                 if(val===''){
                   if(inst._ties[pn]!==undefined){delete inst._ties[pn];delete inst._tiesKind[pn];cnt++;}
                 }else if(val==='0'||val==='1'){
-                  if(p.direction!=='input')continue;
+                  if(p.direction!=='input'||hasSlice)continue;
                   setTieValNoUpdate(inst,p,val);cnt++;
                 }else if(val==='float'){
-                  if(p.direction!=='output')continue;
+                  if(p.direction!=='output'||hasSlice||inst._exposeTop?.[pn])continue;
                   inst._ties[pn]='float';inst._tiesKind[pn]='F';cnt++;
                 }
               }
@@ -1152,10 +1429,17 @@
                 cnt++;
               }
             }else{
+              const usedTop=typeof _collectUsedTopNames==='function'?_collectUsedTopNames():new Set();
               for(const pn of grp.portNames){
-                if(wired.has(pn))continue;
+                const hasSlice=(inst._constSlices?.[pn]?.length>0)||(inst._sliceTopTies?.[pn]?.length>0);
+                if(wired.has(pn)||hasSlice||inst._exposeTop?.[pn])continue;
                 const p=inst.getPort(pn);if(!p)continue;
-                const topNm=pfx?(pfx+pn):(typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${pn}`);
+                let topNm=pfx?(pfx+pn):(typeof _allocUniqueTopName==='function'?_allocUniqueTopName(inst,p,usedTop):(typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${pn}`));
+                if(pfx&&(p.direction==='output'||p.direction==='interface')){
+                  let cand=topNm,k=1;
+                  while(usedTop.has(cand)){cand=`${topNm}_${k++}`;}
+                  topNm=cand;usedTop.add(topNm);
+                }
                 inst._ties[pn]='top:'+topNm;
                 inst._tiesKind[pn]='T';
                 cnt++;
@@ -1169,17 +1453,20 @@
             if(!pat)throw new Error('tie_ports requires regex pattern');
             const re=new RegExp(pat,'i');
             const val=op.value===null||op.value===undefined?'':String(op.value).trim();
-            if(!['0','1','float','top',''].includes(val))throw new Error(`Invalid tie_ports value "${val}" (expected "0", "1", "float", "top", or "")`);
+            const isSharedTop=/^top:[A-Za-z_]\w*$/.test(val);
+            if(!['0','1','float','top',''].includes(val)&&!isSharedTop)throw new Error(`Invalid tie_ports value "${val}" (expected "0", "1", "float", "top", "top:<name>", or "")`);
             const targetList=Array.isArray(op.instances)&&op.instances.length>0
               ?op.instances.map(nm=>_findInstanceByName(nm))
               :Object.values(instances);
             let cnt=0;
+            const usedTop=val==='top'?(typeof _collectUsedTopNames==='function'?_collectUsedTopNames():new Set()):null;
             for(const inst of targetList){
               const wired=_wiredPortsFor(inst.id);
               if(!inst._ties)inst._ties={};
               if(!inst._tiesKind)inst._tiesKind={};
               for(const p of inst.ports){
-                if(wired.has(p.name)||p.direction==='interface')continue;
+                const hasSlice=(inst._constSlices?.[p.name]?.length>0)||(inst._sliceTopTies?.[p.name]?.length>0);
+                if(wired.has(p.name)||p.direction==='interface'||(val!==''&&(hasSlice||!!inst._exposeTop?.[p.name])))continue;
                 if(!re.test(p.name)&&!re.test(`${inst.instanceName}.${p.name}`))continue;
                 if(val===''){
                   if(inst._ties[p.name]!==undefined){delete inst._ties[p.name];delete inst._tiesKind[p.name];cnt++;}
@@ -1190,8 +1477,11 @@
                   if(p.direction!=='output')continue;
                   inst._ties[p.name]='float';inst._tiesKind[p.name]='F';cnt++;
                 }else if(val==='top'){
-                  const tn=typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${p.name}`;
+                  const tn=typeof _allocUniqueTopName==='function'?_allocUniqueTopName(inst,p,usedTop):(typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${p.name}`);
                   inst._ties[p.name]='top:'+tn;inst._tiesKind[p.name]='T';cnt++;
+                }else if(isSharedTop){
+                  if(p.direction!=='input'&&p.direction!=='inout')continue;
+                  inst._ties[p.name]=val;inst._tiesKind[p.name]='T';cnt++;
                 }
               }
             }
@@ -1203,14 +1493,26 @@
             const inst=_findInstanceByName(t.instName);
             const port=inst.getPort(t.memberName);
             if(!port)throw new Error(`Port not found: ${op.target}`);
+            if(port.direction!=='input')throw new Error(`set_const_slices requires input port: ${op.target}`);
             if(!Array.isArray(op.slices))throw new Error('set_const_slices requires slices array');
-            if(!inst._constSlices)inst._constSlices={};
-            if(op.slices.length===0){
-              delete inst._constSlices[port.name];
-            }else{
-              inst._constSlices[port.name]=op.slices.map(s=>({slice:String(s.slice||'').trim(),value:String(s.value||'').trim()})).filter(s=>s.slice&&s.value);
+            const _checkSlice=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
+            const cleaned=op.slices.map(s=>({slice:String(s?.slice||'').trim(),value:String(s?.value||'').trim()})).filter(s=>s.slice&&s.value);
+            for(const cs of cleaned){
+              if(!_checkSlice(cs.slice))throw new Error(`Invalid slice in set_const_slices: "${cs.slice}"`);
             }
-            logs.push(`Set ${op.slices.length} const slice(s) on ${op.target}`);
+            if(cleaned.length>0){
+              if(inst._ties?.[port.name]){
+                throw new Error(`Port ${op.target} has full-port tie "${inst._ties[port.name]}"; clear tie before setting const slices`);
+              }
+              const hasFullWire=connections.some(c=>(c.dstInst===inst.id&&c.dstPort===port.name&&!c.dstSlice)||(c.srcInst===inst.id&&c.srcPort===port.name&&!c.srcSlice));
+              if(hasFullWire){
+                throw new Error(`Port ${op.target} already has a full-port wire; disconnect it before setting const slices`);
+              }
+            }
+            if(!inst._constSlices)inst._constSlices={};
+            if(cleaned.length===0)delete inst._constSlices[port.name];
+            else inst._constSlices[port.name]=cleaned;
+            logs.push(`Set ${cleaned.length} const slice(s) on ${op.target}`);
             break;
           }
           case 'set_dst_fill':{
@@ -1218,11 +1520,31 @@
             const inst=_findInstanceByName(t.instName);
             const port=inst.getPort(t.memberName);
             if(!port)throw new Error(`Port not found: ${op.target}`);
+            if(port.direction!=='input')throw new Error(`set_dst_fill requires input port: ${op.target}`);
             const fill=String(op.fill??'0').trim();
             if(fill!=='0'&&fill!=='1')throw new Error('set_dst_fill requires fill "0" or "1"');
             if(!inst._dstDefaultFill)inst._dstDefaultFill={};
             inst._dstDefaultFill[port.name]=fill;
             logs.push(`Set dst default fill on ${op.target} = ${fill}`);
+            break;
+          }
+          case 'delete_wrapper':{
+            const wKey=String(op.name||'').trim();
+            const wIdx=(wrappers||[]).findIndex(x=>x.instanceName===wKey||x.name===wKey||x.id===wKey);
+            if(wIdx<0)throw new Error(`Wrapper not found: ${wKey}`);
+            const w=wrappers[wIdx];
+            const hadParams=Array.isArray(w.params)&&w.params.length>0;
+            const affectedIds=[...(w.instances||[])];
+            for(const cw of wrappers){
+              if(cw.parent===w.id)cw.parent=w.parent||null;
+            }
+            wrappers.splice(wIdx,1);
+            if(typeof selectedWrapper!=='undefined'&&selectedWrapper&&selectedWrapper.id===w.id)selectedWrapper=null;
+            if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
+            if(hadParams){
+              for(const iid of affectedIds)instances[iid]?.invalidateMeta?.();
+            }
+            logs.push(`Deleted wrapper ${w.name} (${w.instanceName})`);
             break;
           }
           case 'edit_wrapper':{
@@ -1257,7 +1579,9 @@
               for(const [k,v] of Object.entries(op.portRenames)){
                 const mappedKey=validAuto.has(k)?k:(refToAuto.get(k)||k);
                 if(boundary.length>0&&!validAuto.has(mappedKey))unmatched.push(k);
-                w.portRenames[mappedKey]=v;
+                const cleanV=v===null||v===undefined?'':String(v).trim();
+                if(!cleanV||cleanV===mappedKey)delete w.portRenames[mappedKey];
+                else w.portRenames[mappedKey]=cleanV;
               }
               if(unmatched.length>0){
                 opResults.push({index:i,op:'edit_wrapper',wrapper:w.instanceName,warnings:[`portRenames key(s) did not match current boundary ports: ${unmatched.join(', ')}`]});
@@ -1333,7 +1657,7 @@
               );
               const beforeIds=new Set(Object.keys(instances));
               const connObj=existing||{id:'__tmp_dual__',srcInst:si.id,srcPort:sp.name,dstInst:di.id,dstPort:dp.name};
-              const expRes=_expandDualInterfaceConn(connObj,{skipSnapshot:true});
+              const expRes=_expandDualInterfaceConn(connObj,{skipSnapshot:true,name:op.name});
               if(!expRes?.ok)throw new Error(expRes?.error||`Failed to dual-expand interface ${op.src} <-> ${op.dst}`);
               const createdInsts=Object.values(instances).filter(x=>!beforeIds.has(x.id)).map(x=>x.instanceName);
               opResults.push({index:i,op:'expand_interface',mode:'dual',src:op.src,dst:op.dst,createdInstances:createdInsts});
@@ -1349,12 +1673,15 @@
             if(!Array.isArray(op.ports))throw new Error('create_user_module requires ports array');
             const key='__user__::'+modName;
             if(parser.modules[key])throw new Error(`User module "${modName}" already exists`);
+            const _VALID_PORT_DIRS=new Set(['input','output','inout','interface']);
             const ports=op.ports.map(p=>{
               const pn=String(p?.name||'').trim();
               if(!pn)throw new Error('User module port requires name');
+              const dir=p.direction!==undefined&&p.direction!==null?String(p.direction).trim():'input';
+              if(!_VALID_PORT_DIRS.has(dir))throw new Error(`Invalid port direction "${dir}" on "${pn}" (expected input|output|inout|interface)`);
               return {
                 name:pn,
-                direction:p.direction||'input',
+                direction:dir,
                 width:p.width||'',
                 dimensions:Array.isArray(p.dimensions)?p.dimensions.map(String):[],
                 type:p.type||'',
@@ -1409,6 +1736,7 @@
             };
             wrappers.push(w);
             if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
+            if(wParams.length>0){for(const o of instObjs)o.invalidateMeta?.();}
             logs.push(`Wrapped ${instObjs.length} instance(s) into ${w.name} (${w.instanceName})`);
             break;
           }
@@ -1441,40 +1769,11 @@
               confDefines=String(op.defines||'');
               parser.setDefines?.(confDefines);
               if(prevDefines!==confDefines&&Object.keys(parser.sourceFiles||{}).length>0){
-                const sources={...parser.sourceFiles};
-                const savedWraps={};
-                const savedWrapAttach=new Map();
-                const prevNonUserMods={};
-                for(const [k,m] of Object.entries(parser.modules)){
-                  if(m.isWrap)savedWraps[k]=m;
-                  else if(!k.startsWith('__user__::')){
-                    prevNonUserMods[k]=m;
-                    if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
-                  }
-                }
-                parser.defines={};parser.sourceFiles={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
-                const orderedSrc=Object.entries(sources);
-                if(typeof _micaFileOrder==='function')orderedSrc.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
-                parser._reloadOpts={silent:true};
-                try{
-                  for(const [name,text] of orderedSrc){
-                    if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
-                    parser.parseFile(name,text);
-                  }
-                }finally{
-                  parser._reloadOpts=null;
-                }
-                for(const [k,oldRef] of Object.entries(prevNonUserMods)){
-                  if(parser.modules[k]===oldRef)delete parser.modules[k];
-                }
-                for(const [k,m] of Object.entries(savedWraps))parser.modules[k]=m;
-                for(const m of Object.values(parser.modules)){
-                  const att=savedWrapAttach.get(m.name);
-                  if(att&&!m.isWrap&&!m.wrapData){m.wrapData=att.wrapData;m.wrapMeta=att.wrapMeta;m.wrapFilename=att.wrapFilename;}
-                }
-                if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
+                if(typeof parser.reparseAllSources==='function')parser.reparseAllSources(confDefines);
+                if(typeof autoGroupAll==='function')autoGroupAll(true);
+              }else{
+                for(const inst of Object.values(instances))inst.invalidateMeta?.();
               }
-              for(const inst of Object.values(instances))inst.invalidateMeta?.();
             }
             if(!dryRun&&typeof _saveConf==='function')_saveConf();
             logs.push(`Updated top config (${confTopName})`);
@@ -1605,11 +1904,11 @@
       const topName=String(opts?.topName||(typeof confTopName!=='undefined'?confTopName:'soc_top')).trim()||'soc_top';
       const sv=_genExportVerilog(topName);
       const files={};
-      const blocks=sv.split(/(?=(?:^|\n)\s*module\s+\w+\b)/m).filter(b=>b.trim());
+      const blocks=typeof _splitSvModuleBlocks==='function'
+        ?_splitSvModuleBlocks(sv)
+        :sv.split(/(?=(?:^|\n)\s*module\s+\w+\b)/m).filter(b=>b.trim()).map(b=>{const m=b.match(/^\s*module\s+(\w+)/m);return {name:m?m[1]:'unnamed',content:b};});
       for(const block of blocks){
-        const m=block.match(/^\s*module\s+(\w+)/m);
-        const name=m?m[1]:'unnamed';
-        files[name+'.sv']=block;
+        files[(block.name||'unnamed')+'.sv']=block.content;
       }
       let micaJson=null;
       if(typeof _buildWorkspacePayload==='function'){
@@ -1620,10 +1919,15 @@
         }finally{
           if(typeof confTopName!=='undefined'&&prevTop!==undefined)confTopName=prevTop;
         }
+        if(micaJson&&opts?.diskMeta&&typeof opts.diskMeta==='object'){
+          if(opts.diskMeta.sourceFilePaths&&Object.keys(opts.diskMeta.sourceFilePaths).length>0)micaJson.sourceFilePaths=opts.diskMeta.sourceFilePaths;
+          if(Array.isArray(opts.diskMeta.incDirs)&&opts.diskMeta.incDirs.length>0)micaJson.incDirs=opts.diskMeta.incDirs;
+        }
       }
       const extrasSet=new Set(Array.isArray(opts?.extras)?opts.extras:(opts?.includeExtras?['filelist','connectivity','manifest']:[]));
       const genFileList=Array.isArray(opts?.generatedFiles)&&opts.generatedFiles.length>0?opts.generatedFiles:(opts?.format==='sv'?[topName+'.sv']:Object.keys(files));
-      const filelist=extrasSet.has('filelist')&&typeof _genFilelist==='function'?_genFilelist(topName,{pathMap:opts?.pathMap,generatedFiles:genFileList,onlyInstantiated:opts?.onlyInstantiated,absOnly:!!opts?.absOnly,incDirs:opts?.incDirs}):undefined;
+      const filelistMode=String(opts?.filelistMode||'self').trim().toLowerCase();
+      const filelist=extrasSet.has('filelist')&&typeof _genFilelist==='function'?_genFilelist(topName,{filelistMode,pathMap:opts?.pathMap,generatedFiles:genFileList,onlyInstantiated:opts?.onlyInstantiated,absOnly:!!opts?.absOnly,incDirs:opts?.incDirs,defines:opts?.defines}):undefined;
       const connTab=extrasSet.has('connectivity')&&typeof _genConnectivityTable==='function'?_genConnectivityTable(topName):null;
       const manifest=extrasSet.has('manifest')&&typeof _genConnectivityManifest==='function'?_genConnectivityManifest(topName):undefined;
       let zipBase64=null;
@@ -1665,8 +1969,15 @@
         selectedId=null;selectedConnId=null;selectedWrapper=null;
         if(typeof multiSelected!=='undefined')multiSelected.clear();
         undoStack=[];redoStack=[];
+        for(const k of Object.keys(parser.modules||{})){
+          if(k.startsWith('__user__::'))delete parser.modules[k];
+        }
+        if(typeof userModuleIdx!=='undefined')userModuleIdx=0;
         if(opts.clearFiles){
           parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};
+          if(parser.userDefines)parser.userDefines={};
+          if(typeof confDefines!=='undefined')confDefines='';
+          if(typeof confTopParams!=='undefined')confTopParams=[];
           if(parser.structs)parser.structs={};
           if(parser.missingIncludes)parser.missingIncludes=[];
           if(parser.parseWarnings)parser.parseWarnings=[];
@@ -1709,7 +2020,7 @@
   }
 
   const MICA_API={
-    version:'3.7',
+    version:'3.7.1',
     status:_status,
     loadFiles:_loadFiles,
     inspect:_inspect,

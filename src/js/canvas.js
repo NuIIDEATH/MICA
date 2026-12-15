@@ -124,7 +124,7 @@ function placeWaypoint(srcInstId,srcPortName,x,y,srcSlice=null){
   dot.style.cssText=`position:absolute;left:${cvx-7}px;top:${cvy-7}px;width:14px;height:14px;border-radius:50%;background:var(--accent2);border:2px solid var(--accent);z-index:12;cursor:pointer;pointer-events:auto`;
   const inst=instances[srcInstId],port=inst?.getPort(srcPortName);
   const dirLabel=port?.direction==='output'?'out':port?.direction==='input'?'in':(port?.direction||'?');
-  const w=normSlice?normSlice:(port?.width&&port.width!=='1'?`[${port.width}]`:'');
+  const w=normSlice?normSlice:(port?.width&&port.width!=='1'?port.width:'');
   const dirCls=port?.direction==='interface'?'iface':port?.direction||'';
   const tooltipHTML=`<b>${escHtml(inst?.instanceName||'?')}</b>:${escHtml(srcPortName)} <span class="wt-dir ${dirCls}">${dirLabel}${escHtml(w)}</span><span class="wt-hint">Drag to continue · Right-click to delete</span>`;
   dot._tooltip=tooltipHTML;
@@ -148,10 +148,30 @@ function placeWaypoint(srcInstId,srcPortName,x,y,srcSlice=null){
     for(const d of dots){
       if(d.dataset.port===wp.srcPortName&&(!wp.srcSlice||(d.dataset.slice||null)===wp.srcSlice)){
         const r=d.getBoundingClientRect();
+        if(!r.width&&!r.height)continue;
         const cx=(r.left+r.width/2-wr.left-panX)/zoom,cy=(r.top+r.height/2-wr.top-panY)/zoom;
         const dx=cx-wp.x,dy=cy-wp.y;
         const dist=dx*dx+dy*dy;
         if(dist<bestDist){bestDist=dist;bestPt={x:cx,y:cy};}
+      }
+    }
+    if(!bestPt){
+      const sInst=instances[wp.srcInstId];
+      const pObj=sInst?.getPort(wp.srcPortName);
+      const grp=sInst?.portGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
+      const subCg=sInst?.clockGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
+      const subRg=sInst?.resetGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
+      const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
+      const hdr=(grp?sDom.querySelector(`.group-header[data-group="${CSS.escape(grp.name)}"]`):null)
+        ||(subCg?sDom.querySelector(`.group-header[data-clk-group="${CSS.escape(subCg.name)}"]`):null)
+        ||(subRg?sDom.querySelector(`.group-header[data-rst-group="${CSS.escape(subRg.name)}"]`):null)
+        ||(sec?sDom.querySelector(`.group-header[data-section="${sec}"]`):null);
+      if(hdr){
+        const hr=hdr.getBoundingClientRect(),card=sDom.getBoundingClientRect();
+        const cardCenterX=(card.left+card.width/2-wr.left-panX)/zoom;
+        const cx=(wp.x>=cardCenterX?(card.right-4-wr.left-panX):(card.left+4-wr.left-panX))/zoom;
+        const cy=(hr.top+hr.height/2-wr.top-panY)/zoom;
+        bestPt={x:cx,y:cy};
       }
     }
     if(bestPt){const sx=bestPt.x,sy=bestPt.y;line.setAttribute('d',`M${sx},${sy} C${(sx+wp.x)/2},${sy} ${(sx+wp.x)/2},${wp.y} ${wp.x},${wp.y}`);}
@@ -342,9 +362,9 @@ function startBusDrag(instId,groupName,e){
     if(!dragInfo._snapshotTaken&&Math.hypot(dx,dy)>2){saveSnapshot();dragInfo._snapshotTaken=true;}
     const cls=dragInfo.handle;const wr=dragInfo.wrapper;
     if(cls.includes('wrapper-resize-se')){wr.w=Math.max(100,dragInfo.origW+dx);wr.h=Math.max(80,dragInfo.origH+dy);}
-    else if(cls.includes('wrapper-resize-sw')){wr.x=dragInfo.origX+dx;wr.w=Math.max(100,dragInfo.origW-dx);wr.h=Math.max(80,dragInfo.origH+dy);}
-    else if(cls.includes('wrapper-resize-ne')){wr.w=Math.max(100,dragInfo.origW+dx);wr.y=dragInfo.origY+dy;wr.h=Math.max(80,dragInfo.origH-dy);}
-    else if(cls.includes('wrapper-resize-nw')){wr.x=dragInfo.origX+dx;wr.y=dragInfo.origY+dy;wr.w=Math.max(100,dragInfo.origW-dx);wr.h=Math.max(80,dragInfo.origH-dy);}
+    else if(cls.includes('wrapper-resize-sw')){const nw=Math.max(100,dragInfo.origW-dx);wr.x=dragInfo.origX+(dragInfo.origW-nw);wr.w=nw;wr.h=Math.max(80,dragInfo.origH+dy);}
+    else if(cls.includes('wrapper-resize-ne')){const nh=Math.max(80,dragInfo.origH-dy);wr.w=Math.max(100,dragInfo.origW+dx);wr.y=dragInfo.origY+(dragInfo.origH-nh);wr.h=nh;}
+    else if(cls.includes('wrapper-resize-nw')){const nw=Math.max(100,dragInfo.origW-dx);const nh=Math.max(80,dragInfo.origH-dy);wr.x=dragInfo.origX+(dragInfo.origW-nw);wr.y=dragInfo.origY+(dragInfo.origH-nh);wr.w=nw;wr.h=nh;}
     renderWrappers();
   }
   if(connDrag&&connDrag.tempLine){
@@ -539,7 +559,7 @@ document.addEventListener('mouseup',e=>{
       const wpDot=el2?.closest?.('.waypoint-dot');
       if(wpDot){
         const wp=waypoints.find(w=>w.dotElem===wpDot);
-        if(wp&&(wp.srcInstId!==connDrag.srcInstId||wp.srcPortName!==connDrag.srcPortName)){
+        if(wp&&(wp.srcInstId!==connDrag.srcInstId||wp.srcPortName!==connDrag.srcPortName||(wp.srcSlice||null)!==(connDrag.srcSlice||null))){
           addConnection(connDrag.srcInstId,connDrag.srcPortName,wp.srcInstId,wp.srcPortName,{srcSlice:connDrag.srcSlice||null,dstSlice:wp.srcSlice||null});
           // Remove both waypoints
           for(const w of [wp])deleteWaypoint(w);
@@ -651,7 +671,7 @@ document.addEventListener('mouseup',e=>{
         if(sGrp){
           saveSnapshot();
           const srcParams=sInst.getEvalParams();
-          let added=0;
+          let added=0,hadIfUnwrap=false;
           for(const pn of sGrp.portNames){
             const sp=sInst.getPort(pn);if(!sp)continue;
             const isIf=sp.direction==='interface';
@@ -676,13 +696,26 @@ document.addEventListener('mouseup',e=>{
             }
             const newDims=[];
             for(const d of(effShape.dimensions||[])){const rb=_rangeBits(d,srcParams);const v=rb!==null?rb:_resolveExpr(d,srcParams);newDims.push(v!==null&&v>=0?String(v):d);}
-            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:sp.ifModport||''};
+            let targetIfMp=sp.ifModport||'';
+            let ifDef=null;
+            if(isIf&&sp.ifType&&typeof _findComplementaryModport==='function'){
+              ifDef=Object.values(parser.modules||{}).find(m=>m.isInterface&&m.name===sp.ifType)||null;
+              const isSrcIf=!!parser.modules[sInst.moduleKey]?.isInterface;
+              if(!isSrcIf&&ifDef){
+                const comp=_findComplementaryModport(ifDef,sp.ifModport);
+                if(comp)targetIfMp=comp;
+              }
+            }
+            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
             addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
+            if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
+              if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
+            }
             added++;
           }
-          dInst.autoGroupProtocols();
+          if(!hadIfUnwrap)dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
           refreshConnectionWarnings();
           renderAllInstances();renderAllConnectionsRaf();updateProps();
@@ -795,7 +828,7 @@ canvasWrap.addEventListener('wheel',e=>{
   e.preventDefault();
   if(e.ctrlKey||e.metaKey){
     // Zoom
-    const dz=e.deltaY>0?0.9:1.1,nz=Math.max(0.2,Math.min(4,zoom*dz));
+    const dz=e.deltaY>0?0.9:1.1,nz=Math.max(0.1,Math.min(4,zoom*dz));
     const r=canvasWrap.getBoundingClientRect(),cx=e.clientX-r.left,cy=e.clientY-r.top;
     panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;
   }else if(e.shiftKey){

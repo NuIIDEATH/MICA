@@ -31,7 +31,8 @@ function _collectWrapMeta(){
         const ref=`${inst.instanceName}.${p.name}${slice||''}`;
         if(!pinMap[tn].includes(ref))pinMap[tn].push(ref);
         if(!portsMap.has(tn)){
-          const rp=typeof resolvePortForExport==='function'?resolvePortForExport(p,ep,exposedSet,inst.params):p;
+          const lp=typeof _localParamsOf==='function'?_localParamsOf(inst):null;
+          const rp=typeof resolvePortForExport==='function'?resolvePortForExport(p,ep,exposedSet,inst.params,lp):p;
           const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(rp,slice,ep):rp;
           portsMap.set(tn,{name:tn,direction:dir,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
         }
@@ -83,17 +84,73 @@ function _stripNestedWrapSources(modObj){
   }
   return copy;
 }
+function _stripPortLight(p){
+  const out={name:p.name,direction:p.direction,width:p.width||'',dimensions:[...(p.dimensions||[])]};
+  if(p.type)out.type=p.type;
+  if(p.ifType)out.ifType=p.ifType;
+  if(p.ifModport)out.ifModport=p.ifModport;
+  if(p.ifSigs)out.ifSigs=p.ifSigs;
+  if(p.isClk)out.isClk=true;
+  if(p.isRst)out.isRst=true;
+  if(p.declIndex!=null)out.declIndex=p.declIndex;
+  if(p.bodyPolarity)out.bodyPolarity=p.bodyPolarity;
+  if(p.pragmaBus)out.pragmaBus=p.pragmaBus;
+  return out;
+}
 function _buildWorkspacePayload(includeSourceFiles=true){
   const st=captureState();
   delete st.userModules;
   delete st.pbeRules; // [D6] PBE rules stay strictly in-memory
   st.formatVersion=2;
   st.zoom=zoom;st.panX=panX;st.panY=panY;
-  // [D8] Strip derived caches from module ports as well
+  // [D8 + v3.7.1 P2-10] Strip derived caches; in lightweight mode drop uninstantiated modules & bulky fields
   const cleanMods={};
-  for(const [k,m] of Object.entries(parser.modules)){
-    const base={...m,ports:(m.ports||[]).map(p=>{const c={...p};delete c._meta;delete c._diffPair;return c;})};
-    cleanMods[k]=includeSourceFiles?base:_stripNestedWrapSources(base);
+  if(includeSourceFiles){
+    for(const [k,m] of Object.entries(parser.modules)){
+      cleanMods[k]={...m,ports:(m.ports||[]).map(p=>{const c={...p};delete c._meta;delete c._diffPair;return c;})};
+    }
+  }else{
+    const usedModKeys=new Set();
+    const usedIfNames=new Set();
+    for(const inst of Object.values(instances||{})){
+      if(inst?.moduleKey)usedModKeys.add(inst.moduleKey);
+      for(const p of (inst?.ports||[])){if(p.ifType)usedIfNames.add(p.ifType);}
+    }
+    for(const [k,m] of Object.entries(parser.modules)){
+      if(!m)continue;
+      const isUser=k.startsWith('__user__::');
+      const isNeeded=isUser||usedModKeys.has(k)||(m.isInterface&&usedIfNames.has(m.name));
+      if(!isNeeded)continue;
+      if(isUser){
+        cleanMods[k]={...m,ports:(m.ports||[]).map(p=>{const c={...p};delete c._meta;delete c._diffPair;return c;})};
+      }else{
+        const stub={
+          name:m.name,
+          filename:m.filename,
+          key:m.key,
+          params:m.params||[],
+          ports:(m.ports||[]).map(_stripPortLight),
+          imports:m.imports||[],
+        };
+        if(m.isInterface)stub.isInterface=true;
+        if(m.modports)stub.modports=m.modports;
+        if(m.ifSignals)stub.ifSignals=m.ifSignals;
+        if(m.isWrap)stub.isWrap=true;
+        if(m.wrapMeta)stub.wrapMeta=m.wrapMeta;
+        if(m.wrapFilename)stub.wrapFilename=m.wrapFilename;
+        if(m.wrapData)stub.wrapData=_stripNestedWrapSources({wrapData:m.wrapData}).wrapData;
+        if(m.layoutStyle)stub.layoutStyle=m.layoutStyle;
+        if(m._savedGroupTemplate)stub._savedGroupTemplate=m._savedGroupTemplate;
+        if(Array.isArray(m.subModules)&&m.subModules.length)stub.subModules=[...m.subModules];
+        cleanMods[k]=stub;
+      }
+    }
+    // Drop duplicate per-instance ports on non-user instances (reconstructed from compact module stub on load)
+    for(const [id,idata] of Object.entries(st.instances||{})){
+      if(idata&&!String(idata.moduleKey||'').startsWith('__user__::')){
+        delete idata.ports;
+      }
+    }
   }
   st.modules=JSON.parse(JSON.stringify(cleanMods));
   st.sourceFiles=includeSourceFiles?JSON.parse(JSON.stringify(parser.sourceFiles)):{};
@@ -112,6 +169,7 @@ function _buildWorkspacePayload(includeSourceFiles=true){
     topParams:typeof confTopParams!=='undefined'?confTopParams:[],
     unconnInput:typeof confUnconnInput!=='undefined'?confUnconnInput:'empty',
     exportPortOrder:typeof confExportPortOrder!=='undefined'?confExportPortOrder:'decl',
+    customProto:typeof confCustomProto!=='undefined'?confCustomProto:'',
   }));
   st.wrapMeta=_collectWrapMeta();
   return st;
@@ -136,31 +194,70 @@ function _scheduleAutoSave(){
 }
 function loadWorkspaceFromObject(s){
   parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
+  if(s.configuration?.topName)confTopName=s.configuration.topName;
+  if(s.configuration?.defines!==undefined){confDefines=s.configuration.defines;parser.setDefines(confDefines);}
+  if(typeof confTopParams!=='undefined')confTopParams=Array.isArray(s.configuration?.topParams)?JSON.parse(JSON.stringify(s.configuration.topParams)):[];
+  if(typeof confUnconnInput!=='undefined'&&s.configuration?.unconnInput)confUnconnInput=s.configuration.unconnInput;
+  if(typeof confExportPortOrder!=='undefined'&&s.configuration?.exportPortOrder)confExportPortOrder=s.configuration.exportPortOrder;
+  const savedCustomProto=s.configuration?.customProto!==undefined?s.configuration.customProto:s.confCustomProto;
+  if(typeof savedCustomProto==='string'&&typeof confCustomProto!=='undefined'){
+    confCustomProto=savedCustomProto;
+    if(typeof grouper!=='undefined'&&typeof grouper.addCustomProtocols==='function')grouper.addCustomProtocols(confCustomProto);
+  }
   for(const [k,m] of Object.entries(s.modules||{}))parser.modules[k]=m;
   if(s.sourceFiles)Object.assign(parser.sourceFiles,s.sourceFiles);
   if(s.parserDefines)Object.assign(parser.defines,s.parserDefines);
-  if(s.parserPackages){
-    Object.assign(parser.packages,s.parserPackages);
-  }else if(s.sourceFiles&&typeof parser._parsePackages==='function'){
-    for(const code of Object.values(s.sourceFiles)){
-      parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
-    }
-  }
-  if(s.parserStructs){
-    Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
-  }else if(s.sourceFiles&&typeof parser._parseStructs==='function'){
-    for(const [fn,code] of Object.entries(s.sourceFiles)){
-      if(/\.json$/i.test(fn))continue;
-      const clean=parser._stripCommentsPreserve(parser._preprocess(code||''));
-      const noPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,x=>parser._blankPreserve(x));
-      parser._parseStructs(noPkg,null,{});
-    }
-  }
-  if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
-  if(Array.isArray(s.parseWarnings))parser.parseWarnings=JSON.parse(JSON.stringify(s.parseWarnings));
-  if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
   [typeof instancesLayer!=='undefined'?instancesLayer:null,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
+  const hasRecoveredLightSrc=Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0&&Object.keys(parser.sourceFiles).some(fn=>!/\.json$/i.test(fn)&&!!parser.sourceFiles[fn]);
+  if(hasRecoveredLightSrc){
+    if(s.parserPackages)Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
+    if(s.parserStructs)Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
+    const stubSnapshot={...parser.modules};
+    const orderedSrc=Object.entries(parser.sourceFiles).filter(([fn,txt])=>!/\.json$/i.test(fn)&&typeof txt==='string'&&txt.length>0);
+    if(typeof _micaFileOrder==='function')orderedSrc.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
+    const prevReloadOpts=parser._reloadOpts;
+    parser._reloadOpts={silent:true};
+    try{
+      for(const [fn,code] of orderedSrc)parser.parseFile(fn,code);
+    }finally{
+      parser._reloadOpts=prevReloadOpts||null;
+    }
+    for(const [k,stub] of Object.entries(stubSnapshot)){
+      if(!stub)continue;
+      if(!parser.modules[k]){
+        parser.modules[k]=stub;
+      }else{
+        if(stub._savedGroupTemplate&&!parser.modules[k]._savedGroupTemplate)parser.modules[k]._savedGroupTemplate=stub._savedGroupTemplate;
+        if(stub.wrapData&&!parser.modules[k].wrapData){
+          parser.modules[k].wrapData=stub.wrapData;
+          parser.modules[k].wrapMeta=stub.wrapMeta;
+          parser.modules[k].wrapFilename=stub.wrapFilename;
+        }
+      }
+    }
+  }else{
+    if(s.parserPackages){
+      Object.assign(parser.packages,s.parserPackages);
+    }else if(s.sourceFiles&&typeof parser._parsePackages==='function'){
+      for(const code of Object.values(s.sourceFiles)){
+        parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
+      }
+    }
+    if(s.parserStructs){
+      Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
+    }else if(s.sourceFiles&&typeof parser._parseStructs==='function'){
+      for(const [fn,code] of Object.entries(s.sourceFiles)){
+        if(/\.json$/i.test(fn))continue;
+        const clean=parser._stripCommentsPreserve(parser._preprocess(code||''));
+        const noPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,x=>parser._blankPreserve(x));
+        parser._parseStructs(noPkg,null,{});
+      }
+    }
+    if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
+    if(Array.isArray(s.parseWarnings))parser.parseWarnings=JSON.parse(JSON.stringify(s.parseWarnings));
+    if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
+  }
   wrappers=(s.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
     parent:w.parent||null,x:w.x,y:w.y,w:w.w,h:w.h,instances:new Set(w.instances||[]),
@@ -168,11 +265,6 @@ function loadWorkspaceFromObject(s){
   wrapperIdCounter=s.wrapperIdCounter??(s.wrappers||[]).length;
   const restoreCounters={nextId:s.nextId||1,connIdCounter:s.connIdCounter||0,instHueCounter:s.instHueCounter||0};
   userModuleIdx=s.userModuleIdx||0;
-  if(s.configuration?.topName)confTopName=s.configuration.topName;
-  if(s.configuration?.defines!==undefined){confDefines=s.configuration.defines;parser.setDefines(confDefines);}
-  if(typeof confTopParams!=='undefined')confTopParams=Array.isArray(s.configuration?.topParams)?JSON.parse(JSON.stringify(s.configuration.topParams)):[];
-  if(typeof confUnconnInput!=='undefined'&&s.configuration?.unconnInput)confUnconnInput=s.configuration.unconnInput;
-  if(typeof confExportPortOrder!=='undefined'&&s.configuration?.exportPortOrder)confExportPortOrder=s.configuration.exportPortOrder;
   zoom=s.zoom||1;panX=s.panX||0;panY=s.panY||0;
   selectedId=null;selectedWrapper=null;multiSelected.clear();selectedConnId=null;
   undoStack=[];redoStack=[];updateUndoButtons();

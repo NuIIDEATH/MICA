@@ -44,7 +44,6 @@ function _drainReloadDiffQueue(){
     const rmap={};
     overlay?.querySelectorAll('select[data-rebind-old]').forEach(sel=>{if(sel.value)rmap[sel.dataset.rebindOld]=sel.value;});
     const cnt=Object.keys(rmap).length;
-    if(cnt>0&&typeof saveSnapshot==='function')saveSnapshot({includeParser:true});
     overlay?.remove();
     finish(cnt>0?rmap:null,cnt);
   });
@@ -149,10 +148,13 @@ function _isValidSliceExpr(str){
 function _micaFileOrder(nm,txt){
   if(/\.(?:svh|vh|h)$/i.test(nm))return 0;
   if(/\.json$/i.test(nm))return 4;
-  const s=String(txt||'');
-  const hasMod=/\bmodule\b/.test(s);
-  const hasIf=/\binterface\b/.test(s);
-  if(!hasMod&&!hasIf&&(/`define\b/.test(s)||/\bpackage\b/.test(s)))return 1;
+  const raw=String(txt||'');
+  const s=(typeof parser!=='undefined'&&typeof parser._stripCommentsPreserve==='function')
+    ?parser._stripCommentsPreserve(raw)
+    :raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>(m[0]==='"'?m:' '));
+  const hasMod=/^\s*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+  const hasIf=/^\s*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+  if(!hasMod&&!hasIf&&(/^\s*`define\b/m.test(s)||/^\s*package\s+(?:(?:automatic|static)\s+)?\w+/m.test(s)))return 1;
   if(!hasMod&&hasIf)return 2;
   return 3;
 }
@@ -301,6 +303,7 @@ function loadWrapJsonObject(data,filename){
     sourceGroups:portGroups.map(g=>[...g.portNames]),
     source:`// Wrap JSON: ${filename} (${modName})\n`
   };
+  if(prevMod?._savedGroupTemplate)mod._savedGroupTemplate=prevMod._savedGroupTemplate;
   parser.modules[key]=mod;
   parser.sourceFiles[filename]=JSON.stringify(wm,null,2);
   if(typeof corpus!=='undefined'&&corpus)corpus.updateModule(key,mod);
@@ -360,8 +363,14 @@ function loadWrapJsonObject(data,filename){
         for(const k of Object.keys(inst._constSlices||{}))if(!newPorts.has(k))delete inst._constSlices[k];
         for(const k of Object.keys(inst._dstDefaultFill||{}))if(!newPorts.has(k))delete inst._dstDefaultFill[k];
         for(const k of Object.keys(inst._sliceTopTies||{}))if(!newPorts.has(k))delete inst._sliceTopTies[k];
-        if(inst.clockGroups)inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
-        if(inst.resetGroups)inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+        if(inst.clockGroups){
+          inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+          if(inst.clockGroups.length===0)inst.clockGroups=null;
+        }
+        if(inst.resetGroups){
+          inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+          if(inst.resetGroups.length===0)inst.resetGroups=null;
+        }
         const nextParams={};
         for(const pr of params)nextParams[pr.name]=(inst.params&&Object.prototype.hasOwnProperty.call(inst.params,pr.name))?inst.params[pr.name]:(pr.default??pr.value??'1');
         inst.params=nextParams;
@@ -475,7 +484,7 @@ function refreshModuleList(){
     const fm=mods.filter(m=>m.filename===f);
     const isWrapFile=fm.some(m=>m.isWrap)||mods.some(m=>m.wrapFilename===f);
     const badge=isWrapFile?'<span class="badge-wrap">wrap</span>':`<span style="font-size:10px;color:#666">${fm.length>0?fm.length+'m':'pkg'}</span>`;
-    flHTML+=`<div class="file-item" onclick="showSourceFile('${_escJsAttr(f)}')" data-tip="Click to view source">📄 ${escHtml(f)} ${badge}<span class="del-btn" onclick="event.stopPropagation();removeFile('${_escJsAttr(f)}')">&times;</span></div>`;
+    flHTML+=`<div class="file-item" onclick="showSourceFile('${_escJsAttr(f)}')" data-tip="Click to view source"><span class="file-name">📄 ${escHtml(f)}</span> ${badge}<span class="del-btn" onclick="event.stopPropagation();removeFile('${_escJsAttr(f)}')">&times;</span></div>`;
   }
   fl.innerHTML=flHTML;
   const clrBtn=document.getElementById('btn-clear-files');
@@ -508,7 +517,7 @@ function refreshModuleList(){
     const icon=mod.isInterface?'🔌':(hm.isTop?'👑':'💠');
     const roleBadge=mod.isInterface?'':(hm.isTop?'<span class="badge-top">TOP</span>':'<span class="badge-sub">SUB</span>');
     const jsonBadge=mod.wrapData?'<span class="badge-json">JSON</span>':'';
-    div.innerHTML=`<span>${icon}</span> ${escHtml(mod.name)} ${roleBadge}${jsonBadge}<span class="mod-badge">${mod.isInterface?(mod.modports?Object.keys(mod.modports).length+'mp':'if'):mod.ports.length+'p'}</span>`;
+    div.innerHTML=`<span>${icon}</span> <span class="mod-name">${escHtml(mod.name)}</span> ${roleBadge}${jsonBadge}<span class="mod-badge">${mod.isInterface?(mod.modports?Object.keys(mod.modports).length+'mp':'if'):mod.ports.length+'p'}</span>`;
     div.addEventListener('dragstart',e=>{
       // If this module is in multi-select, drag all selected
       const keys=selModKeys.size>0&&selModKeys.has(mod.key)?[...selModKeys]:[mod.key];
@@ -570,11 +579,10 @@ function removeFile(fn){
     if(/\.json$/i.test(fName))continue;
     parser._curFile=fName;
     parser.fileIncludes[fName]=[];
-    const pre=parser._preprocess(code||'');
-    const cleanPre=parser._stripCommentsPreserve(pre);
-    if(typeof parser._parsePackages==='function')parser._parsePackages(cleanPre);
+    const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
+    if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
     if(typeof parser._parseStructs==='function'){
-      const noPkg=cleanPre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
+      const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
       parser._parseStructs(noPkg,null,{});
     }
   }
@@ -619,11 +627,10 @@ function clearAllFiles(){
     if(/\.json$/i.test(fName))continue;
     parser._curFile=fName;
     parser.fileIncludes[fName]=[];
-    const pre=parser._preprocess(code||'');
-    const cleanPre=parser._stripCommentsPreserve(pre);
-    if(typeof parser._parsePackages==='function')parser._parsePackages(cleanPre);
+    const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
+    if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
     if(typeof parser._parseStructs==='function'){
-      const noPkg=cleanPre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
+      const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
       parser._parseStructs(noPkg,null,{});
     }
   }

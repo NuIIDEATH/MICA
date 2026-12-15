@@ -1,5 +1,6 @@
 // ====== parser.js ======
 // ============================================================
+const _PREPROC_DIRS=new Set(['define','undef','ifdef','ifndef','elsif','else','endif','include','timescale','default_nettype','celldefine','endcelldefine','resetall','pragma','line','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
 class VerilogParser{
   constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};this._lastLineMap=null;this._curFile='';}
   setDefines(text){
@@ -12,30 +13,18 @@ class VerilogParser{
   }
   _blankPreserve(s){return s.replace(/[^\n]/g,' ');}
   _stripCommentsPreserve(content){
-    const a=content.split('');
-    let quote='',escaped=false;
-    for(let i=0;i<a.length;i++){
-      const c=a[i],n=a[i+1];
-      if(quote){
-        if(escaped){escaped=false;continue;}
-        if(c==='\\'){escaped=true;continue;}
-        if(c===quote)quote='';
-        continue;
-      }
-      if(c==='"'){quote=c;continue;}
-      if(c==='/'&&n==='/'){
-        while(i<a.length&&a[i]!=='\n')a[i++]=' ';
-        i--;
-      }else if(c==='/'&&n==='*'){
-        a[i]=' ';a[i+1]=' ';i+=2;
-        while(i<a.length&&!(a[i]==='*'&&a[i+1]==='/')){
-          if(a[i]!=='\n')a[i]=' ';
-          i++;
-        }
-        if(i<a.length){a[i]=' ';if(i+1<a.length)a[i+1]=' ';i++;}
-      }
-    }
-    return a.join('');
+    return String(content||'').replace(
+      /"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+      m=>(m[0]==='"'?m:m.replace(/[^\n]/g,' '))
+    );
+  }
+  _lookupDef(nm){
+    if(Object.prototype.hasOwnProperty.call(this.userDefines,nm))return this.userDefines[nm];
+    if(Object.prototype.hasOwnProperty.call(this.defines,nm))return this.defines[nm];
+    return undefined;
+  }
+  _hasDef(nm){
+    return Object.prototype.hasOwnProperty.call(this.userDefines,nm)||Object.prototype.hasOwnProperty.call(this.defines,nm);
   }
   _findIncludeFile(incPath){
     const norm=String(incPath||'').trim().replace(/\\/g,'/');
@@ -51,8 +40,7 @@ class VerilogParser{
     }
     return suffixHit||baseHit;
   }
-  _expandMacrosInLine(line,defs){
-    const _DIRS=new Set(['define','undef','ifdef','ifndef','elsif','else','endif','include','timescale','default_nettype','celldefine','endcelldefine','resetall','pragma','line','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
+  _expandMacrosInLine(line){
     let exp=line;
     for(let pass=0;pass<8&&exp.includes('`');pass++){
       let changed=false,res='',i=0;
@@ -62,8 +50,8 @@ class VerilogParser{
           const m=exp.slice(i+1).match(/^([A-Za-z_]\w*)/);
           if(m){
             const nm=m[1];
-            if(!_DIRS.has(nm)&&Object.prototype.hasOwnProperty.call(defs,nm)){
-              const def=defs[nm];
+            const def=_PREPROC_DIRS.has(nm)?undefined:this._lookupDef(nm);
+            if(def!==undefined){
               if(def&&typeof def==='object'&&Array.isArray(def.params)){
                 let p=i+1+nm.length;
                 while(p<exp.length&&(exp[p]===' '||exp[p]==='\t'))p++;
@@ -77,7 +65,7 @@ class VerilogParser{
                       for(let ai=0;ai<def.params.length;ai++){
                         pMap[def.params[ai]]=rawArgs[ai]!==undefined?rawArgs[ai]:'';
                       }
-                      const pRe=new RegExp(`(?<![\\w$])(${def.params.map(pn=>pn.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&')).join('|')})(?![\\w$])`,'g');
+                      const pRe=new RegExp(`(?<![\\w$])(${def.params.map(pn=>pn.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')})(?![\\w$])`,'g');
                       body=body.replace(pRe,(_,k)=>pMap[k]);
                     }
                     body=body.replace(/``/g,'');
@@ -103,43 +91,105 @@ class VerilogParser{
     }
     return exp;
   }
-  _preprocess(content,includeStack=new Set(),origLineOverride=null){
+  _preprocess(content,includeStack=new Set(),origLineOverride=null,opts={}){
+    const headerOnly=!!opts.headerOnly;
     const stripped=this._stripCommentsPreserve(content);
     const out=[];
     const lineMap=[];
     const stack=[];
     const active=()=>stack.every(s=>s.active);
-    const getDefs=()=>Object.assign({},this.defines,this.userDefines);
+    let hasDefs=Object.keys(this.userDefines).length>0||Object.keys(this.defines).length>0;
+    let inModHeader=false,headerParenDepth=0,inBody=false,headerBuf='',headerInStr=false,headerEsc=false;
+    const _advanceHeaderState=str=>{
+      if(!headerOnly)return;
+      if(inBody){
+        if(/\bendmodule\b/.test(str))inBody=false;
+        return;
+      }
+      let idx=0;
+      if(!inModHeader){
+        const mm=str.match(/\bmodule\s+(?:(?:automatic|static)\s+)?(\w+)/);
+        if(!mm||mm[1]==='endmodule'||mm[1]==='macromodule')return;
+        if(/\bextern\s+$/.test(str.slice(Math.max(0,mm.index-16),mm.index)))return;
+        inModHeader=true;headerParenDepth=0;headerBuf='';headerInStr=false;headerEsc=false;
+        idx=mm.index+mm[0].length;
+      }
+      for(let i=idx;i<str.length;i++){
+        const ch=str[i];
+        if(headerInStr){
+          if(headerEsc){headerEsc=false;continue;}
+          if(ch==='\\'){headerEsc=true;continue;}
+          if(ch==='"')headerInStr=false;
+          continue;
+        }
+        if(ch==='"'){headerInStr=true;continue;}
+        if(ch==='(')headerParenDepth++;
+        else if(ch===')'){if(headerParenDepth>0)headerParenDepth--;}
+        else if(ch===';'&&headerParenDepth===0){
+          const seg=headerBuf.trim();
+          headerBuf='';
+          if(!/^import\b/.test(seg)){
+            inModHeader=false;inBody=true;
+            if(/\bendmodule\b/.test(str.slice(i+1)))inBody=false;
+            return;
+          }
+          continue;
+        }
+        if(headerParenDepth===0)headerBuf+=ch;
+      }
+    };
     const lines=stripped.match(/[^\n]*\n|[^\n]*$/g)||[];
     for(let li=0;li<lines.length;li++){
       const line=lines[li];
       const origLn=origLineOverride!=null?origLineOverride:(li+1);
-      const defs=getDefs();
-      const dm=line.match(/^\s*`(ifdef|ifndef|elsif|else|endif)\b\s*(\w+)?/);
-      if(dm){
-        const op=dm[1];
-        if(op==='ifdef'||op==='ifndef'){
-          const parent=active();
-          const defined=Object.prototype.hasOwnProperty.call(defs,dm[2]||'');
-          const hit=op==='ifdef'?defined:!defined;
-          stack.push({parent,matched:hit,active:parent&&hit});
-        }else if(op==='elsif'&&stack.length){
-          const top=stack[stack.length-1];
-          const defined=Object.prototype.hasOwnProperty.call(defs,dm[2]||'');
-          top.active=top.parent&&!top.matched&&defined;
-          top.matched=top.matched||defined;
-        }else if(op==='else'&&stack.length){
-          const top=stack[stack.length-1];
-          top.active=top.parent&&!top.matched;
-          top.matched=true;
-        }else if(op==='endif'&&stack.length){stack.pop();}
-        out.push(this._blankPreserve(line));
-        lineMap.push(origLn);
-        continue;
+      const hasTick=line.includes('`');
+      if(hasTick){
+        const dm=line.match(/^\s*`(ifdef|ifndef|elsif|else|endif)\b\s*(\w+)?/);
+        if(dm){
+          const op=dm[1];
+          if(op==='ifdef'||op==='ifndef'){
+            const parent=active();
+            const defined=this._hasDef(dm[2]||'');
+            const hit=op==='ifdef'?defined:!defined;
+            stack.push({parent,matched:hit,active:parent&&hit});
+          }else if(op==='elsif'&&stack.length){
+            const top=stack[stack.length-1];
+            const defined=this._hasDef(dm[2]||'');
+            top.active=top.parent&&!top.matched&&defined;
+            top.matched=top.matched||defined;
+          }else if(op==='else'&&stack.length){
+            const top=stack[stack.length-1];
+            top.active=top.parent&&!top.matched;
+            top.matched=true;
+          }else if(op==='endif'&&stack.length){stack.pop();}
+          out.push(this._blankPreserve(line));
+          lineMap.push(origLn);
+          continue;
+        }
       }
       if(!active()){
         out.push(this._blankPreserve(line));
         lineMap.push(origLn);
+        continue;
+      }
+      // [v3.7.1 P0 + P1-11] headerOnly skips body `include / macro expansion except non-ANSI port/param decls
+      if(headerOnly&&inBody){
+        if(/\bendmodule\b/.test(line)){
+          inBody=false;
+        }else if(hasTick&&hasDefs&&/^\s*(?:input|output|inout|parameter|localparam)\b/.test(line)){
+          const exp=this._expandMacrosInLine(line);
+          out.push(exp);
+          lineMap.push(origLn);
+          continue;
+        }
+        out.push(line);
+        lineMap.push(origLn);
+        continue;
+      }
+      if(!hasTick){
+        out.push(line);
+        lineMap.push(origLn);
+        if(headerOnly)_advanceHeaderState(line);
         continue;
       }
       // [v3.6 P1-09 + P2-06] Handle `define (including multiline \ continuations) and `undef dynamically, blanking them from RTL output
@@ -164,6 +214,7 @@ class VerilogParser{
         }else{
           this.defines[defObjM[1]]=body||'1';
         }
+        hasDefs=true;
         continue;
       }
       const undefM=rawLine.match(/^\s*`undef\s+(\w+)/);
@@ -184,13 +235,15 @@ class VerilogParser{
           }
           const nextStack=new Set(includeStack);
           nextStack.add(found.key);
-          const sub=this._preprocess(found.content,nextStack,origLn);
+          const sub=this._preprocess(found.content,nextStack,origLn,{headerOnly});
+          hasDefs=hasDefs||Object.keys(this.defines).length>0;
           const subLines=sub.match(/[^\n]*\n|[^\n]*$/g)||[];
           let pushedAny=false;
           for(const sl of subLines){
             if(sl===''&&subLines.length>1)continue;
             out.push(sl);
             lineMap.push(origLn);
+            if(headerOnly)_advanceHeaderState(sl);
             pushedAny=true;
           }
           if(pushedAny&&!out[out.length-1].endsWith('\n')){
@@ -210,14 +263,14 @@ class VerilogParser{
         continue;
       }
       let exp=line;
-      if(Object.keys(defs).length>0&&exp.includes('`')&&!/^\s*`(?:define|undef|include|timescale|default_nettype|pragma|line)\b/.test(exp)){
+      if(hasDefs&&!/^\s*`(?:define|undef|include|timescale|default_nettype|pragma|line)\b/.test(exp)){
         // [v3.6 P1-09] Support multi-line function-like macro invocations
         const extraLines=[];
         let combined=exp;
         const _hasUnclosedFnMacro=str=>{
           const re=/`([A-Za-z_]\w*)\s*\(/g;let mm;
           while((mm=re.exec(str))!==null){
-            const d=defs[mm[1]];
+            const d=this._lookupDef(mm[1]);
             if(d&&typeof d==='object'&&Array.isArray(d.params)){
               const openIdx=mm.index+mm[0].length-1;
               if(this._findBalanced(str,openIdx,'(',')')<0)return true;
@@ -232,17 +285,19 @@ class VerilogParser{
           extraLines.push(nOrig);
           combined=combined.replace(/\r?\n$/,' ')+nl;
         }
-        exp=this._expandMacrosInLine(combined,defs);
+        exp=this._expandMacrosInLine(combined);
         out.push(exp);
         lineMap.push(origLn);
         for(const eOrig of extraLines){
           out.push('\n');
           lineMap.push(eOrig);
         }
+        if(headerOnly)_advanceHeaderState(exp);
         continue;
       }
       out.push(exp);
       lineMap.push(origLn);
+      if(headerOnly)_advanceHeaderState(exp);
     }
     if(origLineOverride===null)this._lastLineMap=lineMap;
     return out.join('');
@@ -254,23 +309,36 @@ class VerilogParser{
     this.fileIncludes[filename]=[];
     const isHeaderOnly=!!opts.headerOnly||(typeof content==='string'&&content.length>2*1024*1024);
     const hasPreprocDirectives=/^\s*`(?:define|undef|ifdef|ifndef|elsif|else|endif|include)\b/m.test(content)||/`[A-Za-z_]\w*/.test(content);
-    let prepared=content;
+    let prepared;
     if(hasPreprocDirectives){
-      prepared=this._preprocess(content);
+      prepared=this._preprocess(content,new Set(),null,{headerOnly:isHeaderOnly});
     }else{
       this._lastLineMap=null;
+      prepared=this._stripCommentsPreserve(content);
     }
     const pkgBefore=Object.keys(this.packages).length;
-    if(/\bpackage\b/.test(prepared))this._parsePackages(this._stripCommentsPreserve(prepared));
-    this._parseModules(filename,prepared,content,{headerOnly:isHeaderOnly});
-    // [mica3 1.1] Backfill subModules on already-loaded >2MB headerOnly parents when child modules arrive later
+    if(/\bpackage\b/.test(prepared))this._parsePackages(prepared);
+    this._parseModules(filename,prepared,content,{headerOnly:isHeaderOnly,preStripped:true});
+    // [mica3 1.1 + v3.7.1 P1-11] Backfill subModules on already-loaded headerOnly parents (comment-stripped & per-module scoped)
     const newModNames=new Set(Object.values(this.modules).filter(m=>m&&m.filename===filename&&!m.isInterface&&!m.key?.startsWith('__user__::')).map(m=>m.name));
     if(newModNames.size>0){
+      const strippedFileCache=new Map();
       for(const hm of Object.values(this.modules)){
         if(!hm||!hm.isHeaderOnly||hm.filename===filename)continue;
         const src=this.sourceFiles?.[hm.filename];
         if(!src)continue;
-        const hits=this._scanSubModulesOnly(src,newModNames);
+        let cleanSrc=strippedFileCache.get(hm.filename);
+        if(cleanSrc===undefined){
+          cleanSrc=this._stripCommentsPreserve(src);
+          strippedFileCache.set(hm.filename,cleanSrc);
+        }
+        const modHdrRe=new RegExp(`\\bmodule\\s+(?:(?:automatic|static)\\s+)?${hm.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`);
+        const hmM=modHdrRe.exec(cleanSrc);
+        if(!hmM)continue;
+        const hmEnd=this._findEndmodule(cleanSrc,hmM.index+hmM[0].length);
+        if(hmEnd<0)continue;
+        const modSlice=cleanSrc.slice(hmM.index+hmM[0].length,hmEnd);
+        const hits=this._scanSubModulesOnly(modSlice,newModNames,{targetedOnly:true});
         if(hits.length>0){
           if(!Array.isArray(hm.subModules))hm.subModules=[];
           for(const h of hits)if(h!==hm.name&&!hm.subModules.includes(h))hm.subModules.push(h);
@@ -281,6 +349,67 @@ class VerilogParser{
       for(const inst of Object.values(instances))inst.invalidateMeta?.();
     }
     if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+  }
+  // [v3.7.1 P1-2] Single-source-of-truth reparse on define changes
+  reparseAllSources(definesStr){
+    if(definesStr!==undefined)this.setDefines(definesStr);
+    const sources={...(this.sourceFiles||{})};
+    if(!Object.keys(sources).length)return {reparsedFiles:0,disappearedModules:[]};
+    const savedWraps={};
+    const savedWrapAttach=new Map();
+    const savedTemplates=new Map();
+    const prevNonUserMods={};
+    for(const [k,m] of Object.entries(this.modules)){
+      if(!m)continue;
+      if(m._savedGroupTemplate)savedTemplates.set(k,m._savedGroupTemplate);
+      if(m.isWrap)savedWraps[k]=m;
+      else if(!k.startsWith('__user__::')){
+        prevNonUserMods[k]=m;
+        if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
+      }
+    }
+    this.defines={};this.packages={};this.structs={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};
+    // Pre-populate sourceFiles so sibling .sv cross-`include` resolves cleanly on the first pass
+    this.sourceFiles={...sources};
+    const orderedEntries=Object.entries(sources);
+    if(typeof _micaFileOrder==='function')orderedEntries.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
+    const prevReloadOpts=this._reloadOpts;
+    this._reloadOpts={silent:true};
+    try{
+      for(const [name,text] of orderedEntries){
+        if(/\.json$/i.test(name))continue;
+        this.parseFile(name,text);
+      }
+    }finally{
+      this._reloadOpts=prevReloadOpts||null;
+    }
+    for(const [k,oldRef] of Object.entries(prevNonUserMods)){
+      if(this.modules[k]===oldRef)delete this.modules[k];
+    }
+    for(const [k,m] of Object.entries(savedWraps))this.modules[k]=m;
+    for(const [k,m] of Object.entries(this.modules)){
+      if(!m)continue;
+      const att=savedWrapAttach.get(m.name);
+      if(att&&!m.isWrap&&!m.wrapData){m.wrapData=att.wrapData;m.wrapMeta=att.wrapMeta;m.wrapFilename=att.wrapFilename;}
+      if(savedTemplates.has(k)&&!m._savedGroupTemplate)m._savedGroupTemplate=savedTemplates.get(k);
+    }
+    // Warn if any instantiated module disappeared under updated defines
+    const disappearedModules=[];
+    if(typeof instances!=='undefined'&&instances){
+      for(const inst of Object.values(instances)){
+        if(!inst||inst.moduleKey?.startsWith('__user__::'))continue;
+        if(!this.modules[inst.moduleKey]){
+          const msg=`Instantiated module "${inst.moduleName}" (${inst.instanceName}) disappeared under updated defines`;
+          disappearedModules.push(inst.moduleName);
+          this.parseWarnings.push({file:inst.moduleKey.split('::')[0]||'',module:inst.moduleName,msg});
+          if(typeof logMsg==='function')logMsg(`[Defines] ${msg}`);
+        }
+        inst.invalidateMeta?.();
+      }
+    }
+    if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(this.modules);
+    if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+    return {reparsedFiles:orderedEntries.filter(([n])=>!/\.json$/i.test(n)).length,disappearedModules};
   }
   getStruct(typeName){
     if(!typeName)return null;
@@ -428,16 +557,24 @@ class VerilogParser{
     }
   }
   _findBalanced(str,start,open,close){
-    let d=1;
+    let d=1,inStr=false,esc=false;
     for(let i=start+1;i<str.length;i++){
-      if(str[i]===open)d++;
-      else if(str[i]===close){d--;if(d===0)return i;}
+      const ch=str[i];
+      if(inStr){
+        if(esc){esc=false;continue;}
+        if(ch==='\\'){esc=true;continue;}
+        if(ch==='"')inStr=false;
+        continue;
+      }
+      if(ch==='"'){inStr=true;continue;}
+      if(ch===open)d++;
+      else if(ch===close){d--;if(d===0)return i;}
     }
     return -1;
   }
   _parseModules(filename,content,originalContent=content,opts={}){
     const headerOnly=!!opts.headerOnly;
-    const clean=this._stripCommentsPreserve(content);
+    const clean=opts.preStripped?content:this._stripCommentsPreserve(content);
     // [v3.6 P1-08] Mask package...endpackage blocks so global _parseStructs never clobbers package-scoped structs
     const cleanNoPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>this._blankPreserve(s));
     if(/\btypedef\s+struct\s+packed\b/.test(cleanNoPkg))this._parseStructs(cleanNoPkg,null,{});
@@ -472,8 +609,9 @@ class VerilogParser{
     let m;
     while((m=modRe.exec(clean))!==null){
       const modName=m[1];
-      // Skip common keywords that contain 'module'
+      // Skip common keywords that contain 'module' or forward `extern module` declarations
       if(modName==='endmodule'||modName==='macromodule')continue;
+      if(/\bextern\s+$/.test(clean.slice(Math.max(0,m.index-16),m.index)))continue;
       let pos=m.index+m[0].length;
       // Skip whitespace
       while(pos<clean.length&&/\s/.test(clean[pos]))pos++;
@@ -518,12 +656,15 @@ class VerilogParser{
       const isOverwrite=!!this.modules[key];
       const params=this._parseParams(paramStr,headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,65536)):bodyStr);
       let ports=this._parsePortsANSI(portStr,params,portStart,knownInterfaces,modName);
-      const bodyPorts=headerOnly
-        ?(ports.some(p=>p.direction==='inout'&&!p.width&&!p.type)?this._parseBodyPortDecls(bodyStr.slice(0,Math.min(bodyStr.length,131072)),pos,knownInterfaces,modName):[])
-        :this._parseBodyPortDecls(bodyStr,pos,knownInterfaces,modName);
+      const needsBodyPorts=ports.length>0&&!ports.some(p=>p._ansiExplicit);
+      const bodyPorts=needsBodyPorts
+        ?this._parseBodyPortDecls(headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,131072)):bodyStr,pos,knownInterfaces,modName)
+        :[];
+      for(const p of ports)delete p._ansiExplicit;
       if(bodyPorts.length>0){
         const pm={};for(const p of ports)pm[p.name]=p;
         for(const bp of bodyPorts){
+          delete bp._ansiExplicit;
           if(pm[bp.name])Object.assign(pm[bp.name],bp);
           else ports.push(bp);
         }
@@ -559,6 +700,7 @@ class VerilogParser{
       const modSrc=headerOnly?{sPos:0,text:`// [Header-Only] ${filename}::${modName} (${ports.length} ports)`}:_origRange(m.index,endMod+8);
       this.modules[key]={name:modName,filename,params,ports,imports,key,sourceGroups,layoutStyle,
         subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
+      if(prevMod?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevMod._savedGroupTemplate;
       const wrapSrc=prevWrap||(prevMod?.wrapData?prevMod:null);
       if(wrapSrc){
         this.modules[key].wrapData=wrapSrc.wrapData;
@@ -634,8 +776,14 @@ class VerilogParser{
             inst.clocks=inst.clocks.filter(n=>newPorts.has(n));
             inst.resets=inst.resets.filter(n=>newPorts.has(n));
             inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>newPorts.has(n));
-            inst.clockGroups=inst.clockGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
-            inst.resetGroups=inst.resetGroups?.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2)||null;
+            if(inst.clockGroups){
+              inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+              if(inst.clockGroups.length===0)inst.clockGroups=null;
+            }
+            if(inst.resetGroups){
+              inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:g.portNames.filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+              if(inst.resetGroups.length===0)inst.resetGroups=null;
+            }
             // Migrate ties
             const newTies={};
             for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}
@@ -748,11 +896,83 @@ class VerilogParser{
       const params=this._parseParams(paramStr,bodyStr);
       let ports=this._parsePortsANSI(portStr,params,portStart,knownInterfaces);
       const modports=this._parseModports(bodyStr);
-      const bodyPorts=this._parseBodyPortDecls(bodyStr,pos,knownInterfaces);
-      if(bodyPorts.length>0){const pm={};for(const p of ports)pm[p.name]=p;for(const bp of bodyPorts){if(pm[bp.name])Object.assign(pm[bp.name],bp);}}
+      const needsIfBodyPorts=ports.length>0&&!ports.some(p=>p._ansiExplicit);
+      const bodyPorts=needsIfBodyPorts?this._parseBodyPortDecls(bodyStr,pos,knownInterfaces):[];
+      for(const p of ports)delete p._ansiExplicit;
+      if(bodyPorts.length>0){const pm={};for(const p of ports)pm[p.name]=p;for(const bp of bodyPorts){delete bp._ansiExplicit;if(pm[bp.name])Object.assign(pm[bp.name],bp);}}
       const ifSignals=this._parseInterfaceSignals(bodyStr);
+      const prevIf=this.modules[key];
       const ifSrc=_origRange(m.index,endIf+12);
       this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,ifSignals,key,isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
+      if(prevIf?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevIf._savedGroupTemplate;
+      if(typeof corpus!=='undefined'&&corpus&&typeof corpus.updateModule==='function')corpus.updateModule(key,this.modules[key]);
+      // [v3.7.1 P0-1] Migrate instantiated interface cards on reload / define reparse (preserving modport ports & wires)
+      if(prevIf&&typeof instances!=='undefined'&&instances){
+        const effectiveIfPorts=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])],cooccurInsts:[...(p.cooccurInsts||[])]}));
+        const seenIfPortNames=new Set(effectiveIfPorts.map(p=>p.name));
+        for(const [mpName,sigs] of Object.entries(modports||{})){
+          if(seenIfPortNames.has(mpName))continue;
+          seenIfPortNames.add(mpName);
+          effectiveIfPorts.push({name:mpName,direction:'interface',width:'',dimensions:[],isClk:false,isRst:false,ifType:ifName,ifModport:mpName,ifSigs:sigs});
+        }
+        const newPorts=new Set(effectiveIfPorts.map(p=>p.name));
+        const newParamDefs={};
+        for(const p of params)if(!p.isLocal)newParamDefs[p.name]=p.default||p.value||'';
+        const oldParamDefs={};
+        for(const p of (prevIf.params||[]))if(!p.isLocal)oldParamDefs[p.name]=p.default||p.value||'';
+        for(const inst of Object.values(instances)){
+          if(inst.moduleKey!==key)continue;
+          const oldPortNames=new Set((inst.ports||[]).map(p=>p.name));
+          const nextParams={};
+          for(const [pk,defVal] of Object.entries(newParamDefs)){
+            const curVal=inst.params?.[pk];
+            nextParams[pk]=(curVal===undefined||curVal===oldParamDefs[pk])?defVal:curVal;
+          }
+          inst.params=nextParams;
+          inst.ports=JSON.parse(JSON.stringify(effectiveIfPorts));
+          inst.portGroups=(inst.portGroups||[]).filter(g=>{
+            g.portNames=(g.portNames||[]).filter(n=>newPorts.has(n));
+            return g.portNames.length>=2||g._userCreated;
+          });
+          inst.clocks=(inst.clocks||[]).filter(n=>newPorts.has(n));
+          inst.resets=(inst.resets||[]).filter(n=>newPorts.has(n));
+          inst.ungroupedPorts=(inst.ungroupedPorts||[]).filter(n=>newPorts.has(n));
+          if(inst.clockGroups){
+            inst.clockGroups=inst.clockGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+            if(inst.clockGroups.length===0)inst.clockGroups=null;
+          }
+          if(inst.resetGroups){
+            inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
+            if(inst.resetGroups.length===0)inst.resetGroups=null;
+          }
+          for(const prop of ['_ties','_tiesKind','_exposeTop','_constSlices','_dstDefaultFill','_sliceTopTies','_portOverrides']){
+            if(!inst[prop])continue;
+            for(const pn of Object.keys(inst[prop]))if(!newPorts.has(pn))delete inst[prop][pn];
+          }
+          if(typeof connections!=='undefined'){
+            for(let ci=connections.length-1;ci>=0;ci--){
+              const c=connections[ci];
+              if((c.srcInst===inst.id&&!newPorts.has(c.srcPort))||(c.dstInst===inst.id&&!newPorts.has(c.dstPort))){
+                if(typeof selectedConnId!=='undefined'&&selectedConnId===c.id)selectedConnId=null;
+                connections.splice(ci,1);
+                if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
+              }
+            }
+          }
+          inst.invalidateMeta?.();
+          for(const np of inst.ports){
+            if(oldPortNames.has(np.name))continue;
+            if((inst.portGroups||[]).some(g=>(g.portNames||[]).includes(np.name)))continue;
+            if(np.direction==='interface'){if(!inst.ungroupedPorts.includes(np.name))inst.ungroupedPorts.push(np.name);}
+            else if(np.isClk){if(!inst.clocks.includes(np.name))inst.clocks.push(np.name);}
+            else if(np.isRst){if(!inst.resets.includes(np.name))inst.resets.push(np.name);}
+            else if(!inst.ungroupedPorts.includes(np.name))inst.ungroupedPorts.push(np.name);
+          }
+          const assigned=new Set([...(inst.portGroups||[]).flatMap(g=>g.portNames||[]),...inst.clocks,...inst.resets]);
+          inst.ungroupedPorts=[...new Set(inst.ungroupedPorts.filter(n=>!assigned.has(n)))];
+          inst._subGroupClkRst?.();
+        }
+      }
     }
   }
   computeModulePortDiff(oldPorts,newPorts){
@@ -774,8 +994,13 @@ class VerilogParser{
     const out={};
     const usedAdded=new Set();
     const flipDir=d=>d==='input'?'output':(d==='output'?'input':d);
+    const _canonToks=nm=>{
+      const raw=(typeof _tokenize==='function'?_tokenize(nm):String(nm||'').toLowerCase().split('_').filter(Boolean));
+      return raw.map(t=>(typeof _TOKEN_CANONICAL!=='undefined'&&_TOKEN_CANONICAL[t])||(typeof _TOKEN_ABBREV!=='undefined'&&_TOKEN_ABBREV[t])||t);
+    };
     for(const rp of (removedPorts||[])){
       const cands=[];
+      const aCanon=_canonToks(rp.name).join('_');
       for(const ap of (addedPorts||[])){
         if(ap.direction!==rp.direction)continue;
         let score=0;
@@ -784,20 +1009,24 @@ class VerilogParser{
           const res=matcher.scorePortPair(inst,rp,inst,dummyAdded,{});
           score=isFinite(res.score)?res.score:0;
         }
-        // Boost close lexical renames (e.g. tx_data -> tx_dat, aw_addr -> awaddr)
+        // Boost close lexical & canonical/abbreviation renames (e.g. pkt_valid <-> pkt_vld, tx_data -> tx_dat)
         const aL=rp.name.toLowerCase(),bL=ap.name.toLowerCase();
         let lcp=0;const minL=Math.min(aL.length,bL.length);
         while(lcp<minL&&aL[lcp]===bL[lcp])lcp++;
         const aFlat=aL.replace(/_/g,''),bFlat=bL.replace(/_/g,'');
         const flatMatch=aFlat===bFlat?92:0;
+        const bCanon=_canonToks(ap.name).join('_');
+        const canonMatch=(aCanon&&aCanon===bCanon)?90:0;
         const pfxScore=Math.round((lcp/Math.max(1,Math.max(aL.length,bL.length)))*85)+((rp.width||'')===(ap.width||'')?10:0);
-        score=Math.max(score,flatMatch,pfxScore);
+        score=Math.max(score,flatMatch,canonMatch,pfxScore);
         cands.push({name:ap.name,score});
       }
       cands.sort((a,b)=>b.score-a.score);
-      const top=cands.find(c=>!usedAdded.has(c.name)&&c.score>=70)||null;
-      if(top)usedAdded.add(top.name);
-      out[rp.name]={best:top?top.name:'',score:top?top.score:(cands[0]?.score||0),candidates:cands};
+      const topCand=cands.find(c=>!usedAdded.has(c.name)&&c.score>=70)||null;
+      const runnerUp=topCand?cands.find(c=>c.name!==topCand.name&&!usedAdded.has(c.name)):null;
+      const clearWinner=topCand&&(!runnerUp||(topCand.score-runnerUp.score)>=15)?topCand:null;
+      if(clearWinner)usedAdded.add(clearWinner.name);
+      out[rp.name]={best:clearWinner?clearWinner.name:'',score:clearWinner?clearWinner.score:(cands[0]?.score||0),candidates:cands};
     }
     return out;
   }
@@ -837,11 +1066,11 @@ class VerilogParser{
     if(Array.isArray(inst.resetGroups))for(const g of inst.resetGroups)g.portNames=(g.portNames||[]).map(pn=>map.get(pn)||pn);
   }
   _findEndmodule(str,start){
-    const re=/endmodule\b/g;re.lastIndex=start;
+    const re=/\bendmodule\b/g;re.lastIndex=start;
     const m=re.exec(str);return m?m.index:-1;
   }
   _findEndinterface(str,start){
-    const re=/endinterface\b/g;re.lastIndex=start;
+    const re=/\bendinterface\b/g;re.lastIndex=start;
     const m=re.exec(str);return m?m.index:-1;
   }
   _parseModports(bodyStr){
@@ -1001,9 +1230,14 @@ class VerilogParser{
       if(local)p.isLocal=true;
       return p;
     }
-    const afterType=body.replace(/^(?:(?:automatic|static|integer|int|longint|shortint|byte|real|realtime|signed|unsigned|logic|bit|reg|string|\w+::\w+)\s+)*/,'');
+    let afterType=body.replace(/^(?:(?:automatic|static|integer|int|longint|shortint|byte|real|realtime|signed|unsigned|logic|bit|reg|string|\w+::\w+)(?:\s+|(?=\[)))*/,'');
+    const customArrType=afterType.match(/^([A-Za-z_]\w*)\s*(?=\[)/);
+    if(customArrType){
+      const trial=this._peelLeadingBrackets(afterType.slice(customArrType[0].length));
+      if(/^[A-Za-z_]\w*\b/.test(trial.rest))afterType=afterType.slice(customArrType[0].length);
+    }
     const peeled=this._peelLeadingBrackets(afterType);
-    const m=peeled.rest.match(/^(\w+)\s*(?:=\s*(.+))?$/);
+    const m=peeled.rest.match(/^(?:[\w:]+\s+)?(\w+)(?:\s*\[[^\]]*\])*\s*(?:=\s*([\s\S]+))?$/);
     if(m){
       const val=(m[2]||'1').trim();
       const p={name:m[1],default:val,value:val};
@@ -1024,11 +1258,18 @@ class VerilogParser{
     return {brackets,rest:s};
   }
   _splitComma(str){
-    const parts=[];let d=0,start=0;
+    const parts=[];let d=0,start=0,inStr=false,esc=false;
     for(let i=0;i<str.length;i++){
       const c=str[i];
+      if(inStr){
+        if(esc){esc=false;continue;}
+        if(c==='\\'){esc=true;continue;}
+        if(c==='"')inStr=false;
+        continue;
+      }
+      if(c==='"'){inStr=true;continue;}
       if(c==='('||c==='['||c==='{')d++;
-      else if(c===')'||c===']'||c==='}')d--;
+      else if(c===')'||c===']'||c==='}'){if(d>0)d--;}
       else if(c===','&&d===0){parts.push(str.substring(start,i));start=i+1;}
     }
     parts.push(str.substring(start));return parts.map(s=>s.trim()).filter(Boolean);
@@ -1085,7 +1326,7 @@ class VerilogParser{
       if(p.startsWith('.')||/^interface\s+/.test(p)){
         const nm=p.match(/\.(\w+)\s*\(/);
         const name=nm?nm[1]:p.replace(/^interface\s+/,'').trim().split(/\s+/).pop();
-        ports.push({name,direction:'interface',width:'',dimensions:[],isClk:false,isRst:false,_srcIdx:absIdx,pragmaBus});
+        ports.push({name,direction:'interface',width:'',dimensions:[],isClk:false,isRst:false,_srcIdx:absIdx,pragmaBus,_ansiExplicit:true});
         continue;
       }
       const dirMatch=p.match(/^(input|output|inout|ref)\b\s*/i);
@@ -1105,7 +1346,7 @@ class VerilogParser{
       if(!dirMatch&&ifM&&(ifM[2]||knownInterfaces.has(ifM[1]))){
         ctx={direction:null,type:'',width:''};
         ports.push({name,direction:'interface',width:'',dimensions:dims,isClk:false,isRst:false,
-          ifType:ifM[1],ifModport:ifM[2]||'',_srcIdx:absIdx,pragmaBus});
+          ifType:ifM[1],ifModport:ifM[2]||'',_srcIdx:absIdx,pragmaBus,_ansiExplicit:true});
         continue;
       }
       const brackets=(typeof _extractTopBrackets==='function'?_extractTopBrackets(prefix):[]).map(b=>b.inner.trim());
@@ -1130,14 +1371,22 @@ class VerilogParser{
         continue;
       }
       ports.push({name,direction:ctx.direction,width:ctx.width||'',dimensions:dims,type:ctx.type||'',
-        isClk:false,isRst:false,_srcIdx:absIdx,pragmaBus});
+        isClk:false,isRst:false,_srcIdx:absIdx,pragmaBus,_ansiExplicit:true});
     }
     return ports;
   }
   _parseBodyPortDecls(bodyStr,baseIndex=0,knownInterfaces=new Set(),modName=''){
     const ports=[];
     let masked=bodyStr;
-    for(const [startRe,endRe] of [[/\bfunction\b/g,/\bendfunction\b/g],[/\btask\b/g,/\bendtask\b/g],[/\bgenerate\b/g,/\bendgenerate\b/g]]){
+    for(const [startRe,endRe] of [
+      [/\bfunction\b/g,/\bendfunction\b/g],
+      [/\btask\b/g,/\bendtask\b/g],
+      [/\bgenerate\b/g,/\bendgenerate\b/g],
+      [/\bclocking\b/g,/\bendclocking\b/g],
+      [/\bproperty\b/g,/\bendproperty\b/g],
+      [/\bsequence\b/g,/\bendsequence\b/g],
+      [/\bchecker\b/g,/\bendchecker\b/g],
+    ]){
       let sm;
       while((sm=startRe.exec(masked))!==null){
         endRe.lastIndex=sm.index+sm[0].length;
@@ -1148,6 +1397,7 @@ class VerilogParser{
       }
     }
     masked=masked.replace(/\bmodport\b[\s\S]*?;/g,m=>this._blankPreserve(m));
+    masked=masked.replace(/"(?:\\.|[^"\\])*"/g,m=>this._blankPreserve(m));
     const re=/\b(input|output|inout)\b[^;]*;/g;
     let m;
     while((m=re.exec(masked))!==null){
@@ -1205,6 +1455,9 @@ class VerilogParser{
       ahblite:'AHB-Lite',ahb:'AHB',ahb5:'AHB5-Initiator',
       uart:'UART',iic:'I2C_EXT',i2c:'I2C_EXT',i2c_int:'I2C_INT',spi:'SPI',qspi:'QSPI',gpio:'GPIO',
       jtag:'JTAG',can:'CAN',rgmii:'RGMII',rmii:'RMII',mii:'MII',swd:'SWD',
+      mdio:'MDIO_EXT',xgmii:'XGMII',ulpi:'ULPI',utmi:'UTMI+',
+      pipe:'PIPE',dpi:'DPI',avalon:'Avalon-MM',avalon_st:'Avalon-ST',
+      tilelink:'TileLink',obi:'OBI',
     };
     const proto=protoMap[rawProto]||rawProto.toUpperCase();
     return {proto,busName:parts[1],sigName:parts[2].toLowerCase(),rawProto};
@@ -1323,7 +1576,7 @@ class VerilogParser{
     }
     return 'grouped';
   }
-  _scanSubModulesOnly(bodyStr,knownModNames=null){
+  _scanSubModulesOnly(bodyStr,knownModNames=null,opts={}){
     const subModules=new Set();
     if(!bodyStr)return [];
     const _SV_GATE_PRIMS=new Set(['and','nand','or','nor','xor','xnor','buf','not','bufif0','bufif1','notif0','notif1','pullup','pulldown','nmos','pmos','cmos','rnmos','rpmos','rcmos','tran','rtran','tranif0','tranif1','rtranif0','rtranif1']);
@@ -1332,9 +1585,19 @@ class VerilogParser{
       'task','endtask','generate','endgenerate','initial','localparam','parameter','wire','reg','logic',
       'input','output','inout','return','assert','cover','assume','property','sequence','typedef','struct',
       'enum','union','interface','modport','import','export','package','class','virtual','static','automatic']);
+    const _DECL_PRE_KW=new Set(['function','task','typedef','class','extern','virtual','pure']);
     const _isWordCh=c=>!!c&&/[A-Za-z0-9_$]/.test(c);
-    // [micas #6 + mica3 1.1] Fast targeted scan for >512KB bodies using indexOf over knownModNames (supports array & positional insts)
-    if(bodyStr.length>512*1024&&knownModNames&&knownModNames.size>0){
+    const _hasDeclPrev=(str,idx)=>{
+      const m=str.slice(Math.max(0,idx-32),idx).match(/\b([A-Za-z_]\w*)\s*$/);
+      return !!(m&&_DECL_PRE_KW.has(m[1]));
+    };
+    const _hasInstTerm=(str,closeIdx)=>{
+      let p=closeIdx+1;
+      while(p<str.length&&/\s/.test(str[p]))p++;
+      return str[p]===';'||str[p]===',';
+    };
+    // [micas #6 + mica3 1.1 + v3.7.1 P1-11/P2-7] Fast targeted scan for >512KB bodies or explicit targetedOnly using indexOf
+    if((opts.targetedOnly||bodyStr.length>512*1024)&&knownModNames&&knownModNames.size>0){
       const instSticky=/([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*\(/y;
       for(const modT of knownModNames){
         if(!modT||kwSkip.has(modT)||_SV_GATE_PRIMS.has(modT))continue;
@@ -1344,6 +1607,7 @@ class VerilogParser{
           if(idx<0)break;
           searchFrom=idx+modT.length;
           if((idx>0&&_isWordCh(bodyStr[idx-1]))||_isWordCh(bodyStr[searchFrom]))continue;
+          if(_hasDeclPrev(bodyStr,idx))continue;
           let pos=searchFrom;
           while(pos<bodyStr.length&&/\s/.test(bodyStr[pos]))pos++;
           if(bodyStr[pos]==='#'){
@@ -1360,7 +1624,7 @@ class VerilogParser{
           if(!instM||kwSkip.has(instM[1]))continue;
           const openIdx=pos+instM[0].length-1;
           const closeIdx=this._findBalanced(bodyStr,openIdx,'(',')');
-          if(closeIdx<0)continue;
+          if(closeIdx<0||!_hasInstTerm(bodyStr,closeIdx))continue;
           subModules.add(modT);
           break;
         }
@@ -1372,7 +1636,7 @@ class VerilogParser{
     let im;
     while((im=headRe.exec(scanStr))!==null){
       const modT=im[1];
-      if(kwSkip.has(modT)||_SV_GATE_PRIMS.has(modT))continue;
+      if(kwSkip.has(modT)||_SV_GATE_PRIMS.has(modT)||_hasDeclPrev(scanStr,im.index))continue;
       let pos=im.index+im[0].length;
       if(im[2]==='#'){
         while(pos<scanStr.length&&/\s/.test(scanStr[pos]))pos++;
@@ -1390,7 +1654,7 @@ class VerilogParser{
       if(kwSkip.has(instN))continue;
       const openIdx=pos+instM[0].length-1;
       const closeIdx=this._findBalanced(scanStr,openIdx,'(',')');
-      if(closeIdx<0)continue;
+      if(closeIdx<0||!_hasInstTerm(scanStr,closeIdx))continue;
       subModules.add(modT);
       headRe.lastIndex=closeIdx+1;
     }
@@ -1438,11 +1702,14 @@ class VerilogParser{
       'task','endtask','generate','endgenerate','initial','localparam','parameter','wire','reg','logic',
       'input','output','inout','return','assert','cover','assume','property','sequence','typedef','struct',
       'enum','union','interface','modport','import','export','package','class','virtual','static','automatic']);
+    const _DECL_PRE_KW=new Set(['function','task','typedef','class','extern','virtual','pure']);
     const headRe=/\b([A-Za-z_]\w*)\s*(#)?/g;
     let im;
     while((im=headRe.exec(bodyStr))!==null){
       const modT=im[1];
       if(kwSkip.has(modT)||_SV_GATE_PRIMS.has(modT))continue;
+      const preM=bodyStr.slice(Math.max(0,im.index-32),im.index).match(/\b([A-Za-z_]\w*)\s*$/);
+      if(preM&&_DECL_PRE_KW.has(preM[1]))continue;
       let pos=im.index+im[0].length;
       if(im[2]==='#'){
         while(pos<bodyStr.length&&/\s/.test(bodyStr[pos]))pos++;
@@ -1462,6 +1729,9 @@ class VerilogParser{
       const openIdx=pos+instM[0].length-1;
       const closeIdx=this._findBalanced(bodyStr,openIdx,'(',')');
       if(closeIdx<0)continue;
+      let termPos=closeIdx+1;
+      while(termPos<bodyStr.length&&/\s/.test(bodyStr[termPos]))termPos++;
+      if(bodyStr[termPos]!==';'&&bodyStr[termPos]!==',')continue;
       const connStr=bodyStr.slice(openIdx+1,closeIdx);
       subModules.add(modT);
       if(!connStr.includes('.')){headRe.lastIndex=closeIdx+1;continue;}

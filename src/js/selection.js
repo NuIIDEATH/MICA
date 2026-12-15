@@ -50,8 +50,27 @@ function focusSourceQuiet(instId){
 function flashPort(instId,portName){
   document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
   const dom=document.getElementById('inst-'+instId);if(!dom||!portName)return;
-  const el=dom.querySelector(`.port-dot[data-port="${CSS.escape(portName)}"]`);if(!el)return;
-  const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');
+  const el=dom.querySelector(`.port-dot[data-port="${CSS.escape(portName)}"]`);
+  if(el){
+    const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');
+    return;
+  }
+  const inst=instances[instId];if(!inst)return;
+  const grp=(inst.portGroups||[]).find(g=>(g.portNames||[]).includes(portName));
+  let hdr=grp?dom.querySelector(`.group-header[data-group="${CSS.escape(grp.name)}"]`):null;
+  if(!hdr){
+    const pObj=inst.getPort(portName);
+    if(pObj?.isClk){
+      const cg=(inst.clockGroups||[]).find(g=>(g.portNames||[]).includes(portName));
+      hdr=(!inst._clkCollapsed&&cg?dom.querySelector(`.group-header[data-clk-group="${CSS.escape(cg.name)}"]`):null)
+        ||dom.querySelector('.group-header[data-section="clk"]');
+    }else if(pObj?.isRst){
+      const rg=(inst.resetGroups||[]).find(g=>(g.portNames||[]).includes(portName));
+      hdr=(!inst._rstCollapsed&&rg?dom.querySelector(`.group-header[data-rst-group="${CSS.escape(rg.name)}"]`):null)
+        ||dom.querySelector('.group-header[data-section="rst"]');
+    }
+  }
+  if(hdr)hdr.classList.add('port-flash');
 }
 function centerOnInstance(instId){
   const inst=instances[instId];if(!inst)return;
@@ -61,7 +80,7 @@ function centerOnInstance(instId){
     const ww=wDom?wDom.getBoundingClientRect().width/zoom:Math.min(outerWrap.w,260);
     const wh=wDom?wDom.getBoundingClientRect().height/zoom:120;
     const wr=canvasWrap.getBoundingClientRect();
-    zoom=Math.min(wr.width/(ww+80),wr.height/(wh+80),1.5);
+    zoom=Math.max(0.1,Math.min(wr.width/(ww+80),wr.height/(wh+80),1.5));
     panX=-(outerWrap.x+ww/2)*zoom+wr.width/2;
     panY=-(outerWrap.y+wh/2)*zoom+wr.height/2;
     applyTransform();if(typeof renderMinimap==='function')renderMinimap();
@@ -74,7 +93,7 @@ function centerOnInstance(instId){
   const wr=canvasWrap.getBoundingClientRect();
   // Zoom to fit with 80% of viewport
   const zx=wr.width/(iw+80),zy=wr.height/(ih+80);
-  zoom=Math.min(zx,zy,1.5);
+  zoom=Math.max(0.1,Math.min(zx,zy,1.5));
   panX=-(inst.x+iw/2)*zoom+wr.width/2;
   panY=-(inst.y+ih/2)*zoom+wr.height/2;
   applyTransform();if(typeof renderMinimap==='function')renderMinimap();

@@ -34,6 +34,11 @@ document.addEventListener('keydown',e=>{
       saveSnapshot();
       for(const id of ids)deleteInstance(id,{skipSnapshot:true});
     }
+    else if(selectedWrapper){
+      deleteWrapper(selectedWrapper);
+      selectedWrapper=null;
+      updateProps();
+    }
   }
   const k=e.key.toLowerCase(),mod=e.ctrlKey||e.metaKey;
   if(k==='d'&&mod&&(selectedId||multiSelected.size>0)&&!_isTypingTarget()){e.preventDefault();duplicateInstance(selectedId);}
@@ -43,10 +48,11 @@ document.addEventListener('keydown',e=>{
   if(k==='c'&&mod&&e.shiftKey&&!_isTypingTarget()){e.preventDefault();document.getElementById('btn-auto-connect').click();}
   if(k==='a'&&mod&&!_isTypingTarget()){
     e.preventDefault();
+    selectedWrapper=null;selectedConnId=null;
     const hiddenByCollapsed=new Set(wrappers.filter(w=>w.collapsed).flatMap(w=>[...w.instances]));
     const all=Object.keys(instances).filter(id=>!hiddenByCollapsed.has(id));
     if(all.length>0){selectedId=all[0];multiSelected=new Set(all.slice(1));}
-    renderAllInstances();updateProps();
+    renderAllInstances();renderWrappers();updateProps();
   }
   if(mod&&k==='f'&&!_isTypingTarget()){e.preventDefault();openQuickFind();}
 });
@@ -250,7 +256,20 @@ function renderMinimap(){
   // Find bounds of all instances and wrappers
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   const ids=Object.keys(instances);
+  const _isHiddenInCollapsedWrap=id=>typeof _getOuterCollapsedWrapper==='function'&&!!_getOuterCollapsedWrapper(id);
+  const _hasCollapsedAnc=w=>{
+    let p=w.parent;const seen=new Set([w.id]);
+    while(p&&!seen.has(p)){seen.add(p);const pw=wrappers.find(x=>x.id===p);if(!pw)break;if(pw.collapsed)return true;p=pw.parent;}
+    return false;
+  };
+  const _wrapDims=w=>{
+    if(!w.collapsed)return {w:w.w,h:w.h};
+    const wd=document.getElementById(w.id);
+    if(wd){const r=wd.getBoundingClientRect();return {w:r.width/zoom,h:r.height/zoom};}
+    return {w:Math.min(w.w,260),h:Math.min(w.h,120)};
+  };
   for(const id of ids){
+    if(_isHiddenInCollapsedWrap(id))continue;
     const inst=instances[id];
     const dom=document.getElementById('inst-'+id);
     if(dom){const r=dom.getBoundingClientRect();const w=r.width/zoom,h=r.height/zoom;
@@ -263,8 +282,10 @@ function renderMinimap(){
   }
   // Include wrappers in bounds
   for(const w of wrappers){
+    if(_hasCollapsedAnc(w))continue;
+    const wd=_wrapDims(w);
     minX=Math.min(minX,w.x);minY=Math.min(minY,w.y);
-    maxX=Math.max(maxX,w.x+w.w);maxY=Math.max(maxY,w.y+w.h);
+    maxX=Math.max(maxX,w.x+wd.w);maxY=Math.max(maxY,w.y+wd.h);
   }
   if(ids.length===0&&wrappers.length===0)return;
   // Add padding
@@ -277,15 +298,18 @@ function renderMinimap(){
   // Draw wrappers (behind instances)
   ctx.setLineDash([2,2]);
   for(const w of wrappers){
+    if(_hasCollapsedAnc(w))continue;
+    const wd=_wrapDims(w);
     const sx=offX+(w.x-minX)*scale,sy=offY+(w.y-minY)*scale;
     ctx.strokeStyle='rgba(229,192,123,.4)';ctx.lineWidth=1;
     ctx.fillStyle='rgba(229,192,123,.06)';
-    ctx.fillRect(sx,sy,w.w*scale,w.h*scale);
-    ctx.strokeRect(sx,sy,w.w*scale,w.h*scale);
+    ctx.fillRect(sx,sy,wd.w*scale,wd.h*scale);
+    ctx.strokeRect(sx,sy,wd.w*scale,wd.h*scale);
   }
   ctx.setLineDash([]);
   // Draw instances
   for(const id of ids){
+    if(_isHiddenInCollapsedWrap(id))continue;
     const inst=instances[id];
     const sx=offX+(inst.x-minX)*scale,sy=offY+(inst.y-minY)*scale;
     const dom=document.getElementById('inst-'+id);
@@ -311,15 +335,23 @@ minimap.addEventListener('mousedown',e=>{
   // Calculate world position from minimap coords (inverse of renderMinimap)
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   for(const id of Object.keys(instances)){
+    if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(id))continue;
     const inst=instances[id];const dom=document.getElementById('inst-'+id);
     const w=(dom?dom.getBoundingClientRect().width/zoom:220);
     const h=(dom?dom.getBoundingClientRect().height/zoom:40);
     minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
     maxX=Math.max(maxX,inst.x+w);maxY=Math.max(maxY,inst.y+h);
   }
+  const _hasCollapsedAncClick=w=>{
+    let p=w.parent;const seen=new Set([w.id]);
+    while(p&&!seen.has(p)){seen.add(p);const pw=wrappers.find(x=>x.id===p);if(!pw)break;if(pw.collapsed)return true;p=pw.parent;}
+    return false;
+  };
   for(const w of wrappers){
+    if(_hasCollapsedAncClick(w))continue;
+    const wd=w.collapsed?(document.getElementById(w.id)?{w:document.getElementById(w.id).getBoundingClientRect().width/zoom,h:document.getElementById(w.id).getBoundingClientRect().height/zoom}:{w:Math.min(w.w,260),h:Math.min(w.h,120)}):{w:w.w,h:w.h};
     minX=Math.min(minX,w.x);minY=Math.min(minY,w.y);
-    maxX=Math.max(maxX,w.x+w.w);maxY=Math.max(maxY,w.y+w.h);
+    maxX=Math.max(maxX,w.x+wd.w);maxY=Math.max(maxY,w.y+wd.h);
   }
   const padX=(maxX-minX)*0.2+100,padY=(maxY-minY)*0.2+60;
   minX-=padX;minY-=padY;maxX+=padX;maxY+=padY;
@@ -436,7 +468,7 @@ function parseNetlistCsv(text){
     if(reasons.length>0){
       invalid.push({...row,reason:reasons.join('; ')});
     }else{
-      if(sInst.id===dInst.id&&row.srcPort===row.dstPort){invalid.push({lineNo:row.lineNo,raw:row.raw,reason:'Cannot connect a port to itself'});continue;}
+      if(sInst.id===dInst.id&&row.srcPort===row.dstPort&&(row.srcSlice||null)===(row.dstSlice||null)){invalid.push({lineNo:row.lineNo,raw:row.raw,reason:'Cannot connect a port to itself'});continue;}
       valid.push({
         lineNo:row.lineNo,
         srcInstId:sInst.id,srcInstName:sInst.instanceName,srcPort:row.srcPort,srcSlice:row.srcSlice||null,
@@ -616,7 +648,7 @@ function openQuickFind(){
   render();
   inp.focus();
 }
-let confCustomProto='// Built-in protocols (49 total)\n//   AMBA:      AXI3, AXI4, AXI4-Lite, AXI5, AXI5-Lite\n//              AXI4-Stream, AXI5-Stream, APB, APB4, APB5\n//              AHB, AHB-Lite, AHB5-Initiator\n//              ACE, ACE-Lite, ACE5, ACE5-Lite, ACP\n//              CHI-DVM, CHI-NonDVM, ATB, CXS, CXS-Lite\n//              LPI, LTI, GFB, P-Channel, Q-Channel\n//   Accellera: I2C_INT, I2C_EXT, SPI, I2S, JTAG\n//              MII, RMII, GMII, OCP, WSP\n//   MICA:      QSPI, UART, SMBus, I3C, SDIO, SWD\n//              RGMII, Wishbone, GPIO, SRAM, DFI\n//\n// Custom protocol format (one [Name] block each):\n// signals = valid ready addr wdata rdata\n// master  = valid addr wdata    (outputs from master)\n// slave   = ready rdata         (outputs from slave)\n// family  = MyBusFamily         (optional, default=name)\n// width   = valid:1 addr:A wdata:D  (optional)\n// global  = clk rst_n           (optional, clock/reset)\n// channels= aw,w,b|ar,r          (optional, pipe-separated groups)\n// minMatch= 0.35\n//\n// Example:\n// [MyBus]\n// signals = valid ready addr wdata rdata\n// master = valid addr wdata\n// slave = ready rdata\n// family = MyBusFamily\n// minMatch = 0.35\n\n\n\n\n';
+let confCustomProto='// Built-in protocols (70 total)\n//   AMBA:      AXI3, AXI4, AXI4-Lite, AXI5, AXI5-Lite\n//              AXI4-Stream, AXI5-Stream, APB, APB4, APB5\n//              AHB, AHB-Lite, AHB5-Initiator\n//              ACE, ACE-Lite, ACE5, ACE5-Lite, ACP\n//              CHI-DVM, CHI-NonDVM, ATB, CXS, CXS-Lite\n//              LPI, LTI, GFB, P-Channel, Q-Channel\n//   Accellera: I2C_INT, I2C_EXT, SPI, I2S, JTAG\n//              MII, RMII, GMII, OCP, WSP\n//   PHY/Ser:   PIPE, UTMI+, ULPI, MDIO_EXT, MDIO_INT, XGMII\n//              MIPI-PPI-TX, MIPI-PPI-RX, RGMII\n//   Video:     DPI, MIPI-IPI\n//   RISC-V/FP: TileLink, TileLink-C, Avalon-MM, Avalon-ST, OBI\n//   Chiplet:   UCIe-RDI, UCIe-FDI\n//   DMA/Mem:   DMA-DW, DMA-PL330, SRAM, SRAM-2P, DFI\n//   Other:     QSPI (xSPI), UART, CAN, SMBus, I3C, SDIO (eMMC), SWD\n//              Wishbone, GPIO\n//\n// Custom protocol format (one [Name] block each):\n// signals = valid ready addr wdata rdata\n// master  = valid addr wdata    (outputs from master)\n// slave   = ready rdata         (outputs from slave)\n// family  = MyBusFamily         (optional, default=name)\n// width   = valid:1 addr:A wdata:D  (optional)\n// global  = clk rst_n           (optional, clock/reset)\n// channels= aw,w,b|ar,r          (optional, pipe-separated groups)\n// minMatch= 0.35\n//\n// Example:\n// [MyBus]\n// signals = valid ready addr wdata rdata\n// master = valid addr wdata\n// slave = ready rdata\n// family = MyBusFamily\n// minMatch = 0.35\n\n\n\n\n';
 const _DEFAULT_CUSTOM_PROTO=confCustomProto;
 // Load persisted config
 try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
@@ -736,50 +768,35 @@ function _commitConfDialog(btn){
   if(typeof guardReadOnly==='function'&&guardReadOnly()){ov.remove();return;}
   const before=ov._confInitial||{};
   const top=document.getElementById('conf-top-name'),proto=document.getElementById('conf-custom-proto'),defs=document.getElementById('conf-defines'),topP=document.getElementById('conf-top-params');
-  if(top)confTopName=top.value.trim()||'soc_top';
-  if(proto)confCustomProto=proto.value;
-  if(defs)confDefines=defs.value;
-  if(topP)confTopParams=_parseTopParamsText(topP.value);
+  const nextTopName=top?(top.value.trim()||'soc_top'):confTopName;
+  const nextProto=proto?proto.value:confCustomProto;
+  const nextDefines=defs?defs.value:confDefines;
+  const nextTopParams=topP?_parseTopParamsText(topP.value):confTopParams;
+  const definesChanged=before.confDefines!==nextDefines&&Object.keys(parser.sourceFiles).length>0;
+  const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
+  const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines:nextDefines};
+  const undoWorthy=definesChanged||before.confTopName!==nextTopName||before.confCustomProto!==nextProto
+    ||JSON.stringify(before.confTopParams||[])!==JSON.stringify(nextTopParams||[])
+    ||groupingKeys.some(k=>before[k]!==nextConfVals[k]);
+  if(undoWorthy&&typeof saveSnapshot==='function'){
+    const prevTop=confTopName,prevProto=confCustomProto,prevDef=confDefines,prevTopP=confTopParams;
+    confTopName=before.confTopName||prevTop;
+    confCustomProto=before.confCustomProto!==undefined?before.confCustomProto:prevProto;
+    confDefines=before.confDefines!==undefined?before.confDefines:prevDef;
+    confTopParams=Array.isArray(before.confTopParams)?JSON.parse(JSON.stringify(before.confTopParams)):prevTopP;
+    saveSnapshot({includeParser:definesChanged});
+    confTopName=prevTop;confCustomProto=prevProto;confDefines=prevDef;confTopParams=prevTopP;
+  }
+  confTopName=nextTopName;
+  confCustomProto=nextProto;
+  confDefines=nextDefines;
+  confTopParams=nextTopParams;
   grouper.addCustomProtocols(confCustomProto);
   parser.setDefines(confDefines);
-  if(before.confDefines!==confDefines&&Object.keys(parser.sourceFiles).length>0){
-    const sources={...parser.sourceFiles};
-    // [mica4 P1-9] Preserve standalone Wrap JSON modules and wrapData attached to .sv modules
-    const savedWraps={};
-    const savedWrapAttach=new Map();
-    const prevNonUserMods={};
-    for(const [k,m] of Object.entries(parser.modules)){
-      if(m.isWrap)savedWraps[k]=m;
-      else if(!k.startsWith('__user__::')){
-        prevNonUserMods[k]=m;
-        if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
-      }
-    }
-    parser.defines={};parser.sourceFiles={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
-    const orderedEntries=Object.entries(sources);
-    if(typeof _micaFileOrder==='function')orderedEntries.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
-    parser._reloadOpts={silent:true};
-    try{
-      for(const [name,text] of orderedEntries){
-        if(/\.json$/i.test(name)){parser.sourceFiles[name]=text;continue;}
-        parser.parseFile(name,text);
-      }
-    }finally{
-      parser._reloadOpts=null;
-    }
-    // Remove modules that disappeared under the new compile defines while keeping migrated overwrites
-    for(const [k,oldRef] of Object.entries(prevNonUserMods)){
-      if(parser.modules[k]===oldRef)delete parser.modules[k];
-    }
-    for(const [k,m] of Object.entries(savedWraps))parser.modules[k]=m;
-    for(const m of Object.values(parser.modules)){
-      const att=savedWrapAttach.get(m.name);
-      if(att&&!m.isWrap&&!m.wrapData){m.wrapData=att.wrapData;m.wrapMeta=att.wrapMeta;m.wrapFilename=att.wrapFilename;}
-    }
-    if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
+  if(definesChanged){
+    parser.reparseAllSources(confDefines);
     refreshModuleList();updateBottomSource();renderAllInstances();renderAllConnectionsRaf();
   }
-  const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
   const current={confCustomProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines};
   if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto||JSON.stringify(before.confTopParams||[])!==JSON.stringify(confTopParams||[])){
     for(const inst of Object.values(instances))inst.invalidateMeta?.();

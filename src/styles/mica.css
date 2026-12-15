@@ -76,15 +76,17 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 .panel-header button{font-size:11px;padding:2px 8px;background:var(--accent);color:#1a1d23;border:none;border-radius:3px;cursor:pointer}
 #file-list{overflow-y:auto;max-height:40%;padding:4px}
 #file-list .file-item{padding:6px 8px;cursor:pointer;border-radius:3px;font-size:12px;display:flex;align-items:center;gap:6px;color:var(--text)}
+#file-list .file-item .file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 #file-list .file-item:hover{background:var(--hover)}
 #file-list .file-item:hover .del-btn{display:block}
-#file-list .file-item .del-btn{margin-left:auto;color:var(--danger);cursor:pointer;font-size:16px;line-height:1;display:none}
+#file-list .file-item .del-btn{margin-left:auto;color:var(--danger);cursor:pointer;font-size:16px;line-height:1;display:none;flex-shrink:0}
 #module-tree{flex:1;overflow-y:auto;padding:4px;border-top:1px solid var(--border)}
 #module-tree .mod-item{padding:6px 10px;cursor:grab;border-radius:3px;font-size:12px;display:flex;align-items:center;gap:6px;color:var(--text);user-select:none;margin:1px 0}
 #module-tree .mod-item:hover{background:var(--hover);color:var(--text-bright)}
 #module-tree .mod-item:active{cursor:grabbing}
 #module-tree .mod-item.mod-selected{background:rgba(97,175,239,.2);border-left:3px solid var(--accent)}
-#module-tree .mod-item .mod-badge{font-size:10px;padding:1px 5px;border-radius:8px;background:var(--bg2);color:var(--accent);margin-left:auto}
+#module-tree .mod-item .mod-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#module-tree .mod-item .mod-badge{font-size:10px;padding:1px 5px;border-radius:8px;background:var(--bg2);color:var(--accent);margin-left:auto;flex-shrink:0}
 #module-search{transition:border-color .2s,background .2s}
 #module-search::placeholder{color:#555;font-style:italic}
 /* Center Canvas */
@@ -356,7 +358,7 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
 .light-theme .token.regex,.light-theme .token.important,.light-theme .token.variable{color:#e45649}
 
 /* [mica_wrap 2.3/2.4] Wrap JSON badges, instance pill, and read-only drill-down breadcrumb */
-.badge-wrap,.badge-json,.badge-top,.badge-sub{display:inline-block;font-size:9px;font-weight:600;padding:0 4px;border-radius:3px;margin-left:4px;vertical-align:middle;line-height:14px}
+.badge-wrap,.badge-json,.badge-top,.badge-sub{display:inline-block;font-size:9px;font-weight:600;padding:0 4px;border-radius:3px;margin-left:4px;vertical-align:middle;line-height:14px;flex-shrink:0}
 .badge-wrap{background:rgba(152,195,121,.18);color:var(--success);border:1px solid rgba(152,195,121,.45)}
 .badge-top{background:rgba(229,192,123,.2);color:var(--accent2);border:1px solid rgba(229,192,123,.55);font-weight:700}
 .badge-sub{background:rgba(171,178,191,.1);color:#7f8794;border:1px solid rgba(171,178,191,.28)}

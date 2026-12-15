@@ -209,6 +209,8 @@ function deleteWrapper(w){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   saveSnapshot();
   if(selectedWrapper&&selectedWrapper.id===w.id)selectedWrapper=null;
+  const hadParams=Array.isArray(w.params)&&w.params.length>0;
+  const affectedIds=[...(w.instances||[])];
   // Move instances out to top level
   for(const id of w.instances){} // instances stay
   // Reassign children to parent or top level
@@ -218,6 +220,9 @@ function deleteWrapper(w){
   wrappers=wrappers.filter(x=>x.id!==w.id);
   // Clean parent refs
   rebuildWrapperHierarchy();
+  if(hadParams){
+    for(const iid of affectedIds)instances[iid]?.invalidateMeta?.();
+  }
   renderWrappers();renderAllInstances();updateProps();
   toast(`Wrapper deleted`,'info');
 }
@@ -360,6 +365,10 @@ function captureState(opts={}){
       x:w.x,y:w.y,w:w.w,h:w.h,instances:[...w.instances],
       collapsed:!!w.collapsed,portRenames:{...(w.portRenames||{})},params:JSON.parse(JSON.stringify(w.params||[]))})),
     confTopParams:typeof confTopParams!=='undefined'?JSON.parse(JSON.stringify(confTopParams||[])):[],
+    confTopName:typeof confTopName!=='undefined'?confTopName:undefined,
+    confUnconnInput:typeof confUnconnInput!=='undefined'?confUnconnInput:undefined,
+    confExportPortOrder:typeof confExportPortOrder!=='undefined'?confExportPortOrder:undefined,
+    confCustomProto:typeof confCustomProto!=='undefined'?confCustomProto:undefined,
     wrapperIdCounter,
     nextId, connIdCounter, instHueCounter, userModuleIdx,
     selectedId, multiSelected:[...multiSelected], selectedConnId,
@@ -374,6 +383,8 @@ function captureState(opts={}){
     // [micas #6] Shallow-copy immutable source file strings to avoid repeated multi-MB JSON serialization
     snap.sourceFiles={...(parser.sourceFiles||{})};
     snap.parserDefines=JSON.parse(JSON.stringify(parser.defines));
+    snap.parserUserDefines=JSON.parse(JSON.stringify(parser.userDefines||{}));
+    snap.confDefines=typeof confDefines!=='undefined'?confDefines:'';
     snap.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
     snap.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
     snap.missingIncludes=[...(parser.missingIncludes||[])];
@@ -453,6 +464,13 @@ function _restoreSnapshot(snap){
   if(typeof confTopParams!=='undefined'&&Array.isArray(snap.confTopParams)){
     confTopParams=JSON.parse(JSON.stringify(snap.confTopParams));
   }
+  if(typeof confTopName!=='undefined'&&snap.confTopName!==undefined)confTopName=snap.confTopName;
+  if(typeof confUnconnInput!=='undefined'&&snap.confUnconnInput!==undefined)confUnconnInput=snap.confUnconnInput;
+  if(typeof confExportPortOrder!=='undefined'&&snap.confExportPortOrder!==undefined)confExportPortOrder=snap.confExportPortOrder;
+  if(typeof confCustomProto!=='undefined'&&snap.confCustomProto!==undefined){
+    confCustomProto=snap.confCustomProto;
+    if(typeof grouper!=='undefined'&&grouper?.addCustomProtocols)grouper.addCustomProtocols(confCustomProto);
+  }
   wrapperIdCounter=snap.wrapperIdCounter||wrappers.length;
   userModuleIdx=snap.userModuleIdx||0;
   for(const key of Object.keys(parser.modules))if(key.startsWith('__user__::'))delete parser.modules[key];
@@ -461,6 +479,8 @@ function _restoreSnapshot(snap){
     parser.modules=JSON.parse(JSON.stringify(snap.parserModules));
     parser.sourceFiles={...(snap.sourceFiles||{})};
     parser.defines=JSON.parse(JSON.stringify(snap.parserDefines||{}));
+    if(snap.parserUserDefines)parser.userDefines=JSON.parse(JSON.stringify(snap.parserUserDefines));
+    if(typeof confDefines!=='undefined'&&snap.confDefines!==undefined)confDefines=snap.confDefines;
     parser.packages=JSON.parse(JSON.stringify(snap.parserPackages||{}));
     parser.structs=JSON.parse(JSON.stringify(snap.parserStructs||{}));
     parser.missingIncludes=[...(snap.missingIncludes||[])];
@@ -592,16 +612,22 @@ function unpackWrapToLocal(instId,opts={}){
   for(const d of childInsts){if(d.x<minX)minX=d.x;if(d.y<minY)minY=d.y;if(d.x>maxX)maxX=d.x;if(d.y>maxY)maxY=d.y;}
   if(!isFinite(minX)){minX=0;minY=0;maxX=240;maxY=160;}
   const ox=inst.x-minX+30,oy=inst.y-minY+40;
+  const usedInstNames=new Set([
+    ...Object.values(instances).filter(x=>x.id!==instId).map(x=>x.instanceName),
+    ...wrappers.map(x=>x.instanceName),
+    inst.instanceName,
+  ]);
   for(const d of childInsts){
     const mk=modKeyRemap[d.moduleKey]||d.moduleKey;
     const md=parser.modules[mk];if(!md)continue;
     const ni=new Instance(md,d.x+ox,d.y+oy);
     idMap[d.id]=ni.id;
     let baseName=d.instanceName||ni.instanceName;
-    if(Object.values(instances).some(x=>x.instanceName===baseName)){
-      let k=1;while(Object.values(instances).some(x=>x.instanceName===baseName+'_'+k))k++;
+    if(usedInstNames.has(baseName)){
+      let k=1;while(usedInstNames.has(baseName+'_'+k))k++;
       baseName=baseName+'_'+k;
     }
+    usedInstNames.add(baseName);
     const cleanTies=JSON.parse(JSON.stringify(d._ties||{}));
     const cleanTiesKind=JSON.parse(JSON.stringify(d._tiesKind||{}));
     // Clear old internal top: ties so unconnected ports are not promoted to parent top
@@ -643,6 +669,18 @@ function unpackWrapToLocal(instId,opts={}){
     return m?{cName:m[1],cPort:m[2],cSlice:m[3]||null}:null;
   };
   for(const ec of extConns){
+    if(ec.srcInst===instId&&ec.dstInst===instId){
+      for(const sRef of (pinMap[ec.srcPort]||[])){
+        const spr=_parsePinRef(sRef);if(!spr)continue;
+        const sTarget=oldInstNameMap.get(spr.cName);if(!sTarget||!spr.cPort)continue;
+        for(const dRef of (pinMap[ec.dstPort]||[])){
+          const dpr=_parsePinRef(dRef);if(!dpr)continue;
+          const dTarget=oldInstNameMap.get(dpr.cName);if(!dTarget||!dpr.cPort)continue;
+          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,srcSlice:spr.cSlice||ec.srcSlice,dstSlice:dpr.cSlice||ec.dstSlice,invert:ec.invert,netName:ec.netName});
+        }
+      }
+      continue;
+    }
     const isSrc=ec.srcInst===instId;
     const topPort=isSrc?ec.srcPort:ec.dstPort;
     for(const ref of (pinMap[topPort]||[])){
@@ -668,7 +706,7 @@ function unpackWrapToLocal(instId,opts={}){
           if(!tInst._sliceTopTies)tInst._sliceTopTies={};
           if(!Array.isArray(tInst._sliceTopTies[pr.cPort]))tInst._sliceTopTies[pr.cPort]=[];
           tInst._sliceTopTies[pr.cPort].push({slice:pr.cSlice,topName:tv.slice(4)});
-        }else if(tv==='0'||tv==='1'||/^\d*'[bdho]/i.test(String(tv))||/^'[01]$/.test(String(tv))){
+        }else if(tv==='0'||tv==='1'||/^\d*'[bdho]/i.test(String(tv))||/^'[01]$/.test(String(tv))||/^\{.+\}$/.test(String(tv).trim())){
           if(!tInst._constSlices)tInst._constSlices={};
           if(!Array.isArray(tInst._constSlices[pr.cPort]))tInst._constSlices[pr.cPort]=[];
           tInst._constSlices[pr.cPort].push({slice:pr.cSlice,value:tv==='1'?"'1":(tv==='0'?"'0":String(tv))});
@@ -740,8 +778,11 @@ function unpackWrapToLocal(instId,opts={}){
     let cwName=cw.name||'sub_wrap';
     if(usedModNames.has(cwName)){let k=1;while(usedModNames.has(cwName+'_local'+(k>1?k:'')))k++;cwName=cwName+'_local'+(k>1?k:'');}
     usedModNames.add(cwName);
+    let cwInstName=cw.instanceName||('u_'+cwName.toLowerCase().replace(/[^a-z0-9_]/g,'_'));
+    if(usedInstNames.has(cwInstName)){let k=1;while(usedInstNames.has(cwInstName+'_'+k))k++;cwInstName=cwInstName+'_'+k;}
+    usedInstNames.add(cwInstName);
     const nw={
-      id:nwid,name:cwName,instanceName:cw.instanceName,parent:cw.parent||wid,
+      id:nwid,name:cwName,instanceName:cwInstName,parent:cw.parent||wid,
       x:(cw.x||0)+ox,y:(cw.y||0)+oy,w:cw.w||240,h:cw.h||160,
       instances:new Set((cw.instances||[]).map(oid=>idMap[oid]).filter(Boolean)),
       collapsed:!!cw.collapsed,portRenames:{...(cw.portRenames||{})},params:JSON.parse(JSON.stringify(cw.params||[]))

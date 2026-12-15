@@ -122,23 +122,23 @@ const PROTOCOL_DEFS = {
   channels: [['aw','w','b'], ['ar','r']],
   global: ['aclk', 'aclken', 'aresetn'],
   width: {
-    // Illegal vs AXI4: AWLEN, AWSIZE, AWBURST, AWLOCK, AWCACHE, AWQOS, AWREGION, WLAST,
-    //                 ARLEN, ARSIZE, ARBURST, ARLOCK, ARCACHE, ARQOS, ARREGION, RLAST
+    // Illegal vs AXI4: AWID, AWLEN, AWSIZE, AWBURST, AWLOCK, AWCACHE, AWQOS, AWREGION, AWUSER, WLAST, WUSER,
+    //                 BID, BUSER, ARID, ARLEN, ARSIZE, ARBURST, ARLOCK, ARCACHE, ARQOS, ARREGION, ARUSER, RID, RLAST, RUSER
     // AW Channel
-    awid:     'I',    awaddr:  'A',    awprot:   3,
-    awvalid:  '1',    awready: '1',    awuser:   'U',
+    awaddr:   'A',    awprot:  3,
+    awvalid:  '1',    awready: '1',
     // W Channel — no WLAST (single-beat)
     wdata:    'D',    wstrb:   'D/8',  wvalid:   '1',
-    wready:   '1',    wuser:   'U',
+    wready:   '1',
     // B Channel
-    bid:      'I',    bresp:   2,      bvalid:   '1',
-    bready:   '1',    buser:   'U',
+    bresp:    2,      bvalid:  '1',
+    bready:   '1',
     // AR Channel
-    arid:     'I',    araddr:  'A',    arprot:   3,
-    arvalid:  '1',    arready: '1',    aruser:   'U',
+    araddr:   'A',    arprot:  3,
+    arvalid:  '1',    arready: '1',
     // R Channel — no RLAST
-    rid:      'I',    rdata:   'D',    rresp:    2,
-    rvalid:   '1',    rready:  '1',    ruser:    'U',
+    rdata:    'D',    rresp:   2,
+    rvalid:   '1',    rready:  '1',
     // Global
     aclk:     '1',    aclken:  '1',    aresetn:  '1',
   },
@@ -148,13 +148,13 @@ const PROTOCOL_DEFS = {
              'arvalid','arready','araddr','arprot',
              'rvalid','rready','rdata','rresp',
              'aclk','aresetn'],
-  optional: ['awid', 'awuser', 'wuser', 'bid', 'buser', 'arid', 'aruser', 'rid', 'ruser', 'aclken'],
-  masterOuts: new Set(['awvalid','awid','awaddr','awprot','awuser',
-                       'wvalid','wdata','wstrb','wuser',
+  optional: ['aclken'],
+  masterOuts: new Set(['awvalid','awaddr','awprot',
+                       'wvalid','wdata','wstrb',
                        'bready',
-                       'arvalid','arid','araddr','arprot','aruser',
+                       'arvalid','araddr','arprot',
                        'rready']),
-  slaveOuts: new Set(['awready','wready','bvalid','bid','bresp','buser','arready','rvalid','rid','rdata','rresp','ruser']),
+  slaveOuts: new Set(['awready','wready','bvalid','bresp','arready','rvalid','rdata','rresp']),
   minMatch: 0.35,
 },
 
@@ -202,7 +202,7 @@ const PROTOCOL_DEFS = {
 'ACE-Lite': {
   family: 'ACE',
   desc: 'AMBA4 ACE-Lite r0p0 — I/O coherent, extends AXI4 with snoop/domain/barrier',
-  channels: [['aw','w','b'], ['ar','r'], ['ac','cr','cd']],
+  channels: [['aw','w','b'], ['ar','r']],
   global: ['aclk', 'aclken', 'aresetn'],
   width: {
     // AW Channel = AXI4 + AWDOMAIN, AWSNOOP, AWBAR
@@ -269,11 +269,11 @@ const PROTOCOL_DEFS = {
     awlen:      8,    awsize:    3,    awburst:     2,
     awlock:     1,    awcache:   4,    awprot:      3,
     awqos:      4,    awvalid:  '1',   awready:    '1',
-    awuser:     'U',  awtrace:   'U',  awloop:      '1',
-    awmmusecsid:'U',  awmmusid:  'U',  awmmussid:   'U',
-    awmmussidv: 'U',  awmmuatst: 'U',  awmmuflow:   '1',
-    awnsaid:    'U',  awatop:    'U',  awmpam:      'U',
-    awidunq:    '1',  awtagop:   4,
+    awuser:     'U',  awtrace:   '1',  awloop:      'U',
+    awmmusecsid:'1',  awmmusid:  'U',  awmmussid:   'U',
+    awmmussidv: '1',  awmmuatst: '1',  awmmuflow:   2,
+    awnsaid:    4,    awatop:    6,    awmpam:      'U',
+    awidunq:    '1',  awtagop:   2,
     // W Channel — no changes vs AXI4
     wdata:      'D',  wstrb:   'D/8',  wlast:       '1',
     wvalid:     '1',  wready:    '1',  wuser:       'U',
@@ -285,16 +285,16 @@ const PROTOCOL_DEFS = {
     arlen:      8,    arsize:    3,    arburst:      2,
     arlock:     1,    arcache:   4,    arprot:       3,
     arqos:      4,    arvalid:  '1',   arready:     '1',
-    aruser:     'U',  artrace:   'U',  arloop:       '1',
-    armmusecsid:'U',  armmusid: 'U',  armmussid:  'U',
-    armmussidv: 'U',  armmuatst:'U',  armmuflow:  '1',
-    arnsaid:    'U',  aratop:    'U',  armpam:       'U',
-    aridunq:    '1',  artagop:   4,
+    aruser:     'U',  artrace:   '1',  arloop:       'U',
+    armmusecsid:'1',  armmusid: 'U',  armmussid:  'U',
+    armmussidv: '1',  armmuatst:'1',  armmuflow:  2,
+    arnsaid:    4,    armpam:       'U',
+    aridunq:    '1',  artagop:   2,
     // R Channel
     rid:        'I',  rdata:     'D',  rresp:        2,
     rlast:      '1',  rvalid:    '1',  rready:       '1',
-    ruser:      'U',  rtrace:    'U',  rloop:        '1',
-    rnsaid:     'U',  ridunq:    '1',  rtagop:       4,
+    ruser:      'U',  rtrace:    '1',  rloop:        'U',
+    ridunq:     '1',
     // Global
     aclk:       '1',  aclken:    '1',  aresetn:      '1',
   },
@@ -310,9 +310,9 @@ const PROTOCOL_DEFS = {
              'awmpam', 'awidunq', 'awtagop', 'wuser', 'bid', 'buser', 'arid', 
              'arregion', 'arlen', 'arsize', 'arburst', 'arlock', 'arcache', 'arqos', 
              'aruser', 'artrace', 'arloop', 'armmusecsid', 'armmusid', 'armmussid',
-             'armmussidv', 'armmuatst', 'armmuflow', 'arnsaid', 'aratop', 'armpam',
+             'armmussidv', 'armmuatst', 'armmuflow', 'arnsaid', 'armpam',
              'aridunq', 'artagop', 'rid', 'ruser', 'rtrace', 'rloop',
-             'rnsaid', 'ridunq', 'rtagop', 'aclken'],
+             'ridunq', 'aclken'],
   masterOuts: new Set(['awvalid','awid','awaddr','awregion','awlen','awsize','awburst','awlock','awcache','awprot','awqos','awuser',
                        'awtrace','awloop','awmmusecsid','awmmusid','awmmussid','awmmussidv','awmmuatst','awmmuflow',
                        'awnsaid','awatop','awmpam','awidunq','awtagop',
@@ -320,12 +320,11 @@ const PROTOCOL_DEFS = {
                        'bready',
                        'arvalid','arid','araddr','arregion','arlen','arsize','arburst','arlock','arcache','arprot','arqos','aruser',
                        'artrace','arloop','armmusecsid','armmusid','armussid','armussidv','armmuatst','armmuflow',
-                       'arnsaid','aratop','armpam','aridunq','artagop',
+                       'arnsaid','armpam','aridunq','artagop',
                        'rready']),
   slaveOuts: new Set(['awready','wready','bvalid','bid','bresp','buser','arready',
                       'rvalid','rid','rdata','rresp','rlast','ruser',
-                      'rtrace','rloop','rmmusecsid','rmmusid','rmmussid','rmmussidv','rmmuatst','rmmuflow',
-                      'rnsaid','ratop','rmpam','ridunq','rtagop']),
+                      'rtrace','rloop','ridunq']),
   minMatch: 0.25, // many optional sideband signals
 },
 
@@ -340,22 +339,25 @@ const PROTOCOL_DEFS = {
     //   AWATOP, AWMPAM, AWCMO, AWTAGOP
     awid:       'I',  awaddr:    'A',  awsize:       3,
     awprot:     3,    awvalid:  '1',   awready:     '1',
-    awuser:     'U',  awtrace:   'U',  awidunq:      '1',
+    awuser:     'U',  awtrace:   '1',  awidunq:      '1',
+    awakeup:    '1',
     // W Channel — illegal: WLAST
     wdata:      'D',  wstrb:   'D/8',  wvalid:       '1',
-    wready:     '1',  wuser:     'U',
+    wready:     '1',  wuser:     'U',  wtrace:       '1',
+    wpoison:    'U',
     // B Channel
     bid:        'I',  bresp:     2,    bvalid:       '1',
-    bready:     '1',  buser:     'U',
+    bready:     '1',  buser:     'U',  btrace:       '1',
+    bidunq:     '1',
     // AR Channel — illegal: ARREGION, ARLEN, ARBURST, ARLOCK, ARCACHE, ARQOS,
     //   ARDOMAIN, ARSNOOP, ARUNIQUE, ARLOOP, ARMMU*, ARNSAID, ARATOP, ARMPAM, ARTAGOP
     arid:       'I',  araddr:    'A',  arsize:       3,
     arprot:     3,    arvalid:  '1',   arready:     '1',
-    aruser:     'U',  artrace:   'U',  aridunq:      '1',
+    aruser:     'U',  artrace:   '1',  aridunq:      '1',
     // R Channel — illegal: RLAST, RLOOP, RMMU*, RNSAID, RATOP, RMPAM, RTAGOP
     rid:        'I',  rdata:     'D',  rresp:        2,
     rvalid:     '1',  rready:    '1',  ruser:        'U',
-    rtrace:     'U',  ridunq:    '1',
+    rtrace:     '1',  ridunq:    '1',  rpoison:      'U',
     // Global
     aclk:       '1',  aclken:    '1',  aresetn:      '1',
   },
@@ -365,58 +367,75 @@ const PROTOCOL_DEFS = {
              'arvalid','arready','araddr','arprot',
              'rvalid','rready','rdata','rresp',
              'aclk','aresetn'],
-  optional: ['awid', 'awsize', 'awuser', 'awtrace', 'awidunq', 'wuser', 'bid', 'buser', 
+  optional: ['awid', 'awsize', 'awuser', 'awtrace', 'awidunq', 'awakeup', 'wuser', 'wtrace', 'wpoison',
+             'bid', 'buser', 'btrace', 'bidunq',
              'arid', 'arsize', 'aruser', 'artrace', 'aridunq', 'rid', 'ruser', 
-             'rtrace', 'ridunq', 'aclken'],
-  masterOuts: new Set(['awvalid','awid','awaddr','awsize','awprot','awuser','awtrace','awidunq',
-                       'wvalid','wdata','wstrb','wuser',
+             'rtrace', 'ridunq', 'rpoison', 'aclken'],
+  masterOuts: new Set(['awvalid','awid','awaddr','awsize','awprot','awuser','awtrace','awidunq','awakeup',
+                       'wvalid','wdata','wstrb','wuser','wtrace','wpoison',
                        'bready',
                        'arvalid','arid','araddr','arsize','arprot','aruser','artrace','aridunq',
                        'rready']),
-  slaveOuts: new Set(['awready','wready','bvalid','bid','bresp','buser','arready',
-                      'rvalid','rid','rdata','rresp','ruser','rtrace','ridunq']),
+  slaveOuts: new Set(['awready','wready','bvalid','bid','bresp','buser','btrace','bidunq','arready',
+                      'rvalid','rid','rdata','rresp','ruser','rtrace','ridunq','rpoison']),
   minMatch: 0.35,
 },
 
 'AXI5-Stream': {
   family: 'AXI-Stream',
-  desc: 'AMBA5 AXI5-Stream r0p0 — enhanced stream with wakeup and parity signals',
+  desc: 'AMBA5 AXI5-Stream r0p0 — enhanced stream with wakeup and parity check signals',
   global: ['aclk', 'aclken', 'aresetn'],
   width: {
     tvalid:   '1',    tready:  '1',    tdata:    'D',
     tstrb:    'D/8',  tkeep:   'D/8',  tlast:    '1',
     tid:      'I',    tdest:   'A',    tuser:    'U',
-    twakeup:  '1',    tparity: '1',
+    twakeup:  '1',
+    tdatachk: 'U',    tstrbchk: 'U',   tkeepchk: 'U',
+    tlastchk: '1',    tidchk:  'U',    tdestchk: 'U',
+    tuserchk: 'U',    tvalidchk: '1',  twakeupchk: '1',
+    treadychk: '1',
     // Global
     aclk:     '1',    aclken:  '1',    aresetn:  '1',
   },
   required: ['tvalid','tready','tdata','aclk','aresetn'],
-  optional: ['tstrb', 'tkeep', 'tlast', 'tid', 'tdest', 'tuser', 'twakeup', 'tparity', 'aclken'],
-  masterOuts: new Set(['tvalid','tdata','tstrb','tkeep','tlast','tid','tdest','tuser','twakeup','tparity']),
-  slaveOuts: new Set(['tready']),
+  optional: ['tstrb', 'tkeep', 'tlast', 'tid', 'tdest', 'tuser', 'twakeup',
+             'tdatachk', 'tstrbchk', 'tkeepchk', 'tlastchk', 'tidchk', 'tdestchk',
+             'tuserchk', 'tvalidchk', 'twakeupchk', 'treadychk', 'aclken'],
+  masterOuts: new Set(['tvalid','tdata','tstrb','tkeep','tlast','tid','tdest','tuser','twakeup',
+                       'tdatachk','tstrbchk','tkeepchk','tlastchk','tidchk','tdestchk',
+                       'tuserchk','tvalidchk','twakeupchk']),
+  slaveOuts: new Set(['tready','treadychk']),
   minMatch: 0.35,
 },
 
 'APB5': {
   family: 'APB',
-  desc: 'AMBA5 APB5 r0p0 — extends APB4 with wakeup, user, RME (PNSE), subsystem ID',
+  desc: 'AMBA5 APB5 r0p0 — extends APB4 with wakeup, user, RME (PNSE), parity check signals',
   global: ['pclk', 'pclken', 'presetn'],
   width: {
     // Requester→Completer
     paddr:      'A',  pprot:     3,    pnse:       '1',
-    psubsysid:  'U',  pselx:     '1',  penable:    '1',
+    pselx:      '1',  penable:   '1',
     pwrite:     '1',  pwdata:    'D',  pstrb:     'D/8',
     pwakeup:    '1',  pauser:    'U',  pwuser:     'U',
+    paddrchk:   'U',  pwdatachk: 'U',  pstrbchk:   '1',
+    pctrlchk:   '1',  pselxchk:  '1',  penablechk: '1',
+    pwakeupchk: '1',  pauserchk: 'U',  pwuserchk:  'U',
     // Completer→Requester
     prdata:     'D',  pready:    '1',  pslverr:    '1',
-    pruser:     'U',  pbuser:    'U',
+    pruser:     'U',  pbuser:    'U',  prdatachk:  'U',
+    preadychk:  '1',  pslverrchk:'1',  pruserchk:  'U',
+    pbuserchk:  'U',
     // Global
     pclk:       '1',  pclken:    '1',  presetn:    '1',
   },
   required: ['paddr','pselx','penable','pwrite','pwdata','prdata','pready','pslverr','pclk','presetn'],
-  optional: ['pprot', 'pnse', 'psubsysid', 'pstrb', 'pwakeup', 'pauser', 'pwuser', 'pruser', 'pbuser', 'pclken'],
-  masterOuts: new Set(['paddr','pprot','pnse','psubsysid','pselx','penable','pwrite','pwdata','pstrb','pwakeup','pauser','pwuser']),
-  slaveOuts: new Set(['prdata','pready','pslverr','pruser','pbuser']),
+  optional: ['pprot', 'pnse', 'pstrb', 'pwakeup', 'pauser', 'pwuser', 'pruser', 'pbuser',
+             'paddrchk', 'pwdatachk', 'prdatachk', 'pstrbchk', 'pctrlchk', 'preadychk', 'pselxchk',
+             'penablechk', 'pwakeupchk', 'pauserchk', 'pwuserchk', 'pslverrchk', 'pruserchk', 'pbuserchk', 'pclken'],
+  masterOuts: new Set(['paddr','pprot','pnse','pselx','penable','pwrite','pwdata','pstrb','pwakeup','pauser','pwuser',
+                       'paddrchk','pwdatachk','pstrbchk','pctrlchk','pselxchk','penablechk','pwakeupchk','pauserchk','pwuserchk']),
+  slaveOuts: new Set(['prdata','pready','pslverr','pruser','pbuser','prdatachk','preadychk','pslverrchk','pruserchk','pbuserchk']),
   minMatch: 0.35,
 },
 
@@ -427,28 +446,35 @@ const PROTOCOL_DEFS = {
   width: {
     // Manager→Subordinate
     haddr:    'A',    hburst:   3,      hmastlock: '1',
-    hprot:    7,      hsize:    3,      hnonsec:   '1',
-    hexcl:    '1',    hmaster:  4,      htrans:    2,
+    hprot:    'U',    hsize:    3,      hnonsec:   '1',
+    hexcl:    '1',    hmaster:  'U',    htrans:    2,
     hwrite:   '1',    hwdata:   'D',    hwstrb:   'D/8',
     hauser:   'U',    hwuser:   'U',
+    haddrchk: 'U',    hwdatachk:'U',    htranschk: '1',
+    hctrlchk1:'1',    hctrlchk2:'1',    hprotchk:  '1',
     // Subordinate→Manager
     hrdata:   'D',    hready:   '1',    hreadyout: '1',   hresp:     1,
-    hsel:     '1',    hexokay:  '1',    hruser:   'U',    hbuser:    'U',
+    hsel:     '1',    hexokay:  '1',    hruser:    'U',   hbuser:    'U',
+    hrdatachk:'U',    hreadychk:'1',    hreadyoutchk:'1', hrespchk:  '1',
     // Global
     hclk:     '1',    hclken:   '1',    hresetn:   '1',
   },
   required: ['haddr','hburst','hsize','htrans','hwrite','hwdata','hrdata','hready','hresp','hclk','hresetn'],
   optional: ['hsel', 'hreadyout', 'hmastlock', 'hprot', 'hnonsec', 'hexcl', 'hmaster', 'hwstrb', 'hauser', 
-             'hwuser', 'hexokay', 'hruser', 'hbuser', 'hclken'],
-  masterOuts: new Set(['hsel','haddr','hburst','hmastlock','hprot','hsize','hnonsec','hexcl','hmaster','htrans','hwrite','hwdata','hwstrb','hauser','hwuser']),
-  slaveOuts: new Set(['hrdata','hready','hreadyout','hresp','hexokay','hruser','hbuser']),
+             'hwuser', 'hexokay', 'hruser', 'hbuser',
+             'haddrchk', 'hwdatachk', 'htranschk', 'hctrlchk1', 'hctrlchk2', 'hprotchk',
+             'hrdatachk', 'hreadychk', 'hreadyoutchk', 'hrespchk', 'hclken'],
+  masterOuts: new Set(['hsel','haddr','hburst','hmastlock','hprot','hsize','hnonsec','hexcl','hmaster','htrans','hwrite','hwdata','hwstrb','hauser','hwuser',
+                       'haddrchk','hwdatachk','htranschk','hctrlchk1','hctrlchk2','hprotchk']),
+  slaveOuts: new Set(['hrdata','hready','hreadyout','hresp','hexokay','hruser','hbuser',
+                      'hrdatachk','hreadychk','hreadyoutchk','hrespchk']),
   minMatch: 0.35,
 },
 
 'ACE5-Lite': {
   family: 'ACE',
   desc: 'AMBA5 ACE5-Lite r0p0 — extends ACE5-LiteDVM, adds all AXI5 signals + ACE snoop/domain/barrier/stash',
-  channels: [['aw','w','b'], ['ar','r'], ['ac','cr','cd']],
+  channels: [['aw','w','b'], ['ar','r']],
   global: ['aclk', 'aclken', 'aresetn'],
   width: {
     // AW Channel — ACE5-LiteDVM + stash
@@ -458,11 +484,11 @@ const PROTOCOL_DEFS = {
     awqos:         4,   awvalid:     '1',  awready:       '1',
     awuser:        'U', awdomain:     2,   awsnoop:        4,
     awstashnid:    'U', awstashniden: '1', awstashlpid:    'U',
-    awstashlpiden: '1', awtrace:      'U', awloop:         '1',
-    awmmusecsid:   'U', awmmusid:     'U', awmmussid:      'U',
-    awmmussidv:    'U', awmmuatst:    'U', awmmuflow:      '1',
-    awnsaid:       'U', awatop:       'U', awmpam:         'U',
-    awidunq:       '1', awcmo:        'U', awtagop:        4,
+    awstashlpiden: '1', awtrace:      '1', awloop:         'U',
+    awmmusecsid:   '1', awmmusid:     'U', awmmussid:      'U',
+    awmmussidv:    '1', awmmuatst:    '1', awmmuflow:      2,
+    awnsaid:       4,   awatop:       6,   awmpam:         'U',
+    awidunq:       '1', awcmo:        'U', awtagop:        2,
     // W Channel
     wdata:         'D', wstrb:      'D/8', wlast:          '1',
     wvalid:        '1', wready:       '1', wuser:          'U',
@@ -475,19 +501,15 @@ const PROTOCOL_DEFS = {
     arlock:        1,   arcache:      4,   arprot:          3,
     arqos:         4,   arvalid:     '1',  arready:        '1',
     aruser:        'U', ardomain:     2,   arsnoop:         4,
-    artrace:       'U', arloop:       '1', armusecsid:     'U',
-    armusid:       'U', armussid:     'U', armussidv:      'U',
-    armuatst:      'U', armuflow:     '1', arnsaid:        'U',
-    aratop:        'U', armpam:       'U', aridunq:        '1',
-    artagop:       4,
+    artrace:       '1', arloop:       'U', armusecsid:     '1',
+    armusid:       'U', armussid:     'U', armussidv:      '1',
+    armuatst:      '1', armuflow:     2,   arnsaid:        4,
+    armpam:        'U', aridunq:      '1', artagop:        2,
     // R Channel
     rid:           'I', rdata:        'D', rresp:           2,
     rlast:         '1', rvalid:       '1', rready:         '1',
-    ruser:         'U', rtrace:       'U', rloop:          '1',
-    rmmusecsid:    'U', rmmusid:      'U', rmmussid:       'U',
-    rmmussidv:     'U', rmmuatst:     'U', rmmuflow:       '1',
-    rnsaid:        'U', ratop:        'U', rmpam:          'U',
-    ridunq:        '1', rtagop:       4,
+    ruser:         'U', rtrace:       '1', rloop:          'U',
+    ridunq:        '1',
     // Global
     aclk:          '1', aclken:       '1', aresetn:        '1',
   },
@@ -505,10 +527,8 @@ const PROTOCOL_DEFS = {
              'bid', 'buser', 'arid', 'arregion', 'arlen', 'arsize', 'arburst', 
              'arlock', 'arcache', 'arqos', 'aruser', 'ardomain', 'arsnoop', 'artrace', 
              'arloop', 'armusecsid', 'armusid', 'armussid', 'armussidv', 'armuatst', 
-             'armuflow', 'arnsaid', 'aratop', 'armpam', 'aridunq', 'artagop', 'rid', 
-             'ruser', 'rtrace', 'rloop', 'rmmusecsid', 'rmmusid', 'rmmussid', 
-             'rmmussidv', 'rmmuatst', 'rmmuflow', 'rnsaid', 'ratop', 'rmpam', 'ridunq', 
-             'rtagop', 'aclken'],
+             'armuflow', 'arnsaid', 'armpam', 'aridunq', 'artagop', 'rid', 
+             'ruser', 'rtrace', 'rloop', 'ridunq', 'aclken'],
   masterOuts: new Set(['awvalid','awid','awaddr','awregion','awdomain','awsnoop',
                        'awstashnid','awstashniden','awstashlpid','awstashlpiden',
                        'awlen','awsize','awburst','awlock','awcache','awprot','awqos','awuser',
@@ -519,12 +539,11 @@ const PROTOCOL_DEFS = {
                        'arvalid','arid','araddr','arregion','ardomain','arsnoop',
                        'arlen','arsize','arburst','arlock','arcache','arprot','arqos','aruser',
                        'artrace','arloop','armmusecsid','armmusid','armussid','armussidv','armmuatst','armmuflow',
-                       'arnsaid','aratop','armpam','aridunq','artagop',
+                       'arnsaid','armpam','aridunq','artagop',
                        'rready']),
   slaveOuts: new Set(['awready','wready','bvalid','bid','bresp','buser','arready',
                       'rvalid','rid','rdata','rresp','rlast','ruser',
-                      'rtrace','rloop','rmmusecsid','rmmusid','rmmussid','rmmussidv','rmmuatst','rmmuflow',
-                      'rnsaid','ratop','rmpam','ridunq','rtagop']),
+                      'rtrace','rloop','ridunq']),
   minMatch: 0.25,
 },
 
@@ -534,14 +553,15 @@ const PROTOCOL_DEFS = {
   global: ['atclk', 'atclken', 'atresetn'],
   width: {
     atvalid: '1', atready: '1', atdata: 'D',
-    atid:    'I', atbytes: 'D/8',
+    atid:    'I', atbytes: 'U',
+    afvalid: '1', afready: '1', syncreq: '1', atwakeup: '1',
     // Global
     atclk:   '1', atclken: '1', atresetn: '1',
   },
   required: ['atvalid','atready','atdata','atid','atbytes','atclk','atresetn'],
-  optional: ['atclken'],
-  masterOuts: new Set(['atvalid','atdata','atid','atbytes']),
-  slaveOuts: new Set(['atready']),
+  optional: ['atclken', 'afvalid', 'afready', 'syncreq', 'atwakeup'],
+  masterOuts: new Set(['atvalid','atdata','atid','atbytes','afready','atwakeup']),
+  slaveOuts: new Set(['atready','afvalid','syncreq']),
   minMatch: 0.50,
 },
 
@@ -559,16 +579,18 @@ const PROTOCOL_DEFS = {
     // Master→Slave
     haddr:    'A', hburst:  3, hprot:   4,
     hsize:    3,  htrans:  2, hwrite:  '1',
-    hwdata:   'D',
+    hwdata:   'D', hsel:   '1', hmastlock: '1',
+    hbusreq:  '1', hlock:  '1', hmaster: 4,
     // Slave→Master
-    hrdata:   'D', hready:  '1', hresp:   2,
+    hrdata:   'D', hready:  '1', hreadyout: '1', hresp:   2,
+    hgrant:   '1', hsplit:  16,
     // Global
     hclk:     '1', hresetn: '1',
   },
   required: ['haddr','hburst','hprot','hsize','htrans','hwrite','hwdata','hrdata','hready','hresp','hclk','hresetn'],
-  optional: [],
-  masterOuts: new Set(['haddr','hburst','hprot','hsize','htrans','hwrite','hwdata']),
-  slaveOuts: new Set(['hrdata','hready','hresp']),
+  optional: ['hsel', 'hreadyout', 'hmastlock', 'hbusreq', 'hgrant', 'hlock', 'hmaster', 'hsplit'],
+  masterOuts: new Set(['haddr','hburst','hprot','hsize','htrans','hwrite','hwdata','hsel','hmastlock','hbusreq','hlock','hmaster']),
+  slaveOuts: new Set(['hrdata','hready','hreadyout','hresp','hgrant','hsplit']),
   minMatch: 0.40,
 },
 
@@ -579,13 +601,14 @@ const PROTOCOL_DEFS = {
   width: {
     haddr:    'A', hsize:   3,  htrans:   2,
     hwrite:   '1', hwdata:  'D',
-    hrdata:   'D', hready:  '1', hresp:    '1',
+    hburst:   3,   hprot:   4,  hmastlock: '1', hsel: '1',
+    hrdata:   'D', hready:  '1', hreadyout: '1', hresp: '1',
     hclk:     '1', hresetn: '1',
   },
   required: ['haddr','hsize','htrans','hwrite','hwdata','hrdata','hready','hresp','hclk','hresetn'],
-  optional: [],
-  masterOuts: new Set(['haddr','hsize','htrans','hwrite','hwdata']),
-  slaveOuts: new Set(['hrdata','hready','hresp']),
+  optional: ['hburst', 'hprot', 'hmastlock', 'hsel', 'hreadyout'],
+  masterOuts: new Set(['haddr','hsize','htrans','hwrite','hwdata','hburst','hprot','hmastlock','hsel']),
+  slaveOuts: new Set(['hrdata','hready','hreadyout','hresp']),
   minMatch: 0.45,
 },
 
@@ -912,12 +935,14 @@ const PROTOCOL_DEFS = {
     laogv: '1',
     laog: 'I',
     laflow: 2,
-    lammu: '1',
+    lammuv: '1',
     lasecsid: 'I',
     lasid: 'I',
     lassidv: '1',
     lassid: 'I',
     lapm: '1',
+    laprot: 3,
+    lanse: '1',
     lapasunknown: '1',
     lapas: 'A',
     lapriv: '1',
@@ -935,6 +960,8 @@ const PROTOCOL_DEFS = {
     lrid: 'I',
     lrctag: 'I',
     lrresp: 3,
+    lrprot: 3,
+    lrnse: '1',
     lrpas: 'A',
     lraddr: 'A',
     lrattr: 4,
@@ -959,10 +986,10 @@ const PROTOCOL_DEFS = {
     lmactive: '1',
     lmaskclose: '1',
   },
-  required: ['lavalid', 'lamu', 'laogv', 'lapas', 'laaddr', 'latrans', 'laattr', 'lacredit', 'lrvalid', 'lrctag', 'lrresp', 'lrpas', 'lraddr', 'lrattr', 'lrhwattr', 'lrcredit', 'lcvalid', 'lcctag', 'lccredit', 'lmopenreq', 'lmopenack', 'lmactive', 'lmaskclose'],
-  optional: ['clk', 'clken', 'resetn', 'lavc', 'laid', 'laog', 'laflow', 'lasecsid', 'lasid', 'lassidv', 'lassid', 'lapm', 'lapasunknown', 'lapriv', 'lainst', 'laloop', 'latlbloc', 'lauser', 'laident', 'lrvc', 'lrid', 'lrmpam', 'lrmecid', 'lrsize', 'lripav', 'lripa', 'lrloop', 'lruser', 'lcuser', 'ltvalid', 'ltcredit', 'ltctag', 'ltuser'],
-  masterOuts: new Set(['lavalid', 'laogv', 'lamu', 'lapas', 'laaddr', 'latrans', 'laattr', 'lapm', 'lapasunknown', 'lapriv', 'lainst', 'laident', 'lavc', 'laid', 'laog', 'laflow', 'lasecsid', 'lasid', 'lassidv', 'lassid', 'laloop', 'latlbloc', 'lauser', 'lrcredit', 'lcvalid', 'lcctag', 'lcuser', 'ltcredit', 'lmopenreq', 'lmactive']),
-  slaveOuts: new Set(['lacredit', 'lrvalid', 'lrctag', 'lrresp', 'lrpas', 'lraddr', 'lrattr', 'lrhwattr', 'lrvc', 'lrid', 'lrmpam', 'lrmecid', 'lrsize', 'lripav', 'lripa', 'lrloop', 'lruser', 'lccredit', 'ltvalid', 'ltctag', 'ltuser', 'lmopenack', 'lmaskclose']),
+  required: ['lavalid', 'lammuv', 'laogv', 'lapas', 'laaddr', 'latrans', 'laattr', 'lacredit', 'lrvalid', 'lrctag', 'lrresp', 'lrpas', 'lraddr', 'lrattr', 'lrhwattr', 'lrcredit', 'lcvalid', 'lcctag', 'lccredit', 'lmopenreq', 'lmopenack', 'lmactive', 'lmaskclose'],
+  optional: ['clk', 'clken', 'resetn', 'lavc', 'laid', 'laog', 'laflow', 'lasecsid', 'lasid', 'lassidv', 'lassid', 'lapm', 'laprot', 'lanse', 'lapasunknown', 'lapriv', 'lainst', 'laloop', 'latlbloc', 'lauser', 'laident', 'lrvc', 'lrid', 'lrprot', 'lrnse', 'lrmpam', 'lrmecid', 'lrsize', 'lripav', 'lripa', 'lrloop', 'lruser', 'lcuser', 'ltvalid', 'ltcredit', 'ltctag', 'ltuser'],
+  masterOuts: new Set(['lavalid', 'laogv', 'lammuv', 'lapas', 'laaddr', 'latrans', 'laattr', 'lapm', 'laprot', 'lanse', 'lapasunknown', 'lapriv', 'lainst', 'laident', 'lavc', 'laid', 'laog', 'laflow', 'lasecsid', 'lasid', 'lassidv', 'lassid', 'laloop', 'latlbloc', 'lauser', 'lrcredit', 'lcvalid', 'lcctag', 'lcuser', 'ltcredit', 'lmopenreq', 'lmactive']),
+  slaveOuts: new Set(['lacredit', 'lrvalid', 'lrctag', 'lrresp', 'lrprot', 'lrnse', 'lrpas', 'lraddr', 'lrattr', 'lrhwattr', 'lrvc', 'lrid', 'lrmpam', 'lrmecid', 'lrsize', 'lripav', 'lripa', 'lrloop', 'lruser', 'lccredit', 'ltvalid', 'ltctag', 'ltuser', 'lmopenack', 'lmaskclose']),
   minMatch: 0.2,
 },
 
@@ -977,7 +1004,6 @@ const PROTOCOL_DEFS = {
     awregion: 4,
     awdomain: 2,
     awsnoop: 4,
-    awbar: 2,
     awunique: '1',
     awstashnid: 'U',
     awstashniden: '1',
@@ -993,19 +1019,19 @@ const PROTOCOL_DEFS = {
     awvalid: '1',
     awready: '1',
     awuser: 'U',
-    awtrace: 'U',
-    awloop: '1',
-    awmusecsid: 'U',
+    awtrace: '1',
+    awloop: 'U',
+    awmusecsid: '1',
     awusid: 'U',
     awussid: 'U',
-    awussidv: 'U',
-    awuatst: 'U',
-    awuflow: '1',
-    awnsaid: 'U',
+    awussidv: '1',
+    awuatst: '1',
+    awuflow: 2,
+    awnsaid: 4,
     awmpam: 'U',
     awidunq: '1',
     awcmo: 'U',
-    awtagop: 4,
+    awtagop: 2,
     wdata: 'D',
     wstrb: 'D/8',
     wlast: '1',
@@ -1022,7 +1048,6 @@ const PROTOCOL_DEFS = {
     arregion: 4,
     ardomain: 2,
     arsnoop: 4,
-    arbar: 2,
     arlen: 8,
     arsize: 3,
     arburst: 2,
@@ -1033,18 +1058,18 @@ const PROTOCOL_DEFS = {
     arvalid: '1',
     arready: '1',
     aruser: 'U',
-    artrace: 'U',
-    arloop: '1',
-    armusecsid: 'U',
+    artrace: '1',
+    arloop: 'U',
+    armusecsid: '1',
     arusid: 'U',
     arussid: 'U',
-    arussidv: 'U',
-    aruatst: 'U',
-    aruflow: '1',
-    arnsaid: 'U',
+    arussidv: '1',
+    aruatst: '1',
+    aruflow: 2,
+    arnsaid: 4,
     armpam: 'U',
     aridunq: '1',
-    artagop: 4,
+    artagop: 2,
     rid: 'I',
     rdata: 'D',
     rresp: 4,
@@ -1052,18 +1077,9 @@ const PROTOCOL_DEFS = {
     rvalid: '1',
     rready: '1',
     ruser: 'U',
-    rtrace: 'U',
-    rloop: '1',
-    rmusecsid: 'U',
-    rusid: 'U',
-    russid: 'U',
-    russidv: 'U',
-    ruatst: 'U',
-    ruflow: '1',
-    rnsaid: 'U',
-    rmpam: 'U',
+    rtrace: '1',
+    rloop: 'U',
     ridunq: '1',
-    rtagop: 4,
     acaddr: 'A',
     acsnoop: 4,
     acprot: 3,
@@ -1081,9 +1097,9 @@ const PROTOCOL_DEFS = {
     aresetn: '1',
   },
   required: ['awvalid', 'awready', 'awaddr', 'awprot', 'awdomain', 'wvalid', 'wready', 'wdata', 'wstrb', 'wlast', 'bvalid', 'bready', 'bresp', 'arvalid', 'arready', 'araddr', 'arprot', 'ardomain', 'arsnoop', 'rvalid', 'rready', 'rdata', 'rresp', 'rlast', 'acvalid', 'acready', 'acaddr', 'acprot', 'crvalid', 'crready', 'crresp', 'aclk', 'aresetn'],
-  optional: ['awid', 'awregion', 'awsnoop', 'awbar', 'awunique', 'awstashnid', 'awstashniden', 'awstashlpid', 'awstashlpiden', 'awlen', 'awsize', 'awburst', 'awlock', 'awcache', 'awqos', 'awuser', 'awtrace', 'awloop', 'awmusecsid', 'awusid', 'awussid', 'awussidv', 'awuatst', 'awuflow', 'awnsaid', 'awmpam', 'awidunq', 'awcmo', 'wuser', 'bid', 'buser', 'arid', 'arregion', 'arbar', 'arlen', 'arsize', 'arburst', 'arlock', 'arcache', 'arqos', 'aruser', 'artrace', 'arloop', 'armusecsid', 'arusid', 'arussid', 'arussidv', 'aruatst', 'aruflow', 'arnsaid', 'armpam', 'aridunq', 'rid', 'ruser', 'rtrace', 'rloop', 'rmusecsid', 'rusid', 'russid', 'russidv', 'ruatst', 'ruflow', 'rnsaid', 'rmpam', 'ridunq', 'acsnoop', 'cddata', 'cdlast', 'cdvalid', 'cdready', 'aclken', 'awtagop', 'artagop', 'rtagop'],
-  masterOuts: new Set(['awvalid', 'awid', 'awaddr', 'awregion', 'awdomain', 'awsnoop', 'awbar', 'awunique', 'awstashnid', 'awstashniden', 'awstashlpid', 'awstashlpiden', 'awlen', 'awsize', 'awburst', 'awlock', 'awcache', 'awprot', 'awqos', 'awuser', 'awtrace', 'awloop', 'awmusecsid', 'awusid', 'awussid', 'awussidv', 'awuatst', 'awuflow', 'awnsaid', 'awmpam', 'awidunq', 'awcmo', 'awtagop', 'wvalid', 'wdata', 'wstrb', 'wlast', 'wuser', 'bready', 'arvalid', 'arid', 'araddr', 'arregion', 'ardomain', 'arsnoop', 'arbar', 'arlen', 'arsize', 'arburst', 'arlock', 'arcache', 'arprot', 'arqos', 'aruser', 'artrace', 'arloop', 'armusecsid', 'arusid', 'arussid', 'arussidv', 'aruatst', 'aruflow', 'arnsaid', 'armpam', 'aridunq', 'artagop', 'rready', 'acready', 'crready', 'cdready']),
-  slaveOuts: new Set(['awready', 'wready', 'bvalid', 'bid', 'bresp', 'buser', 'arready', 'rvalid', 'rid', 'rdata', 'rresp', 'rlast', 'ruser', 'rtrace', 'rloop', 'rmusecsid', 'rusid', 'russid', 'russidv', 'ruatst', 'ruflow', 'rnsaid', 'rmpam', 'ridunq', 'rtagop', 'acvalid', 'acaddr', 'acsnoop', 'acprot', 'crvalid', 'crresp', 'cddata', 'cdlast', 'cdvalid']),
+  optional: ['awid', 'awregion', 'awsnoop', 'awunique', 'awstashnid', 'awstashniden', 'awstashlpid', 'awstashlpiden', 'awlen', 'awsize', 'awburst', 'awlock', 'awcache', 'awqos', 'awuser', 'awtrace', 'awloop', 'awmusecsid', 'awusid', 'awussid', 'awussidv', 'awuatst', 'awuflow', 'awnsaid', 'awmpam', 'awidunq', 'awcmo', 'wuser', 'bid', 'buser', 'arid', 'arregion', 'arlen', 'arsize', 'arburst', 'arlock', 'arcache', 'arqos', 'aruser', 'artrace', 'arloop', 'armusecsid', 'arusid', 'arussid', 'arussidv', 'aruatst', 'aruflow', 'arnsaid', 'armpam', 'aridunq', 'rid', 'ruser', 'rtrace', 'rloop', 'ridunq', 'acsnoop', 'cddata', 'cdlast', 'cdvalid', 'cdready', 'aclken', 'awtagop', 'artagop'],
+  masterOuts: new Set(['awvalid', 'awid', 'awaddr', 'awregion', 'awdomain', 'awsnoop', 'awunique', 'awstashnid', 'awstashniden', 'awstashlpid', 'awstashlpiden', 'awlen', 'awsize', 'awburst', 'awlock', 'awcache', 'awprot', 'awqos', 'awuser', 'awtrace', 'awloop', 'awmusecsid', 'awusid', 'awussid', 'awussidv', 'awuatst', 'awuflow', 'awnsaid', 'awmpam', 'awidunq', 'awcmo', 'awtagop', 'wvalid', 'wdata', 'wstrb', 'wlast', 'wuser', 'bready', 'arvalid', 'arid', 'araddr', 'arregion', 'ardomain', 'arsnoop', 'arlen', 'arsize', 'arburst', 'arlock', 'arcache', 'arprot', 'arqos', 'aruser', 'artrace', 'arloop', 'armusecsid', 'arusid', 'arussid', 'arussidv', 'aruatst', 'aruflow', 'arnsaid', 'armpam', 'aridunq', 'artagop', 'rready', 'acready', 'crready', 'cdready']),
+  slaveOuts: new Set(['awready', 'wready', 'bvalid', 'bid', 'bresp', 'buser', 'arready', 'rvalid', 'rid', 'rdata', 'rresp', 'rlast', 'ruser', 'rtrace', 'rloop', 'ridunq', 'acvalid', 'acaddr', 'acsnoop', 'acprot', 'crvalid', 'crresp', 'cddata', 'cdlast', 'cdvalid']),
   minMatch: 0.2,
 },
 
@@ -1093,7 +1109,7 @@ const PROTOCOL_DEFS = {
 'I2C_INT': {
   family: 'I2C',
   desc: 'I2C Internal v1.1 — on-chip with split IN/OUT/OEN/OE signals',
-  global: ['scl_in', 'scl_out'],
+  global: [],
   width: {
     scl_in: '1', scl_out: '1', scl_oen: '1', scl_oe: '1',
     sda_in: '1', sda_out: '1', sda_oen: '1', sda_oe: '1',
@@ -1101,7 +1117,7 @@ const PROTOCOL_DEFS = {
   required: ['scl_out','sda_out'],
   optional: ['scl_in', 'scl_oen', 'scl_oe', 'sda_in', 'sda_oen', 'sda_oe'],
   masterOuts: new Set(['scl_out','sda_out','scl_oen','scl_oe','sda_oen','sda_oe']),
-  slaveOuts: new Set(['scl_in','sda_in','scl_oen','scl_oe','sda_oen','sda_oe']),
+  slaveOuts: new Set(['scl_in','sda_in']),
   minMatch: 0.40,
 },
 
@@ -1186,7 +1202,7 @@ const PROTOCOL_DEFS = {
 
 'RMII': {
   family: 'Ethernet',
-  desc: 'RMII v1.0 — Reduced MII (IEEE 802.3, 4-bit, single clock)',
+  desc: 'RMII v1.0 — Reduced MII (IEEE 802.3, 2-bit, single clock)',
   global: ['ref_clk'],
   width: {
     ref_clk: '1', tx_en: '1', txd: 2,
@@ -1248,29 +1264,30 @@ const PROTOCOL_DEFS = {
   width: {
     wrck: '1', wrstn: '1',
     updatewr: '1', shiftwr: '1', selectwir: '1',
-    capturewr: '1', wsmosi: '1', wsmiso: '1',
+    capturewr: '1', wsi: '1', wso: '1',
     auxckn: '1', transferdr: '1',
   },
-  required: ['wrck','wrstn','updatewr','shiftwr','selectwir','capturewr','wsmosi'],
-  optional: ['wsmiso', 'auxckn', 'transferdr'],
-  masterOuts: new Set(['wrck','wrstn','updatewr','shiftwr','selectwir','capturewr','wsmosi','auxckn','transferdr']),
-  slaveOuts: new Set(['wsmiso']),
+  required: ['wrck','wrstn','updatewr','shiftwr','selectwir','capturewr','wsi'],
+  optional: ['wso', 'auxckn', 'transferdr'],
+  masterOuts: new Set(['wrck','wrstn','updatewr','shiftwr','selectwir','capturewr','wsi','auxckn','transferdr']),
+  slaveOuts: new Set(['wso']),
   minMatch: 0.40,
 },
 
 'QSPI': {
   family: 'SPI',
-  desc: 'Quad SPI — extends SPI with 4-bit data bus',
+  desc: 'Quad / Octal SPI (xSPI / HyperBus) — extends SPI with 4/8-bit data bus & DQS/RWDS',
   global: ['sclk'],
   width: {
     sclk: '1', cs_n: '1', mosi: '1', miso: '1',
     io0: '1', io1: '1', io2: '1', io3: '1',
     io4: '1', io5: '1', io6: '1', io7: '1',
+    dqs: '1', rwds: '1',
   },
   required: ['sclk','cs_n','io0','io1','io2','io3'],
-  optional: ['mosi', 'miso', 'io4', 'io5', 'io6', 'io7'],
+  optional: ['mosi', 'miso', 'io4', 'io5', 'io6', 'io7', 'dqs', 'rwds'],
   masterOuts: new Set(['sclk','cs_n','mosi','io0','io1','io2','io3','io4','io5','io6','io7']),
-  slaveOuts: new Set(['miso','io0','io1','io2','io3']),
+  slaveOuts: new Set(['miso','io0','io1','io2','io3','dqs','rwds']),
   minMatch: 0.40,
 },
 
@@ -1289,18 +1306,33 @@ const PROTOCOL_DEFS = {
   minMatch: 0.50,
 },
 
+'CAN': {
+  family: 'CAN',
+  desc: 'Controller Area Network (CAN / CAN-FD) transceiver interface',
+  global: [],
+  width: {
+    tx: '1', rx: '1', canh: '1', canl: '1',
+    can_stby: '1', stby: '1',
+  },
+  required: ['tx', 'rx'],
+  optional: ['canh', 'canl', 'can_stby', 'stby'],
+  masterOuts: new Set(['tx', 'can_stby', 'stby']),
+  slaveOuts: new Set(['rx']),
+  minMatch: 0.45,
+},
+
 'SMBus': {
   family: 'SMBus',
   desc: 'System Management Bus (I2C subset)',
   global: ['smclk'],
   width: {
-    smclk: '1', smdat: '1', smbalert: '1',
-    smbsus: '1', smbclk: '1', smbdat: '1',
+    smclk: '1', smdat: '1', smbalert: '1', smbalert_n: '1',
+    smbsus: '1', smbsus_n: '1', smbclk: '1', smbdat: '1',
   },
   required: ['smclk','smdat'],
-  optional: ['smbalert', 'smbsus', 'smbclk', 'smbdat'],
-  masterOuts: new Set(['smclk','smbclk','smbsus']),
-  slaveOuts: new Set(['smdat','smbdat','smbalert']),
+  optional: ['smbalert', 'smbalert_n', 'smbsus', 'smbsus_n', 'smbclk', 'smbdat'],
+  masterOuts: new Set(['smclk','smbclk','smbsus','smbsus_n']),
+  slaveOuts: new Set(['smdat','smbdat','smbalert','smbalert_n']),
   minMatch: 0.40,
 },
 
@@ -1310,28 +1342,28 @@ const PROTOCOL_DEFS = {
   global: ['scl'],
   width: {
     scl: '1', sda: '1',
-    i3c_scl: '1', i3c_sda: '1',
   },
   required: ['scl','sda'],
-  optional: ['i3c_scl', 'i3c_sda'],
-  masterOuts: new Set(['scl','i3c_scl']),
-  slaveOuts: new Set(['sda','i3c_sda']),
+  optional: [],
+  masterOuts: new Set(['scl']),
+  slaveOuts: new Set(['sda']),
   minMatch: 0.45,
 },
 
 'SDIO': {
   family: 'SDIO',
-  desc: 'SD card / SDIO interface',
+  desc: 'SD card / SDIO / eMMC (HS400 8-bit) interface',
   global: ['sd_clk'],
   width: {
     sd_clk: '1', sd_cmd: '1', sd_dat0: '1',
     sd_dat1: '1', sd_dat2: '1', sd_dat3: '1',
-    sd_cd: '1', sd_wp: '1', sd_rst: '1',
+    sd_dat4: '1', sd_dat5: '1', sd_dat6: '1', sd_dat7: '1',
+    sd_ds: '1', sd_cd: '1', sd_wp: '1', sd_rst: '1',
   },
   required: ['sd_clk','sd_cmd','sd_dat0'],
-  optional: ['sd_dat1', 'sd_dat2', 'sd_dat3', 'sd_cd', 'sd_wp', 'sd_rst'],
-  masterOuts: new Set(['sd_clk','sd_cmd','sd_dat0','sd_dat1','sd_dat2','sd_dat3','sd_rst']),
-  slaveOuts: new Set(['sd_dat0','sd_dat1','sd_dat2','sd_dat3','sd_cd','sd_wp']),
+  optional: ['sd_dat1', 'sd_dat2', 'sd_dat3', 'sd_dat4', 'sd_dat5', 'sd_dat6', 'sd_dat7', 'sd_ds', 'sd_cd', 'sd_wp', 'sd_rst'],
+  masterOuts: new Set(['sd_clk','sd_cmd','sd_dat0','sd_dat1','sd_dat2','sd_dat3','sd_dat4','sd_dat5','sd_dat6','sd_dat7','sd_rst']),
+  slaveOuts: new Set(['sd_dat0','sd_dat1','sd_dat2','sd_dat3','sd_dat4','sd_dat5','sd_dat6','sd_dat7','sd_ds','sd_cd','sd_wp']),
   minMatch: 0.35,
 },
 
@@ -1351,16 +1383,16 @@ const PROTOCOL_DEFS = {
 
 'RGMII': {
   family: 'Ethernet',
-  desc: 'Reduced Gigabit Media Independent Interface — DDR 4-bit',
-  global: ['rgmii_clk'],
+  desc: 'Reduced Gigabit Media Independent Interface v2.0 — DDR 4-bit, source-synchronous',
+  global: [],
   width: {
-    rgmii_clk: '1', rgmii_txctl: '1', rgmii_txd: 4,
-    rgmii_rxctl: '1', rgmii_rxd: 4,
+    rgmii_txc: '1', rgmii_tx_ctl: '1', rgmii_txd: 4,
+    rgmii_rxc: '1', rgmii_rx_ctl: '1', rgmii_rxd: 4,
   },
-  required: ['rgmii_clk','rgmii_txctl','rgmii_txd','rgmii_rxctl','rgmii_rxd'],
+  required: ['rgmii_txc', 'rgmii_tx_ctl', 'rgmii_txd', 'rgmii_rxc', 'rgmii_rx_ctl', 'rgmii_rxd'],
   optional: [],
-  masterOuts: new Set(['rgmii_clk','rgmii_txctl','rgmii_txd']),
-  slaveOuts: new Set(['rgmii_rxctl','rgmii_rxd']),
+  masterOuts: new Set(['rgmii_txc', 'rgmii_tx_ctl', 'rgmii_txd']),
+  slaveOuts: new Set(['rgmii_rxc', 'rgmii_rx_ctl', 'rgmii_rxd']),
   minMatch: 0.45,
 },
 
@@ -1373,11 +1405,12 @@ const PROTOCOL_DEFS = {
     wb_adr: 'A', wb_dat_o: 'D', wb_dat_i: 'D',
     wb_sel: 'D/8', wb_we: '1', wb_stb: '1',
     wb_cyc: '1', wb_ack: '1', wb_err: '1',
+    wb_stall: '1', wb_rty: '1', wb_cti: 3, wb_bte: 2, wb_lock: '1',
   },
   required: ['wb_clk','wb_rst','wb_adr','wb_dat_o','wb_dat_i','wb_sel','wb_we','wb_stb','wb_cyc','wb_ack'],
-  optional: ['wb_err'],
-  masterOuts: new Set(['wb_adr','wb_dat_o','wb_sel','wb_we','wb_stb','wb_cyc']),
-  slaveOuts: new Set(['wb_dat_i','wb_ack','wb_err']),
+  optional: ['wb_err', 'wb_stall', 'wb_rty', 'wb_cti', 'wb_bte', 'wb_lock'],
+  masterOuts: new Set(['wb_adr','wb_dat_o','wb_sel','wb_we','wb_stb','wb_cyc','wb_cti','wb_bte','wb_lock']),
+  slaveOuts: new Set(['wb_dat_i','wb_ack','wb_err','wb_stall','wb_rty']),
   minMatch: 0.35,
 },
 
@@ -1428,8 +1461,12 @@ const PROTOCOL_DEFS = {
     dfi_lp_req: '1', dfi_lp_ack: '1',
     dfi_lp_wakeup: '1', dfi_ctrlupd_req: '1', dfi_ctrlupd_ack: '1',
     dfi_dram_clk_disable: '1', dfi_init_complete: '1',
+    dfi_init_start: '1', dfi_lp_ctrl_req: '1', dfi_lp_data_req: '1',
+    dfi_phyupd_req: '1', dfi_phyupd_ack: '1', dfi_phyupd_type: 2,
+    dfi_wrdata_cs_n: 'U', dfi_rddata_cs_n: 'U',
     dfi_freq_req: '1', dfi_freq_ack: '1',
-    dfi_phymstr: '1', dfi_phymstr_ack: '1',
+    dfi_phymstr_req: '1', dfi_phymstr_ack: '1',
+    dfi_phymstr_type: 2, dfi_phymstr_cs_state: 'U', dfi_phymstr_state_sel: '1',
   },
   required: ['dfi_clk','dfi_address','dfi_cs_n','dfi_ras_n','dfi_cas_n','dfi_we_n',
              'dfi_wrdata','dfi_wrdata_en','dfi_rddata','dfi_rddata_en','dfi_rddata_valid',
@@ -1437,16 +1474,21 @@ const PROTOCOL_DEFS = {
   optional: ['dfi_bank', 'dfi_cke', 'dfi_odt', 'dfi_wrdata_mask', 'dfi_act_n', 
              'dfi_bg', 'dfi_cid', 'dfi_parity_in', 'dfi_alert_n', 'dfi_lp_req', 
              'dfi_lp_ack', 'dfi_lp_wakeup', 'dfi_ctrlupd_req', 'dfi_ctrlupd_ack', 
-             'dfi_dram_clk_disable', 'dfi_init_complete', 'dfi_freq_req', 
-             'dfi_freq_ack', 'dfi_phymstr', 'dfi_phymstr_ack'],
+             'dfi_dram_clk_disable', 'dfi_init_complete', 'dfi_init_start',
+             'dfi_lp_ctrl_req', 'dfi_lp_data_req', 'dfi_phyupd_req', 'dfi_phyupd_ack', 'dfi_phyupd_type',
+             'dfi_wrdata_cs_n', 'dfi_rddata_cs_n', 'dfi_freq_req', 'dfi_freq_ack',
+             'dfi_phymstr_req', 'dfi_phymstr_ack', 'dfi_phymstr_type',
+             'dfi_phymstr_cs_state', 'dfi_phymstr_state_sel'],
   masterOuts: new Set(['dfi_clk','dfi_address','dfi_bank','dfi_cs_n','dfi_ras_n','dfi_cas_n','dfi_we_n',
                        'dfi_reset_n','dfi_cke','dfi_odt','dfi_wrdata','dfi_wrdata_en','dfi_wrdata_mask',
-                       'dfi_act_n','dfi_bg','dfi_cid','dfi_parity_in',
-                       'dfi_lp_req','dfi_lp_wakeup','dfi_ctrlupd_req','dfi_dram_clk_disable',
-                       'dfi_freq_req','dfi_phymstr']),
-  slaveOuts: new Set(['dfi_rddata','dfi_rddata_en','dfi_rddata_valid','dfi_alert_n',
-                      'dfi_lp_ack','dfi_ctrlupd_ack','dfi_init_complete','dfi_freq_ack',
-                       'dfi_phymstr_ack']),
+                       'dfi_rddata_en','dfi_act_n','dfi_bg','dfi_cid','dfi_parity_in',
+                       'dfi_lp_req','dfi_lp_ctrl_req','dfi_lp_data_req','dfi_lp_wakeup',
+                       'dfi_ctrlupd_req','dfi_phyupd_ack','dfi_dram_clk_disable','dfi_init_start',
+                       'dfi_wrdata_cs_n','dfi_rddata_cs_n','dfi_freq_req','dfi_phymstr_ack']),
+  slaveOuts: new Set(['dfi_rddata','dfi_rddata_valid','dfi_alert_n',
+                      'dfi_lp_ack','dfi_ctrlupd_ack','dfi_phyupd_req','dfi_phyupd_type',
+                      'dfi_init_complete','dfi_freq_ack',
+                      'dfi_phymstr_req','dfi_phymstr_type','dfi_phymstr_cs_state','dfi_phymstr_state_sel']),
   minMatch: 0.25,
 },
 
@@ -1561,6 +1603,478 @@ const PROTOCOL_DEFS = {
   minMatch: 0.25,
 },
 
+// ===========================================================================
+// High-Speed PHY & Serial Interfaces (PIPE / UTMI+ / ULPI / MDIO / XGMII / MIPI)
+// ===========================================================================
+
+'PIPE': {
+  family: 'PIPE',
+  desc: 'Intel PIPE 4.x/5.x/6.x — PCIe / USB3 / SATA MAC-to-PHY Interface',
+  global: ['pclk', 'tx_clk', 'rx_clk', 'reset_n'],
+  width: {
+    pclk: '1', tx_clk: '1', rx_clk: '1', reset_n: '1',
+    // TX (MAC -> PHY)
+    tx_data: 'D', tx_data_k: 'U', tx_elec_idle: '1', tx_detect_rx: '1',
+    tx_compliance: '1', tx_start_block: '1', tx_sync_header: 2, tx_data_valid: '1',
+    tx_deemph: 'U', tx_margin: 3, tx_swing: '1', tx_ones_zeros: '1',
+    // RX (PHY -> MAC)
+    rx_data: 'D', rx_data_k: 'U', rx_valid: '1', rx_status: 3,
+    rx_elec_idle: '1', rx_start_block: '1', rx_sync_header: 2, rx_data_valid: '1',
+    // Control & Status
+    phy_status: '1', power_down: 'U', rate: 'U',
+    rx_polarity: '1', rx_eq_training: '1', rx_termination: '1',
+    blk_align_ctl: '1', elastic_buffer_mode: '1',
+  },
+  required: ['tx_data', 'rx_data', 'tx_elec_idle', 'rx_valid', 'rx_status', 'phy_status', 'power_down'],
+  optional: ['pclk', 'tx_clk', 'rx_clk', 'reset_n', 'tx_data_k', 'tx_detect_rx', 'tx_compliance',
+             'tx_start_block', 'tx_sync_header', 'tx_data_valid', 'tx_deemph', 'tx_margin', 'tx_swing', 'tx_ones_zeros',
+             'rx_data_k', 'rx_elec_idle', 'rx_start_block', 'rx_sync_header', 'rx_data_valid',
+             'rate', 'rx_polarity', 'rx_eq_training', 'rx_termination', 'blk_align_ctl', 'elastic_buffer_mode'],
+  masterOuts: new Set(['tx_data', 'tx_data_k', 'tx_elec_idle', 'tx_detect_rx', 'tx_compliance',
+                       'tx_start_block', 'tx_sync_header', 'tx_data_valid', 'tx_deemph', 'tx_margin', 'tx_swing', 'tx_ones_zeros',
+                       'power_down', 'rate', 'rx_polarity', 'rx_eq_training', 'rx_termination', 'blk_align_ctl', 'elastic_buffer_mode']),
+  slaveOuts: new Set(['rx_data', 'rx_data_k', 'rx_valid', 'rx_status', 'rx_elec_idle',
+                      'rx_start_block', 'rx_sync_header', 'rx_data_valid', 'phy_status']),
+  minMatch: 0.40,
+},
+
+'UTMI+': {
+  family: 'USB-PHY',
+  desc: 'USB 2.0 UTMI+ Rev 1.0 — Controller-to-PHY Interface (DataIn=Ctrl->PHY, DataOut=PHY->Ctrl)',
+  global: ['clk', 'reset'],
+  width: {
+    clk: '1', reset: '1',
+    // Data & Handshake
+    tx_valid: '1', tx_valid_h: '1', tx_ready: '1', data_in: 'D', data_out: 'D',
+    rx_valid: '1', rx_valid_h: '1', rx_active: '1', rx_error: '1',
+    // Transceiver Control & Line State
+    line_state: 2, op_mode: 2, xcvr_select: 2, term_select: '1', suspend_m: '1',
+    tx_bitstuff_enable: '1', tx_bitstuff_enable_h: '1',
+    // OTG / Host Extensions
+    dp_pulldown: '1', dm_pulldown: '1', id_pullup: '1', id_dig: '1',
+    vbus_valid: '1', sess_end: '1', host_disconnect: '1',
+    drv_vbus: '1', chrg_vbus: '1', dischrg_vbus: '1',
+  },
+  required: ['tx_valid', 'tx_ready', 'data_in', 'data_out', 'rx_valid', 'rx_active', 'rx_error',
+             'line_state', 'op_mode', 'xcvr_select', 'term_select'],
+  optional: ['clk', 'reset', 'tx_valid_h', 'rx_valid_h', 'suspend_m', 'tx_bitstuff_enable', 'tx_bitstuff_enable_h',
+             'dp_pulldown', 'dm_pulldown', 'id_pullup', 'id_dig', 'vbus_valid', 'sess_end',
+             'host_disconnect', 'drv_vbus', 'chrg_vbus', 'dischrg_vbus'],
+  masterOuts: new Set(['tx_valid', 'tx_valid_h', 'data_in', 'op_mode', 'xcvr_select', 'term_select', 'suspend_m',
+                       'tx_bitstuff_enable', 'tx_bitstuff_enable_h', 'dp_pulldown', 'dm_pulldown',
+                       'id_pullup', 'drv_vbus', 'chrg_vbus', 'dischrg_vbus']),
+  slaveOuts: new Set(['tx_ready', 'data_out', 'rx_valid', 'rx_valid_h', 'rx_active', 'rx_error',
+                      'line_state', 'id_dig', 'vbus_valid', 'sess_end', 'host_disconnect']),
+  minMatch: 0.45,
+},
+
+'ULPI': {
+  family: 'ULPI',
+  desc: 'UTMI+ Low Pin Interface (ULPI v1.1) — 8-bit USB 2.0 Link-to-PHY',
+  global: ['ulpi_clk', 'ulpi_rst_n'],
+  width: {
+    ulpi_clk: '1', ulpi_rst_n: '1',
+    ulpi_dir: '1', ulpi_nxt: '1', ulpi_stp: '1',
+    ulpi_data: 8, ulpi_data_i: 8, ulpi_data_o: 8, ulpi_data_oe: 'U', ulpi_data_oen: 'U',
+  },
+  required: ['ulpi_dir', 'ulpi_nxt', 'ulpi_stp'],
+  optional: ['ulpi_clk', 'ulpi_rst_n', 'ulpi_data', 'ulpi_data_i', 'ulpi_data_o', 'ulpi_data_oe', 'ulpi_data_oen'],
+  masterOuts: new Set(['ulpi_stp', 'ulpi_data_o', 'ulpi_data_oe', 'ulpi_data_oen']),
+  slaveOuts: new Set(['ulpi_clk', 'ulpi_dir', 'ulpi_nxt', 'ulpi_data_i']),
+  minMatch: 0.65,
+},
+
+'MDIO_EXT': {
+  family: 'MDIO',
+  desc: 'IEEE 802.3 Clause 22/45 MDIO/SMI External — bidirectional MDIO',
+  global: [],
+  width: { mdc: '1', mdio: '1' },
+  required: ['mdc', 'mdio'],
+  optional: [],
+  masterOuts: new Set(['mdc']),
+  slaveOuts: new Set([]),
+  minMatch: 0.90,
+},
+
+'MDIO_INT': {
+  family: 'MDIO',
+  desc: 'IEEE 802.3 MDIO/SMI Internal — on-chip split I/O/OE signals',
+  global: [],
+  width: { mdc: '1', mdio_i: '1', mdio_o: '1', mdio_oe: '1', mdio_oen: '1' },
+  required: ['mdc', 'mdio_i', 'mdio_o'],
+  optional: ['mdio_oe', 'mdio_oen'],
+  masterOuts: new Set(['mdc', 'mdio_o', 'mdio_oe', 'mdio_oen']),
+  slaveOuts: new Set(['mdio_i']),
+  minMatch: 0.60,
+},
+
+'XGMII': {
+  family: 'Ethernet',
+  desc: 'IEEE 802.3 Clause 46 XGMII — 10GbE MAC-to-PCS (32b DDR / 64b SDR)',
+  global: ['xgmii_tx_clk', 'xgmii_rx_clk'],
+  width: {
+    xgmii_tx_clk: '1', xgmii_txd: 'D', xgmii_txc: 'D/8',
+    xgmii_rx_clk: '1', xgmii_rxd: 'D', xgmii_rxc: 'D/8',
+  },
+  required: ['xgmii_txd', 'xgmii_txc', 'xgmii_rxd', 'xgmii_rxc'],
+  optional: ['xgmii_tx_clk', 'xgmii_rx_clk'],
+  masterOuts: new Set(['xgmii_tx_clk', 'xgmii_txd', 'xgmii_txc']),
+  slaveOuts: new Set(['xgmii_rx_clk', 'xgmii_rxd', 'xgmii_rxc']),
+  minMatch: 0.50,
+},
+
+'MIPI-PPI-TX': {
+  family: 'MIPI-PPI',
+  desc: 'MIPI D-PHY / C-PHY PPI Transmit Lane Interface (Protocol->PHY)',
+  global: ['tx_byte_clk_hs', 'tx_clk_esc'],
+  width: {
+    tx_byte_clk_hs: '1', tx_clk_esc: '1',
+    tx_data_hs: 'D', tx_request_hs: '1', tx_ready_hs: '1', tx_skewcal_hs: '1',
+    tx_request_esc: '1', tx_lpdt_esc: '1', tx_ulps_esc: '1', tx_ulps_exit: '1',
+    tx_trigger_esc: 4, tx_data_esc: 8, tx_valid_esc: '1', tx_ready_esc: '1',
+    tx_request_clk_hs: '1', tx_ulps_clk: '1', tx_ulps_clk_exit: '1',
+    force_tx_stop_mode: '1', turn_request: '1', turn_disable: '1',
+    stopstate_data: '1', stopstate_clk: '1', ulps_active_not_data: '1', ulps_active_not_clk: '1',
+  },
+  required: ['tx_data_hs', 'tx_request_hs', 'tx_ready_hs'],
+  optional: ['tx_byte_clk_hs', 'tx_clk_esc', 'tx_skewcal_hs', 'tx_request_esc', 'tx_lpdt_esc',
+             'tx_ulps_esc', 'tx_ulps_exit', 'tx_trigger_esc', 'tx_data_esc', 'tx_valid_esc', 'tx_ready_esc',
+             'tx_request_clk_hs', 'tx_ulps_clk', 'tx_ulps_clk_exit', 'force_tx_stop_mode', 'turn_request',
+             'turn_disable', 'stopstate_data', 'stopstate_clk', 'ulps_active_not_data', 'ulps_active_not_clk'],
+  masterOuts: new Set(['tx_data_hs', 'tx_request_hs', 'tx_skewcal_hs', 'tx_request_esc', 'tx_lpdt_esc',
+                       'tx_ulps_esc', 'tx_ulps_exit', 'tx_trigger_esc', 'tx_data_esc', 'tx_valid_esc',
+                       'tx_request_clk_hs', 'tx_ulps_clk', 'tx_ulps_clk_exit', 'force_tx_stop_mode',
+                       'turn_request', 'turn_disable']),
+  slaveOuts: new Set(['tx_ready_hs', 'tx_ready_esc', 'stopstate_data', 'stopstate_clk',
+                      'ulps_active_not_data', 'ulps_active_not_clk']),
+  minMatch: 0.65,
+},
+
+'MIPI-PPI-RX': {
+  family: 'MIPI-PPI',
+  desc: 'MIPI D-PHY / C-PHY PPI Receive Lane Interface (Protocol=master, PHY=slave)',
+  global: ['rx_byte_clk_hs', 'rx_clk_esc'],
+  width: {
+    rx_byte_clk_hs: '1', rx_clk_esc: '1',
+    rx_data_hs: 'D', rx_valid_hs: '1', rx_active_hs: '1', rx_sync_hs: '1', rx_clk_active_hs: '1',
+    rx_data_esc: 8, rx_valid_esc: '1', rx_lpdt_esc: '1', rx_ulps_esc: '1', rx_trigger_esc: 4,
+    rx_ulps_clk_not: '1',
+    err_sot_hs: '1', err_sot_sync_hs: '1', err_esc: '1', err_sync_esc: '1', err_control: '1',
+    force_rx_mode: '1', turn_disable: '1',
+    stopstate_data: '1', stopstate_clk: '1', ulps_active_not_data: '1', ulps_active_not_clk: '1',
+  },
+  required: ['rx_data_hs', 'rx_valid_hs', 'rx_active_hs', 'rx_sync_hs'],
+  optional: ['rx_byte_clk_hs', 'rx_clk_esc', 'rx_clk_active_hs', 'rx_data_esc', 'rx_valid_esc',
+             'rx_lpdt_esc', 'rx_ulps_esc', 'rx_trigger_esc', 'rx_ulps_clk_not',
+             'err_sot_hs', 'err_sot_sync_hs', 'err_esc', 'err_sync_esc', 'err_control',
+             'force_rx_mode', 'turn_disable', 'stopstate_data', 'stopstate_clk',
+             'ulps_active_not_data', 'ulps_active_not_clk'],
+  masterOuts: new Set(['force_rx_mode', 'turn_disable']),
+  slaveOuts: new Set(['rx_data_hs', 'rx_valid_hs', 'rx_active_hs', 'rx_sync_hs', 'rx_clk_active_hs',
+                      'rx_data_esc', 'rx_valid_esc', 'rx_lpdt_esc', 'rx_ulps_esc', 'rx_trigger_esc',
+                      'rx_ulps_clk_not', 'err_sot_hs', 'err_sot_sync_hs', 'err_esc', 'err_sync_esc',
+                      'err_control', 'stopstate_data', 'stopstate_clk', 'ulps_active_not_data', 'ulps_active_not_clk']),
+  minMatch: 0.50,
+},
+
+// ===========================================================================
+// Video / Imaging Pixel Streams (DPI / MIPI-IPI)
+// ===========================================================================
+
+'DPI': {
+  family: 'Video',
+  desc: 'MIPI DPI-2 / Parallel Video Interface (HSYNC/VSYNC/DE/Pixel)',
+  global: ['pclk', 'pixclk'],
+  width: {
+    pclk: '1', pixclk: '1',
+    hsync: '1', vsync: '1', de: '1', pixel_data: 'D',
+    data_r: 'U', data_g: 'U', data_b: 'U',
+    hblank: '1', vblank: '1', field: '1', shutdown: '1', colorm: '1',
+  },
+  required: ['hsync', 'vsync', 'de', 'pixel_data'],
+  optional: ['pclk', 'pixclk', 'data_r', 'data_g', 'data_b', 'hblank', 'vblank', 'field', 'shutdown', 'colorm'],
+  masterOuts: new Set(['hsync', 'vsync', 'de', 'pixel_data', 'data_r', 'data_g', 'data_b',
+                       'hblank', 'vblank', 'field', 'shutdown', 'colorm']),
+  slaveOuts: new Set([]),
+  minMatch: 0.50,
+},
+
+'MIPI-IPI': {
+  family: 'MIPI-IPI',
+  desc: 'Synopsys DWC MIPI CSI-2/DSI Image Pixel Interface (IPI)',
+  global: ['ipi_pixclk'],
+  width: {
+    ipi_pixclk: '1',
+    ipi_vsync: '1', ipi_hsync: '1', ipi_data_en: '1', ipi_data: 'D',
+    ipi_odd_line: '1', ipi_odd_field: '1', ipi_embedded: '1', ipi_halt: '1',
+    ipi_end_frame: '1', ipi_color_mode: '1', ipi_shutdn: '1', ipi_vcid: 'U', ipi_data_type: 6,
+  },
+  required: ['ipi_vsync', 'ipi_hsync', 'ipi_data_en', 'ipi_data'],
+  optional: ['ipi_pixclk', 'ipi_odd_line', 'ipi_odd_field', 'ipi_embedded', 'ipi_halt',
+             'ipi_end_frame', 'ipi_color_mode', 'ipi_shutdn', 'ipi_vcid', 'ipi_data_type'],
+  masterOuts: new Set(['ipi_vsync', 'ipi_hsync', 'ipi_data_en', 'ipi_data', 'ipi_odd_line', 'ipi_odd_field',
+                       'ipi_embedded', 'ipi_end_frame', 'ipi_color_mode', 'ipi_shutdn', 'ipi_vcid', 'ipi_data_type']),
+  slaveOuts: new Set(['ipi_halt']),
+  minMatch: 0.50,
+},
+
+// ===========================================================================
+// RISC-V & FPGA Standard Buses (TileLink / Avalon / OBI)
+// ===========================================================================
+
+'TileLink': {
+  family: 'TileLink',
+  desc: 'SiFive TileLink v1.8.1/1.9.3 (TL-UL / TL-UH — Channels A & D)',
+  channels: [['a'], ['d']],
+  global: ['clock', 'clk', 'reset'],
+  width: {
+    clock: '1', clk: '1', reset: '1',
+    // Channel A (Master -> Slave except a_ready)
+    a_valid: '1', a_ready: '1', a_opcode: 3, a_param: 3, a_size: 'U',
+    a_source: 'I', a_address: 'A', a_mask: 'D/8', a_data: 'D', a_corrupt: '1', a_user: 'U',
+    // Channel D (Slave -> Master except d_ready)
+    d_valid: '1', d_ready: '1', d_opcode: 3, d_param: 2, d_size: 'U',
+    d_source: 'I', d_sink: 'I', d_denied: '1', d_data: 'D', d_corrupt: '1', d_user: 'U',
+  },
+  required: ['a_valid', 'a_ready', 'a_opcode', 'a_size', 'a_source', 'a_address', 'a_mask', 'a_data',
+             'd_valid', 'd_ready', 'd_opcode', 'd_size', 'd_source', 'd_data'],
+  optional: ['clock', 'clk', 'reset', 'a_param', 'a_corrupt', 'a_user', 'd_param', 'd_sink', 'd_denied', 'd_corrupt', 'd_user'],
+  masterOuts: new Set(['a_valid', 'a_opcode', 'a_param', 'a_size', 'a_source', 'a_address', 'a_mask', 'a_data', 'a_corrupt', 'a_user',
+                       'd_ready']),
+  slaveOuts: new Set(['a_ready',
+                      'd_valid', 'd_opcode', 'd_param', 'd_size', 'd_source', 'd_sink', 'd_denied', 'd_data', 'd_corrupt', 'd_user']),
+  minMatch: 0.35,
+},
+
+'TileLink-C': {
+  family: 'TileLink',
+  desc: 'SiFive TileLink v1.8.1/1.9.3 Cached Coherent (TL-C — Channels A/B/C/D/E)',
+  channels: [['a'], ['b'], ['c'], ['d'], ['e']],
+  global: ['clock', 'clk', 'reset'],
+  width: {
+    clock: '1', clk: '1', reset: '1',
+    // Channel A
+    a_valid: '1', a_ready: '1', a_opcode: 3, a_param: 3, a_size: 'U',
+    a_source: 'I', a_address: 'A', a_mask: 'D/8', a_data: 'D', a_corrupt: '1', a_user: 'U',
+    // Channel B (Probe: Slave -> Master except b_ready)
+    b_valid: '1', b_ready: '1', b_opcode: 3, b_param: 2, b_size: 'U',
+    b_source: 'I', b_address: 'A', b_mask: 'D/8', b_data: 'D', b_corrupt: '1',
+    // Channel C (Release: Master -> Slave except c_ready)
+    c_valid: '1', c_ready: '1', c_opcode: 3, c_param: 3, c_size: 'U',
+    c_source: 'I', c_address: 'A', c_data: 'D', c_corrupt: '1',
+    // Channel D
+    d_valid: '1', d_ready: '1', d_opcode: 3, d_param: 2, d_size: 'U',
+    d_source: 'I', d_sink: 'I', d_denied: '1', d_data: 'D', d_corrupt: '1', d_user: 'U',
+    // Channel E (GrantAck: Master -> Slave except e_ready)
+    e_valid: '1', e_ready: '1', e_sink: 'I',
+  },
+  required: ['a_valid', 'a_ready', 'a_opcode', 'a_address', 'b_valid', 'b_ready', 'b_opcode', 'b_address',
+             'c_valid', 'c_ready', 'c_opcode', 'c_address', 'd_valid', 'd_ready', 'd_opcode', 'd_data',
+             'e_valid', 'e_ready', 'e_sink'],
+  optional: ['clock', 'clk', 'reset', 'a_param', 'a_size', 'a_source', 'a_mask', 'a_data', 'a_corrupt', 'a_user',
+             'b_param', 'b_size', 'b_source', 'b_mask', 'b_data', 'b_corrupt',
+             'c_param', 'c_size', 'c_source', 'c_data', 'c_corrupt',
+             'd_param', 'd_size', 'd_source', 'd_sink', 'd_denied', 'd_corrupt', 'd_user'],
+  masterOuts: new Set(['a_valid', 'a_opcode', 'a_param', 'a_size', 'a_source', 'a_address', 'a_mask', 'a_data', 'a_corrupt', 'a_user',
+                       'b_ready',
+                       'c_valid', 'c_opcode', 'c_param', 'c_size', 'c_source', 'c_address', 'c_data', 'c_corrupt',
+                       'd_ready',
+                       'e_valid', 'e_sink']),
+  slaveOuts: new Set(['a_ready',
+                      'b_valid', 'b_opcode', 'b_param', 'b_size', 'b_source', 'b_address', 'b_mask', 'b_data', 'b_corrupt',
+                      'c_ready',
+                      'd_valid', 'd_opcode', 'd_param', 'd_size', 'd_source', 'd_sink', 'd_denied', 'd_data', 'd_corrupt', 'd_user',
+                      'e_ready']),
+  minMatch: 0.30,
+},
+
+'Avalon-MM': {
+  family: 'Avalon-MM',
+  desc: 'Intel/Altera Avalon Memory-Mapped Interface',
+  global: ['clk', 'reset'],
+  width: {
+    clk: '1', reset: '1',
+    address: 'A', byteenable: 'D/8', read: '1', readdata: 'D', readdatavalid: '1',
+    write: '1', writedata: 'D', waitrequest: '1',
+    burstcount: 'U', beginbursttransfer: '1', response: 2, writeresponsevalid: '1',
+    lock: '1', chipselect: '1', debugaccess: '1',
+  },
+  required: ['address', 'read', 'write', 'writedata', 'readdata', 'waitrequest'],
+  optional: ['clk', 'reset', 'byteenable', 'readdatavalid', 'burstcount', 'beginbursttransfer',
+             'response', 'writeresponsevalid', 'lock', 'chipselect', 'debugaccess'],
+  masterOuts: new Set(['address', 'byteenable', 'read', 'write', 'writedata', 'burstcount',
+                       'beginbursttransfer', 'lock', 'chipselect', 'debugaccess']),
+  slaveOuts: new Set(['readdata', 'readdatavalid', 'waitrequest', 'response', 'writeresponsevalid']),
+  minMatch: 0.45,
+},
+
+'Avalon-ST': {
+  family: 'Avalon-ST',
+  desc: 'Intel/Altera Avalon Streaming Packet Interface',
+  global: ['clk', 'reset'],
+  width: {
+    clk: '1', reset: '1',
+    valid: '1', ready: '1', data: 'D',
+    startofpacket: '1', endofpacket: '1', empty: 'U', channel: 'U', error: 'U',
+  },
+  required: ['valid', 'ready', 'data', 'startofpacket', 'endofpacket'],
+  optional: ['clk', 'reset', 'empty', 'channel', 'error'],
+  masterOuts: new Set(['valid', 'data', 'startofpacket', 'endofpacket', 'empty', 'channel', 'error']),
+  slaveOuts: new Set(['ready']),
+  minMatch: 0.55,
+},
+
+'OBI': {
+  family: 'OBI',
+  desc: 'OpenHW Group Open Bus Interface (OBI v1.2/v1.5)',
+  global: ['clk', 'reset_n'],
+  width: {
+    clk: '1', reset_n: '1',
+    // Address Channel (A)
+    req: '1', gnt: '1', addr: 'A', we: '1', be: 'D/8', wdata: 'D',
+    aid: 'I', auser: 'U', wuser: 'U', prot: 3, memtype: 2, atop: 6,
+    reqpar: '1', gntpar: '1', achk: 'U',
+    // Response Channel (R)
+    rvalid: '1', rready: '1', rdata: 'D', err: '1',
+    rid: 'I', ruser: 'U', exokay: '1',
+    rvalidpar: '1', rreadypar: '1', rchk: 'U',
+  },
+  required: ['req', 'gnt', 'addr', 'we', 'be', 'wdata', 'rvalid', 'rdata'],
+  optional: ['clk', 'reset_n', 'aid', 'auser', 'wuser', 'prot', 'memtype', 'atop',
+             'reqpar', 'gntpar', 'achk', 'rready', 'err', 'rid', 'ruser', 'exokay',
+             'rvalidpar', 'rreadypar', 'rchk'],
+  masterOuts: new Set(['req', 'addr', 'we', 'be', 'wdata', 'aid', 'auser', 'wuser', 'prot', 'memtype', 'atop',
+                       'reqpar', 'achk', 'rready', 'rreadypar']),
+  slaveOuts: new Set(['gnt', 'gntpar', 'rvalid', 'rdata', 'err', 'rid', 'ruser', 'exokay', 'rvalidpar', 'rchk']),
+  minMatch: 0.50,
+},
+
+// ===========================================================================
+// Chiplet Die-to-Die (UCIe RDI / FDI)
+// ===========================================================================
+
+'UCIe-RDI': {
+  family: 'UCIe',
+  desc: 'UCIe Rev 1.1/2.0 Raw Die-to-Die Interface (RDI — Adapter<->PHY)',
+  global: ['lclk'],
+  width: {
+    lclk: '1',
+    lp_irdy: '1', lp_valid: '1', lp_data: 'D', lp_retimer_crd: '1',
+    pl_trdy: '1', pl_valid: '1', pl_data: 'D', pl_retimer_crd: '1',
+    lp_state_req: 4, pl_state_sts: 4, lp_linkerror: '1', lp_force_detect: '1',
+    lp_stallack: '1', pl_stallreq: '1', lp_clk_ack: '1', pl_clk_req: '1',
+    lp_wake_req: '1', pl_wake_ack: '1',
+    pl_inband_pres: '1', pl_error: '1', pl_cerror: '1', pl_nferror: '1', pl_trainerror: '1',
+    pl_phyinrecenter: '1', pl_speedmode: 3, pl_lnk_cfg: 3,
+    lp_cfg: 'U', lp_cfg_vld: '1', lp_cfg_crd: '1',
+    pl_cfg: 'U', pl_cfg_vld: '1', pl_cfg_crd: '1',
+  },
+  required: ['lp_irdy', 'lp_valid', 'lp_data', 'pl_trdy', 'pl_valid', 'pl_data', 'lp_state_req', 'pl_state_sts'],
+  optional: ['lclk', 'lp_retimer_crd', 'pl_retimer_crd', 'lp_linkerror', 'lp_force_detect',
+             'lp_stallack', 'pl_stallreq', 'lp_clk_ack', 'pl_clk_req', 'lp_wake_req', 'pl_wake_ack',
+             'pl_inband_pres', 'pl_error', 'pl_cerror', 'pl_nferror', 'pl_trainerror', 'pl_phyinrecenter',
+             'pl_speedmode', 'pl_lnk_cfg', 'lp_cfg', 'lp_cfg_vld', 'lp_cfg_crd', 'pl_cfg', 'pl_cfg_vld', 'pl_cfg_crd'],
+  masterOuts: new Set(['lp_irdy', 'lp_valid', 'lp_data', 'lp_retimer_crd', 'lp_state_req', 'lp_linkerror',
+                       'lp_force_detect', 'lp_stallack', 'lp_clk_ack', 'lp_wake_req',
+                       'lp_cfg', 'lp_cfg_vld', 'lp_cfg_crd']),
+  slaveOuts: new Set(['pl_trdy', 'pl_valid', 'pl_data', 'pl_retimer_crd', 'pl_state_sts', 'pl_stallreq',
+                      'pl_clk_req', 'pl_wake_ack', 'pl_inband_pres', 'pl_error', 'pl_cerror', 'pl_nferror',
+                      'pl_trainerror', 'pl_phyinrecenter', 'pl_speedmode', 'pl_lnk_cfg',
+                      'pl_cfg', 'pl_cfg_vld', 'pl_cfg_crd']),
+  minMatch: 0.35,
+},
+
+'UCIe-FDI': {
+  family: 'UCIe',
+  desc: 'UCIe Rev 1.1/2.0 Flit-Aware Die-to-Die Interface (FDI — Protocol<->Adapter)',
+  global: ['lclk'],
+  width: {
+    lclk: '1',
+    lp_irdy: '1', lp_valid: '1', lp_data: 'D', lp_stream: 'U', lp_retimer_crd: '1',
+    lp_corrupt_crc: '1', lp_dllp: 'U', lp_dllp_valid: '1', lp_dllp_ofc: '1',
+    pl_trdy: '1', pl_valid: '1', pl_data: 'D', pl_stream: 'U', pl_retimer_crd: '1',
+    pl_dllp: 'U', pl_dllp_valid: '1', pl_dllp_ofc: '1', pl_flit_cancel: '1',
+    lp_state_req: 4, pl_state_sts: 4, lp_linkerror: '1', lp_rx_active_sts: '1', pl_rx_active_req: '1',
+    lp_stallack: '1', pl_stallreq: '1', lp_clk_ack: '1', pl_clk_req: '1',
+    lp_wake_req: '1', pl_wake_ack: '1',
+    pl_inband_pres: '1', pl_error: '1', pl_cerror: '1', pl_nferror: '1', pl_trainerror: '1',
+    pl_phyinrecenter: '1', pl_speedmode: 3, pl_lnk_cfg: 3,
+    pl_protocol: 3, pl_protocol_flitfmt: 4, pl_protocol_vld: '1',
+    lp_cfg: 'U', lp_cfg_vld: '1', lp_cfg_crd: '1',
+    pl_cfg: 'U', pl_cfg_vld: '1', pl_cfg_crd: '1',
+  },
+  required: ['lp_irdy', 'lp_valid', 'lp_data', 'pl_trdy', 'pl_valid', 'pl_data', 'lp_state_req', 'pl_state_sts'],
+  optional: ['lclk', 'lp_stream', 'lp_retimer_crd', 'lp_corrupt_crc', 'lp_dllp', 'lp_dllp_valid', 'lp_dllp_ofc',
+             'pl_stream', 'pl_retimer_crd', 'pl_dllp', 'pl_dllp_valid', 'pl_dllp_ofc', 'pl_flit_cancel',
+             'lp_linkerror', 'lp_rx_active_sts', 'pl_rx_active_req',
+             'lp_stallack', 'pl_stallreq', 'lp_clk_ack', 'pl_clk_req', 'lp_wake_req', 'pl_wake_ack',
+             'pl_inband_pres', 'pl_error', 'pl_cerror', 'pl_nferror', 'pl_trainerror', 'pl_phyinrecenter',
+             'pl_speedmode', 'pl_lnk_cfg', 'pl_protocol', 'pl_protocol_flitfmt', 'pl_protocol_vld',
+             'lp_cfg', 'lp_cfg_vld', 'lp_cfg_crd', 'pl_cfg', 'pl_cfg_vld', 'pl_cfg_crd'],
+  masterOuts: new Set(['lp_irdy', 'lp_valid', 'lp_data', 'lp_stream', 'lp_retimer_crd', 'lp_corrupt_crc',
+                       'lp_dllp', 'lp_dllp_valid', 'lp_dllp_ofc', 'lp_state_req', 'lp_linkerror',
+                       'lp_rx_active_sts', 'lp_stallack', 'lp_clk_ack', 'lp_wake_req',
+                       'lp_cfg', 'lp_cfg_vld', 'lp_cfg_crd']),
+  slaveOuts: new Set(['pl_trdy', 'pl_valid', 'pl_data', 'pl_stream', 'pl_retimer_crd', 'pl_dllp',
+                      'pl_dllp_valid', 'pl_dllp_ofc', 'pl_flit_cancel', 'pl_state_sts', 'pl_rx_active_req',
+                      'pl_stallreq', 'pl_clk_req', 'pl_wake_ack', 'pl_inband_pres', 'pl_error', 'pl_cerror',
+                      'pl_nferror', 'pl_trainerror', 'pl_phyinrecenter', 'pl_speedmode', 'pl_lnk_cfg',
+                      'pl_protocol', 'pl_protocol_flitfmt', 'pl_protocol_vld',
+                      'pl_cfg', 'pl_cfg_vld', 'pl_cfg_crd']),
+  minMatch: 0.35,
+},
+
+// ===========================================================================
+// DMA Peripheral Handshake & Two-Port SRAM
+// ===========================================================================
+
+'DMA-DW': {
+  family: 'DMA-DW',
+  desc: 'Synopsys DesignWare DMAC Hardware Handshaking (Peripheral=master, DMAC=slave)',
+  global: [],
+  width: {
+    dma_req: '1', dma_single: '1', dma_last: '1',
+    dma_ack: '1', dma_finish: '1',
+  },
+  required: ['dma_req', 'dma_ack'],
+  optional: ['dma_single', 'dma_last', 'dma_finish'],
+  masterOuts: new Set(['dma_req', 'dma_single', 'dma_last']),
+  slaveOuts: new Set(['dma_ack', 'dma_finish']),
+  minMatch: 0.80,
+},
+
+'DMA-PL330': {
+  family: 'DMA-PL330',
+  desc: 'ARM PrimeCell PL330 Peripheral Request Interface (Peripheral=master, DMAC=slave)',
+  global: ['aclk', 'aresetn'],
+  width: {
+    aclk: '1', aresetn: '1',
+    drvalid: '1', drready: '1', drtype: 2, drlast: '1',
+    davalid: '1', daready: '1', datype: 2,
+  },
+  required: ['drvalid', 'drready', 'drtype', 'drlast', 'davalid', 'daready', 'datype'],
+  optional: ['aclk', 'aresetn'],
+  masterOuts: new Set(['drvalid', 'drtype', 'drlast', 'daready']),
+  slaveOuts: new Set(['drready', 'davalid', 'datype']),
+  minMatch: 0.40,
+},
+
+'SRAM-2P': {
+  family: 'SRAM-2P',
+  desc: 'Two-Port / Pseudo-Dual-Port SRAM Interface (separate WR & RD ports)',
+  global: ['wr_clk', 'rd_clk', 'clk'],
+  width: {
+    wr_clk: '1', rd_clk: '1', clk: '1',
+    wr_en: '1', wr_addr: 'A', wr_data: 'D', wr_mask: 'D/8',
+    rd_en: '1', rd_addr: 'A', rd_data: 'D', rd_valid: '1',
+  },
+  required: ['wr_en', 'wr_addr', 'wr_data', 'rd_en', 'rd_addr', 'rd_data'],
+  optional: ['wr_clk', 'rd_clk', 'clk', 'wr_mask', 'rd_valid'],
+  masterOuts: new Set(['wr_en', 'wr_addr', 'wr_data', 'wr_mask', 'rd_en', 'rd_addr']),
+  slaveOuts: new Set(['rd_data', 'rd_valid']),
+  minMatch: 0.65,
+},
+
 };
 
 // Normalize protocol metadata that historically drifted from the AMBA signal names.
@@ -1609,12 +2123,30 @@ const PROTOCOL_DEFS = {
     renameSignal(p,'armuflow','armmuflow');
     renameSignal(p,'aruflow','armmuflow');
     for(const dead of ['rmusecsid','rusid','russid','russidv','ruatst','ruflow',
-      'rmmusecsid','rmmusid','rmmussid','rmmussidv','rmmuatst','rmmuflow','ratop','rmpam']){
+      'rmmusecsid','rmmusid','rmmussid','rmmussidv','rmmuatst','rmmuflow','ratop','rmpam',
+      'aratop','rnsaid','rtagop']){
       delete p.width?.[dead];
       p.required = (p.required||[]).filter(s=>s!==dead);
       p.optional = (p.optional||[]).filter(s=>s!==dead);
       p.masterOuts?.delete(dead);
       p.slaveOuts?.delete(dead);
+    }
+    // [v3.7.1 P2-12 + P2-9 + Spec Alignment] AXI5 / ACE5 / ACE5-Lite optional RME, poison, chunking, wakeup, MTE & trace signals
+    if(name==='AXI5'||name==='ACE5'||name==='ACE5-Lite'){
+      const extraM=[['awakeup','1'],['wpoison','U'],['arnse','1'],['awnse','1'],['armecid','U'],['awmecid','U'],['archunken','1'],
+        ['wtrace','1'],['wtag','U'],['wtagupdate','U']];
+      const extraS=[['rpoison','U'],['rchunkv','1'],['rchunknum','U'],['rchunkstrb','U'],['bidunq','1'],
+        ['btrace','1'],['bloop','U'],['rtag','U'],['btagmatch',2],['bcomp','1'],['bpersist','1']];
+      for(const [sig,w] of extraM){
+        if(!p.width[sig])p.width[sig]=w;
+        if(!p.optional.includes(sig))p.optional.push(sig);
+        p.masterOuts?.add(sig);
+      }
+      for(const [sig,w] of extraS){
+        if(!p.width[sig])p.width[sig]=w;
+        if(!p.optional.includes(sig))p.optional.push(sig);
+        p.slaveOuts?.add(sig);
+      }
     }
   }
   for(const name of ['ACE','ACE5']){
@@ -1624,18 +2156,27 @@ const PROTOCOL_DEFS = {
   }
   const lti=PROTOCOL_DEFS.LTI;
   if(lti){
-    lti.required=lti.required.map(s=>s==='lamu'?'lammu':s);
-    if(lti.masterOuts.has('lamu')){lti.masterOuts.delete('lamu');lti.masterOuts.add('lammu');}
-    if(!lti.width.lammu)lti.width.lammu='1';
+    lti.required=lti.required.map(s=>(s==='lamu'||s==='lammu')?'lammuv':s);
+    for(const old of ['lamu','lammu']){
+      if(lti.masterOuts.has(old)){lti.masterOuts.delete(old);lti.masterOuts.add('lammuv');}
+      delete lti.width[old];
+    }
+    if(!lti.width.lammuv)lti.width.lammuv='1';
   }
   const dfi=PROTOCOL_DEFS.DFI;
   if(dfi&&!dfi.width.dfi_phymstr_req)dfi.width.dfi_phymstr_req='1';
   moveDirection(dfi,['dfi_rddata_en','dfi_phymstr_ack'],'slaveOuts','masterOuts');
-  moveDirection(dfi,['dfi_phymstr','dfi_phymstr_req'],'masterOuts','slaveOuts');
+  moveDirection(dfi,['dfi_phymstr_req'],'masterOuts','slaveOuts');
   for(const name of ['CHI-DVM','CHI-NonDVM']){
     const p=PROTOCOL_DEFS[name];
     if(!p) continue;
     moveDirection(p,['txreqlcrdv','txrsplcrdv','txdatlcrdv'],'masterOuts','slaveOuts');
+    if(!p.width.syscoreq)p.width.syscoreq='1';
+    if(!p.width.syscoack)p.width.syscoack='1';
+    if(!p.optional.includes('syscoreq'))p.optional.push('syscoreq');
+    if(!p.optional.includes('syscoack'))p.optional.push('syscoack');
+    p.masterOuts.add('syscoreq');
+    p.slaveOuts.add('syscoack');
     const packed=['txreqflit','txrspflit','txdatflit','rxrspflit','rxdatflit'];
     if(name==='CHI-DVM')packed.push('rxsnpflit');
     for(const sig of packed){
@@ -1645,5 +2186,9 @@ const PROTOCOL_DEFS = {
     for(const sig of ['txreqflit','txrspflit','txdatflit'])p.masterOuts.add(sig);
     for(const sig of ['rxrspflit','rxdatflit'])p.slaveOuts.add(sig);
     if(name==='CHI-DVM')p.slaveOuts.add('rxsnpflit');
+    for(const sig of Object.keys(p.width||{})){
+      if(/^(?:txreqflit|txrspflit|txdatflit)_/.test(sig))p.masterOuts.add(sig);
+      else if(/^(?:rxrspflit|rxdatflit|rxsnpflit)_/.test(sig))p.slaveOuts.add(sig);
+    }
   }
 })();

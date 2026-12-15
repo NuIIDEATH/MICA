@@ -272,7 +272,7 @@ module regular(axi_if.master bus); endmodule
   });
   expect(result.some(error => error.type === 'width')).toBe(false);
   expect(result.some(error => error.type === 'module' && error.msg.includes('top module'))).toBe(true);
-  expect(result.some(error => error.type === 'unconn-in' && error.msg.includes('Unconnected interface: regular.bus'))).toBe(true);
+  expect(result.some(error => error.type === 'unconn-if' && error.msg.includes('Unconnected interface: regular.bus'))).toBe(true);
 });
 
 test('v4 eval params, user content, protocol ordering, and empty group snapshots', async ({ page }) => {
@@ -434,7 +434,7 @@ module bidir(inout wire sda); endmodule
   expect(result.tokens).toEqual([['pwdata'], ['prdata'], ['hwdata'], ['txd']]);
   expect(result.apbGrouped).toBe(true);
   expect(result.pselMatch).toBe('pselx');
-  expect(result.aceTagWidths).toEqual([4, 4, 4]);
+  expect(result.aceTagWidths).toEqual([2, 2, undefined]);
   expect(result.expressions).toEqual([5, 2, 3, 32, -3]);
   expect(result.unset).toEqual({ modules: ['branch_a'], picked: '1' });
   expect(result.set).toEqual({ modules: ['branch_b'], picked: '2' });
@@ -1132,7 +1132,7 @@ module if_s (bus_if.slave s0, bus_if.slave s1); endmodule
     ]);
     const autoDissolved = !t0.portGroups.some(g => g.name === 'AUTO_G') && t0.ungroupedPorts.includes('p1');
 
-    // P1-03: exportWrapperSubtree with outgoing srcSlice keeps full [31:0] width in wrapMeta.ports
+    // P1-03 (restored in micasoc2 P1-1): exportWrapperSubtree with outgoing srcSlice keeps full [31:0] width matching SV export
     window.MICA.apply([
       { op: 'connect', src: 'u_t0.wide_o', dst: 'u_sink.byte_i', srcSlice: '[7:0]' },
       { op: 'wrap', name: 'sub_t0', instanceName: 'u_sub_t0', instances: ['u_t0'] },
@@ -1147,7 +1147,9 @@ module if_s (bus_if.slave s0, bus_if.slave s1); endmodule
     };
     try { exportWrapperSubtree(w0.id); } finally { fflate.zipSync = origZip; }
     const widePort = capturedJson?.wrapMeta?.ports?.find(p => p.name.includes('wide_o'));
-    const fullWidthPreserved = widePort?.width === '[31:0]';
+    const t0Snap = Object.values(capturedJson?.instances || {}).find(i => i.instanceName === 'u_t0');
+    const sliceTopOk = widePort?.width === '[31:0]'
+      && String(t0Snap?._ties?.wide_o || '').startsWith('top:');
 
     // P2-14: batchAlign keeps wrapped instances inside wrapper and expands wrapper
     w0.instances.add(t1.id);
@@ -1167,13 +1169,13 @@ module if_s (bus_if.slave s0, bus_if.slave s1); endmodule
       (p.src === 'u_ifm.m1' && p.dst === 'u_ifs.s1') || (p.src === 'u_ifs.s1' && p.dst === 'u_ifm.m1')
     );
 
-    return { app1Ok: app1.ok, noOverlap, autoDissolved, fullWidthPreserved, wrapKept, wiredFreeIf };
+    return { app1Ok: app1.ok, noOverlap, autoDissolved, sliceTopOk, wrapKept, wiredFreeIf };
   });
 
   expect(res.app1Ok).toBe(true);
   expect(res.noOverlap).toBe(true);
   expect(res.autoDissolved).toBe(true);
-  expect(res.fullWidthPreserved).toBe(true);
+  expect(res.sliceTopOk).toBe(true);
   expect(res.wrapKept).toBe(true);
   expect(res.wiredFreeIf).toBe(true);
 });
@@ -1359,4 +1361,71 @@ module byte_sink (
   expect(res.rebindPreserved).toBe(true);
   expect(res.extrasOk).toBe(true);
   expect(res.resetOk).toBe(true);
+});
+
+test('v3.7.1 second-pass P1-2: collapsed clockGroups sub-group wire rendering and _portFilter hides stub', async ({ page }) => {
+  if (page.viewportSize().width < 768) test.skip();
+  await page.goto('');
+  const res = await page.evaluate(() => {
+    window.MICA.loadFiles([
+      {
+        name: 'big_clk.sv',
+        content: `
+          module crg_m (output logic pcie_ref_clk, output logic ddr_ref_clk); endmodule
+          module big_clk_ip (
+            input logic pcie_ref_clk, input logic pcie_aux_clk, input logic pcie_pipe_clk, input logic pcie_cfg_clk,
+            input logic ddr_ref_clk,  input logic ddr_phy_clk,  input logic ddr_cfg_clk,  input logic ddr_ctl_clk,
+            input logic [7:0] dat_i
+          ); endmodule
+        `,
+      },
+    ]);
+    window.MICA.apply([
+      { op: 'instantiate', module: 'crg_m', name: 'u_crg' },
+      { op: 'instantiate', module: 'big_clk_ip', name: 'u_ip' },
+      { op: 'group_op', targetKind: 'clk', instance: 'u_ip', action: 'create', group: 'PCIE_CLKS', ports: ['pcie_ref_clk', 'pcie_aux_clk'] },
+      { op: 'connect', src: 'u_crg.pcie_ref_clk', dst: 'u_ip.pcie_ref_clk' },
+    ]);
+    const ipInst = Object.values(instances).find(i => i.instanceName === 'u_ip');
+    ipInst._clkCollapsed = false;
+    // Collapse the clock sub-group containing pcie_ref_clk
+    const cg = (ipInst.clockGroups || []).find(g => g.portNames.includes('pcie_ref_clk'));
+    if (cg) cg._collapsed = true;
+    confClkRstStyle = 'normal';
+    renderAllInstances();
+    renderAllConnections();
+    const hasClkGroupCache = !!(cg && ipInst._portOffsets?.clkGroups?.[cg.name]);
+    const wiresWhenSubCollapsed = document.querySelectorAll('#conn-svg path[data-cid]').length;
+
+    // Now switch to stub mode and apply _portFilter that hides pcie_ref_clk
+    confClkRstStyle = 'stub';
+    ipInst._portFilter = 'dat_i';
+    renderAllInstances();
+    renderAllConnections();
+    const dstStubsOnFilteredIp = [...document.querySelectorAll('#conn-svg .net-stub-group')].filter(g => {
+      const ln = g.querySelector('line');
+      if (!ln) return false;
+      const x1 = parseFloat(ln.getAttribute('x1'));
+      return Math.abs(x1 - (ipInst.x + 4)) < 12;
+    }).length;
+
+    // P1-1 (micap.md): Collapse top Clock section + enable Wired-Only -> Clock header & wire must remain visible
+    ipInst._portFilter = '';
+    ipInst._clkCollapsed = true;
+    ipInst._wiredOnly = true;
+    confClkRstStyle = 'normal';
+    renderAllInstances();
+    renderAllConnections();
+    const clkSecHdrWhenWired = !!document.querySelector(`#inst-${ipInst.id} .group-header[data-section="clk"]`);
+    const wiresWhenClkCollapsedWired = document.querySelectorAll('#conn-svg path[data-cid]').length;
+
+    return { hasCg: !!cg, hasClkGroupCache, wiresWhenSubCollapsed, dstStubsOnFilteredIp, clkSecHdrWhenWired, wiresWhenClkCollapsedWired };
+  });
+
+  expect(res.hasCg).toBe(true);
+  expect(res.hasClkGroupCache).toBe(true);
+  expect(res.wiresWhenSubCollapsed).toBe(1);
+  expect(res.dstStubsOnFilteredIp).toBe(0);
+  expect(res.clkSecHdrWhenWired).toBe(true);
+  expect(res.wiresWhenClkCollapsedWired).toBe(1);
 });

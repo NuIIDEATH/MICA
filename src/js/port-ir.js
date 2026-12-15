@@ -107,15 +107,29 @@ function _softJaccard(setA, setB, idfFn) {
 }
 
 function _splitCamelCase(name) {
-  return String(name || '')
+  const s = String(name || '');
+  if (!/[a-z]/.test(s)) return s; // All-uppercase non-camelCase: 100% aligned with lowercase tokenization
+  return s
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z]+)([A-Z](?![nbp](?:$|_|\d))[a-z]|[A-Z][a-z]{2,})/g, '$1_$2');
+    .replace(/([A-Z]+)([A-Z](?![nbpx](?:$|_|\d))[a-z]|[A-Z][a-z]{2,})/g, '$1_$2');
+}
+
+function _splitCompactPhy(rawToks) {
+  if (rawToks.length === 1 && rawToks[0].length >= 6) {
+    const m = rawToks[0].match(/^(m|s|ch|ln|p)(\d+)(tx|rx)(data|ckp|ckn|clk|vld|trk|rdy)(\d*)$/);
+    if (m) {
+      const out = [m[1] + m[2], m[3], m[4]];
+      if (m[5]) out.push(m[5]);
+      return out;
+    }
+  }
+  return rawToks;
 }
 
 // Non-destructive tokenizer: preserves original RTL words (never splits pwdata/prdata/hwdata/txd)
 function _tokenize(name) {
   const snake = _splitCamelCase(name).toLowerCase();
-  const raw = snake.split('_').filter(Boolean);
+  const raw = _splitCompactPhy(snake.split('_').filter(Boolean));
   return raw.map(t => (t === 'pselx' ? 'psel' : t));
 }
 
@@ -169,6 +183,17 @@ function _evalPortBitsFallback(port, params) {
     return (hi !== null && lo !== null) ? Math.abs(hi - lo) + 1 : null;
   };
   let bits = 1;
+  const _BUILTIN_TYPE_BITS = { byte: 8, shortint: 16, int: 32, integer: 32, longint: 64 };
+  if (port.type) {
+    const cleanT = String(port.type).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (_BUILTIN_TYPE_BITS[cleanT]) {
+      bits = _BUILTIN_TYPE_BITS[cleanT];
+    } else if (cleanT) {
+      const st = typeof parser !== 'undefined' && typeof parser.getStruct === 'function' ? parser.getStruct(cleanT) : null;
+      if (st && typeof st.totalBits === 'number' && st.totalBits > 0) bits = st.totalBits;
+      else return null;
+    }
+  }
   if (port.width) {
     const brs = typeof _extractTopBrackets === 'function' ? _extractTopBrackets(port.width) : [];
     for (const b of brs) {
@@ -195,30 +220,16 @@ function _evalPortBitsFallback(port, params) {
   return bits;
 }
 
-// Infrastructure classifier (Section 3.3)
+// Infrastructure classifier (Section 3.3 + v3.7.1 P1-9/P1-10/P2-8)
 const _INFRA_CLK_KW = new Set([
   'clk', 'clock', 'tck', 'sclk', 'pclk', 'hclk', 'aclk', 'refclk',
   'atclk', 'swclk', 'gtxclk', 'rgmiiclk', 'rmiiclk', 'txclk', 'rxclk',
   'wbclk', 'sdclk', 'mclk', 'bclk', 'dclk', 'fclk', 'sysclk',
 ]);
-const _INFRA_CLK_EXCL = new Set([
-  'div', 'cfg', 'config', 'cnt', 'count', 'sel', 'en', 'enable', 'gate',
-  'mux', 'mon', 'stat', 'status', 'err', 'error', 'ratio', 'delay',
-  'block', 'lock', 'reclock', 'clocking', 'period', 'freq', 'phase', 'ctrl',
-  'req', 'ack', 'ready', 'rdy', 'valid', 'vld', 'active', 'bypass', 'mode', 'good', 'ok',
-  'gt', 'qactive', 'switch', 'disable', 'ovrd', 'override', 'time', 'timer', 'ret', 'strap',
-]);
 const _INFRA_RST_KW = new Set([
   'rst', 'reset', 'por', 'arst', 'srst', 'rstn', 'resetn',
   'aresetn', 'presetn', 'hresetn', 'atresetn', 'areset', 'preset', 'hreset',
   'nrst', 'nreset', 'trst', 'ntrst', 'sysrst', 'sysrstn',
-]);
-const _INFRA_RST_EXCL = new Set([
-  'cnt', 'count', 'cfg', 'config', 'sel', 'mask', 'stat', 'status',
-  'cause', 'delay', 'burst', 'first', 'worst', 'interest', 'thirst',
-  'verset', 'ctrl', 'en', 'enable', 'req', 'ack', 'done',
-  'mode', 'bypass', 'force', 'active',
-  'gt', 'qactive', 'switch', 'disable', 'ovrd', 'override', 'time', 'timer', 'ret', 'strap',
 ]);
 const _INFRA_DFT_KW = new Set([
   'scan', 'mbist', 'bist', 'atpg', 'jtag', 'dft', 'occ',
@@ -234,76 +245,160 @@ const _INFRA_IRQ_KW = new Set([
 ]);
 const _INFRA_IRQ_EXCL = new Set(['interval', 'internal']);
 
+const _INFRA_CTRL_DATA_HEAD = new Set([
+  'en', 'enable', 'cfg', 'config', 'ctrl', 'sel', 'mux', 'div', 'cnt', 'count',
+  'timer', 'time', 'ovrd', 'override', 'disable', 'gt', 'qactive', 'switch',
+  'valid', 'vld', 'ready', 'rdy', 'req', 'ack', 'set', 'clr', 'wen',
+  'detected', 'complete', 'error', 'err', 'status', 'stat', 'holdoff', 'initiated',
+  'done', 'mask', 'cause', 'delay', 'force', 'mode', 'bypass', 'ratio',
+  'period', 'freq', 'phase', 'lock', 'mon', 'good', 'ok', 'active', 'vec',
+  'data', 'wdata', 'rdata', 'addr', 'irq', 'intr', 'gate', 'ret', 'strap',
+  'pulse', 'trim', 'cal', 'off', 'on', 'rom', 'ram', 'sram', 'fifo', 'mem',
+  'sd', 'dslp', 'iso', 'clamp', 'sleep', 'wake', 'dwn', 'down', 'up',
+  'boot', 'frac', 'fb', 'vco', 'pd', 'pg',
+]);
+const _INFRA_CLK_LEFT_NONCLK = new Set([
+  'dslp', 'sram', 'wdata', 'rdata', 'irq',
+  'stopstate', 'ulps', 'request', 'not', 'force',
+]);
+const _INFRA_CLK_BLOCK_NEXT = new Set([
+  'rst', 'rsts', 'reset', 'resets', 'gen', 'mgr', 'ctrl', 'cfg', 'mux',
+  'div', 'unit', 'blk', 'tree', 'mon', 'top', 'ss', 'subsys',
+]);
+
 function classifyInfraKind(portName, tokens, bits = null) {
   const lower = String(portName || '').toLowerCase();
   const bareLower = lower.replace(/^(?:i|o|in|out|io)_/, '').replace(/_(?:i|o|in|out|io)$/, '');
-  // [v3.7 P1-06] Exact lowercase keyword check before camelCase tokenization
   if (_INFRA_CLK_KW.has(lower) || _INFRA_CLK_KW.has(bareLower)) return 'clk';
   if (_INFRA_RST_KW.has(lower) || _INFRA_RST_KW.has(bareLower)) return 'rst';
 
   const toks = tokens || _tokenize(portName);
-
-  // Strip trailing digits for keyword matching (e.g. clk0 -> clk, rst1 -> rst, pclk2 -> pclk)
   const baseToks = toks.map(t => t.replace(/\d+$/, ''));
-  const coreBase = baseToks.filter(t => t && !/^(?:i|o|in|out|io)$/.test(t));
   const isMultiBit = bits != null && bits > 1;
-  const _isClkCoreTok = t => _INFRA_CLK_KW.has(t) || /^(?:[a-z]+)?clk(?:p|n)?$/.test(t) || t === 'clock';
+  const _isClkCoreTok = t =>
+    _INFRA_CLK_KW.has(t) ||
+    /^(?:[a-z]+)?clk(?:p|n)?$/.test(t) ||
+    t === 'clock' ||
+    t === 'ckp' || t === 'ckn' ||
+    /^(?:tx|rx|ref|sys|ddr|dram|phy|io|mem)ck[pn]$/.test(t);
   const _isRstCoreTok = t => _INFRA_RST_KW.has(t) || /^(?:[a-z]+)?(?:rst|reset)(?:n|b|l)?$/.test(t);
 
-  // 1. Clock check ([audit M2 + v3.7 P1-08] include clkp/clkn; multi-bit requires trailing core clock keyword)
-  const hasClkKw = baseToks.some(_isClkCoreTok);
-  if (hasClkKw && !/block|reclock|clocking/.test(lower)) {
-    const excluded = baseToks.some(t => _INFRA_CLK_EXCL.has(t));
-    if (!excluded) {
-      if (!isMultiBit) return 'clk';
-      const nonPol = coreBase.filter(t => !/^(?:p|n|pos|neg)$/.test(t));
-      const last = nonPol[nonPol.length - 1] || '';
-      if (nonPol.length <= 2 && _isClkCoreTok(last)) return 'clk';
+  // Strip a single leading direction affix (when called directly without buildPortMeta's stripped tokens)
+  const trimmed = [...toks];
+  if (trimmed.length > 1 && /^(?:i|o|in|out|io)$/.test(trimmed[0])) trimmed.shift();
+  // Strip trailing non-core modifiers (digits, dir, polarity, sync/divN/lN/freq; standalone 'div' stays)
+  let hadDiffPol = false;
+  while (trimmed.length > 1) {
+    const tail = trimmed[trimmed.length - 1];
+    if (/^\d+$/.test(tail) || /^(?:i|o|in|out|io)$/.test(tail) || /^(?:n|b|l|p|pos|neg)$/.test(tail) ||
+        /^(?:sync|async|pipe|gated|src|root|pre|post)$/.test(tail) ||
+        /^(?:div|l)\d+$/.test(tail) || /^\d+(?:mhz|khz|ghz|m|k|g|x)$/.test(tail)) {
+      if (/^(?:p|n|pos|neg)$/.test(tail)) hadDiffPol = true;
+      trimmed.pop();
+    } else {
+      break;
     }
   }
+  const trimmedBase = trimmed.map(t => t.replace(/\d+$/, ''));
+  const headTok = trimmed[trimmed.length - 1] || '';
+  const headBase = trimmedBase[trimmedBase.length - 1] || '';
+  const tailPair = trimmedBase.length >= 2 ? (trimmedBase[trimmedBase.length - 2] + '_' + headBase) : '';
 
-  // 2. Reset check ([v3.7 P1-08] multi-bit requires trailing core reset keyword)
-  const hasRstKw = baseToks.some(_isRstCoreTok);
-  if (hasRstKw && !/burst|first|thirst|worst|interest|verset/.test(lower)) {
-    const excluded = baseToks.some(t => _INFRA_RST_EXCL.has(t));
-    if (!excluded) {
-      if (!isMultiBit) return 'rst';
-      const nonPol = coreBase.filter(t => !/^(?:n|b|l|neg)$/.test(t));
-      const last = nonPol[nonPol.length - 1] || '';
-      if (nonPol.length <= 2 && _isRstCoreTok(last)) return 'rst';
+  const isCtrlDataTail = _INFRA_CTRL_DATA_HEAD.has(headTok) || _INFRA_CTRL_DATA_HEAD.has(headBase) ||
+    tailPair === 'pwr_dwn' || tailPair === 'in_progress';
+
+  if (!isCtrlDataTail) {
+    // Rule A: Rightmost Head Noun directly is reset or clock
+    if (_isRstCoreTok(headBase) && !/burst|first|thirst|worst|interest|verset/.test(lower)) {
+      if (!isMultiBit || trimmedBase.length <= 2) return 'rst';
+    }
+    const isDiffCkHead = headBase === 'ck' && hadDiffPol &&
+      trimmedBase.slice(0, -1).some(t => /^(?:ddr|dram|ref|phy|mem|tx|rx|sys|io|serdes|pcie|pll|crg)$/.test(t));
+    if ((_isClkCoreTok(headBase) || isDiffCkHead) && !/block|reclock|clocking/.test(lower)) {
+      const leftToks = trimmedBase.slice(0, -1);
+      const leftStr = leftToks.join('_');
+      const hasNonClkLeft = leftToks.some(t => _INFRA_CLK_LEFT_NONCLK.has(t)) ||
+        /(?:^|_)(?:mem_sd|pwr_dwn)(?:$|_)/.test(leftStr);
+      if (!hasNonClkLeft && (!isMultiBit || trimmedBase.length <= 2)) return 'clk';
+    }
+
+    // Rule B: Bounded non-head match (1-bit only) for prefix-style clk_axi / crg_clk_axi / rstn_link0 / rb_clk_rsts_soft_rstn_link0
+    if (!isMultiBit && trimmedBase.length >= 2) {
+      for (let i = trimmedBase.length - 2; i >= 0; i--) {
+        const dist = (trimmedBase.length - 1) - i;
+        if (dist > 2) break; // Never backtrack past 2 trailing domain qualifiers
+        const tb = trimmedBase[i];
+        let rightBlocked = false;
+        for (let j = i + 1; j < trimmedBase.length; j++) {
+          if (_INFRA_CTRL_DATA_HEAD.has(trimmed[j]) || _INFRA_CTRL_DATA_HEAD.has(trimmedBase[j])) {
+            rightBlocked = true; break;
+          }
+        }
+        if (rightBlocked) continue;
+        if (_isRstCoreTok(tb) && !/burst|first|thirst|worst|interest|verset/.test(lower)) {
+          return 'rst';
+        }
+        if (_isClkCoreTok(tb) && !/block|reclock|clocking/.test(lower)) {
+          if (_INFRA_CLK_BLOCK_NEXT.has(trimmedBase[i + 1])) continue;
+          const leftToks = trimmedBase.slice(0, i);
+          const leftStr = leftToks.join('_');
+          const hasRegOrNonClkLeft =
+            leftToks.some(t => _INFRA_CLK_LEFT_NONCLK.has(t) || t === 'rb' || t === 'reg' || t === 'csr') ||
+            /(?:^|_)(?:mem_sd|pwr_dwn)(?:$|_)/.test(leftStr);
+          if (!hasRegOrNonClkLeft && (i === 0 || (dist === 1 && i <= 2))) {
+            return 'clk';
+          }
+        }
+      }
     }
   }
 
   // 3. DFT check
-  if (baseToks.some(t => _INFRA_DFT_KW.has(t)) || /(?:^|_)test_mode(?:$|_)/.test(lower)) {
-    return 'dft';
-  }
-
-  // 4. Power check ([v3 #11] avoid overly broad standalone pd/pg matching pg_addr/pd_data)
-  if (baseToks.some(t => _INFRA_PWR_KW.has(t)) || /(?:^|_)(?:pd_en|pd_req|pd_ack|pg_ok|pg_good|pwr_iso|pwr_en|pwr_ok)(?:$|_)/.test(lower)) {
-    return 'pwr';
-  }
-
+  if (baseToks.some(t => _INFRA_DFT_KW.has(t)) || /(?:^|_)test_mode(?:$|_)/.test(lower)) return 'dft';
+  // 4. Power check
+  if (baseToks.some(t => _INFRA_PWR_KW.has(t)) || /(?:^|_)(?:pd_en|pd_req|pd_ack|pg_ok|pg_good|pwr_iso|pwr_en|pwr_ok)(?:$|_)/.test(lower)) return 'pwr';
   // 5. Debug check
-  if (baseToks.some(t => _INFRA_DBG_KW.has(t))) {
-    return 'dbg';
-  }
-
+  if (baseToks.some(t => _INFRA_DBG_KW.has(t))) return 'dbg';
   // 6. IRQ check
   if (!baseToks.some(t => _INFRA_IRQ_EXCL.has(t)) && !/interval|internal/.test(lower)) {
-    if (baseToks.some(t => _INFRA_IRQ_KW.has(t)) || /(?:^|_)int_req(?:$|_)/.test(lower)) {
-      return 'irq';
+    if (baseToks.some(t => _INFRA_IRQ_KW.has(t)) || /(?:^|_)int_req(?:$|_)/.test(lower)) return 'irq';
+  }
+  return 'none';
+}
+
+// [v3.7.1 P2-2] Lightweight lexical-only token extractor for CorpusStats (no width/param/infra overhead)
+function _extractPortTokens(name, direction = '') {
+  const snake = _splitCamelCase(name || '').toLowerCase();
+  const rawTokens = _splitCompactPhy(snake.split('_').filter(Boolean));
+  const isChisel = (rawTokens[0] === 'io' && direction !== 'inout' && rawTokens.length >= 3 && !/^\d+$/.test(rawTokens[1])) ||
+    rawTokens.includes('bits') || rawTokens.includes('payload');
+  const coreTokens = [...rawTokens];
+  if (coreTokens.length > 1) {
+    const first = coreTokens[0];
+    if (first === 'i' || first === 'in' || first === 'o' || first === 'out' ||
+        (first === 'io' && direction === 'inout' && !/^\d+$/.test(coreTokens[1]))) {
+      coreTokens.shift();
     }
   }
-
-  return 'none';
+  if (coreTokens.length > 1) {
+    const last = coreTokens[coreTokens.length - 1];
+    if (last === 'i' || last === 'in' || last === 'o' || last === 'out' || last === 'io') {
+      coreTokens.pop();
+    }
+  }
+  let tokens = coreTokens;
+  if (isChisel) {
+    tokens = coreTokens.filter((t, idx) => !(idx === 0 && t === 'io') && t !== 'bits' && t !== 'payload');
+    if (!tokens.length) tokens = coreTokens;
+  }
+  return tokens;
 }
 
 function buildPortMeta(port, evalParams, override = null) {
   const raw = port.name || '';
   const lower = raw.toLowerCase();
   const snake = _splitCamelCase(raw).toLowerCase();
-  const rawTokens = snake.split('_').filter(Boolean);
+  const rawTokens = _splitCompactPhy(snake.split('_').filter(Boolean));
 
   // Check if Chisel / SpinalHDL style ([v3 #11] io_ requires >=3 tokens & non-numeric 2nd token so io_0..3/io_en stay intact)
   const isChisel = (rawTokens[0] === 'io' && port.direction !== 'inout' && rawTokens.length >= 3 && !/^\d+$/.test(rawTokens[1])) ||
@@ -428,20 +523,27 @@ function annotateDiffPairs(ports, evalParams, portOverrides = null) {
 
   const stripDir = name => {
     let s = String(name || '').toLowerCase();
-    s = s.replace(/^(?:i|o|in|out)_/, '').replace(/_(?:i|o|in|out)$/, '');
+    s = s.replace(/^(?:i|o|in|out|io)_/, '').replace(/_(?:i|o|in|out|io)$/, '');
     return s;
   };
 
   const parseDiff = noDir => {
-    // Underscore-separated pairs: (_p,_n), (_pos,_neg), (_t,_c)
+    // Underscore-separated pairs: (_p,_n), (_pos,_neg), (_t,_c) and infix index (_p_7,_n_7)
     let m = noDir.match(/^(.+)_(p|n)$/);
     if (m) return { stem: m[1], pol: m[2] === 'p' ? 'p' : 'n', kind: 'pn' };
+    m = noDir.match(/^(.+)_(p|n)_((?:ln|lane)_?\d+|\d+)$/);
+    if (m) return { stem: m[1] + '_' + m[3], pol: m[2] === 'p' ? 'p' : 'n', kind: 'pn_idx' };
     m = noDir.match(/^(.+)_(pos|neg)$/);
     if (m) return { stem: m[1], pol: m[2] === 'pos' ? 'p' : 'n', kind: 'posneg' };
+    m = noDir.match(/^(.+)_(pos|neg)_((?:ln|lane)_?\d+|\d+)$/);
+    if (m) return { stem: m[1] + '_' + m[3], pol: m[2] === 'pos' ? 'p' : 'n', kind: 'posneg_idx' };
     m = noDir.match(/^(.+)_(t|c)$/);
     if (m) return { stem: m[1], pol: m[2] === 't' ? 'p' : 'n', kind: 'tc' };
-    // Compact whitelist ([v3 #11]: require start or underscore boundary before tx|rx|clk|dqs|d so rdp/rdn/idp/idn are not misclassified)
-    m = noDir.match(/^(?:(.+)_)?(tx|rx|clk|dqs|d)(p|n)$/);
+    // Compact PHY clock pair (e.g. m0rxckp / m0rxckn)
+    m = noDir.match(/^([a-z]+\d+(?:tx|rx))ck(p|n)$/);
+    if (m) return { stem: m[1] + '_ck', pol: m[2] === 'p' ? 'p' : 'n', kind: 'compact_ck' };
+    // Compact whitelist ([v3 #11]: require start or underscore boundary before tx|rx|clk|ck|dqs|d so rdp/rdn/idp/idn are not misclassified)
+    m = noDir.match(/^(?:(.+)_)?(tx|rx|clk|ck|dqs|d)(p|n)$/);
     if (m) return { stem: (m[1] ? m[1] + '_' : '') + m[2], pol: m[3] === 'p' ? 'p' : 'n', kind: 'compact' };
     return null;
   };

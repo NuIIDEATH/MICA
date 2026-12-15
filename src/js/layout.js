@@ -334,7 +334,31 @@ function autoLayoutCanvas(opts={}){
   for(const id of allIds){
     const inst=instances[id];
     const dom=typeof document!=='undefined'?document.getElementById('inst-'+id):null;
-    const estRows=inst?.getDisplayPorts?inst.getDisplayPorts().length:(inst?.ports?.length||2);
+    let estRows=2;
+    if(!dom&&inst){
+      let rows=0;
+      if((inst.clocks||[]).length>0){
+        rows+=1;
+        if(!inst._clkCollapsed){
+          if(inst.clockGroups&&inst.clockGroups.length>0){
+            for(const cg of inst.clockGroups)rows+=1+(cg._collapsed?0:(cg.portNames?.length||0));
+          }else rows+=inst.clocks.length;
+        }
+      }
+      if((inst.resets||[]).length>0){
+        rows+=1;
+        if(!inst._rstCollapsed){
+          if(inst.resetGroups&&inst.resetGroups.length>0){
+            for(const rg of inst.resetGroups)rows+=1+(rg._collapsed?0:(rg.portNames?.length||0));
+          }else rows+=inst.resets.length;
+        }
+      }
+      for(const g of (inst.portGroups||[])){
+        rows+=1+(g._collapsed?0:(g.portNames?.length||0));
+      }
+      rows+=(inst.ungroupedPorts?.length||0);
+      estRows=Math.max(2,rows);
+    }
     const estH=Math.max(80,44+estRows*22);
     const w=dom?dom.getBoundingClientRect().width/z:220;
     const h=dom?dom.getBoundingClientRect().height/z:estH;
@@ -534,7 +558,7 @@ function autoLayoutCanvas(opts={}){
     const ny=Math.max(20,_snap20Round(origCY-wl.h/2));
     _applyWrapperAt(selWrap,nx,ny);
     // Re-fit ancestor wrappers if any
-    let pId=selWrap.parent;const seen=new Set();
+    let pId=selWrap.parent,topAnc=selWrap;const seen=new Set();
     while(pId&&!seen.has(pId)){
       seen.add(pId);
       const pw=wrappers.find(x=>x.id===pId);if(!pw||pw.collapsed)break;
@@ -552,7 +576,22 @@ function autoLayoutCanvas(opts={}){
         maxX=Math.max(maxX,cw.x+cwW);maxY=Math.max(maxY,cw.y+cwH);
       }
       if(minX<Infinity){pw.x=minX-PAD_X;pw.y=minY-PAD_TOP;pw.w=maxX-minX+PAD_X*2;pw.h=maxY-minY+PAD_TOP+PAD_BOT;}
+      topAnc=pw;
       pId=pw.parent;
+    }
+    if(topAnc&&(topAnc.x<20||topAnc.y<20)){
+      const dx=Math.max(0,20-topAnc.x),dy=Math.max(0,20-topAnc.y);
+      const q=[topAnc],shiftedW=new Set([topAnc.id]),shiftedI=new Set();
+      while(q.length){
+        const curW=q.shift();
+        curW.x+=dx;curW.y+=dy;
+        for(const iid of curW.instances){
+          if(!shiftedI.has(iid)&&instances[iid]){shiftedI.add(iid);instances[iid].x+=dx;instances[iid].y+=dy;}
+        }
+        for(const cw of wrappers){
+          if(cw.parent===curW.id&&!shiftedW.has(cw.id)){shiftedW.add(cw.id);q.push(cw);}
+        }
+      }
     }
     if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
     if(typeof renderAllInstances==='function')renderAllInstances();
@@ -605,6 +644,23 @@ function autoLayoutCanvas(opts={}){
         maxX=Math.max(maxX,cw.x+cwW);maxY=Math.max(maxY,cw.y+cwH);
       }
       if(minX<Infinity){w.x=minX-PAD_X;w.y=minY-PAD_TOP;w.w=maxX-minX+PAD_X*2;w.h=maxY-minY+PAD_TOP+PAD_BOT;}
+    }
+    // [v3.7.1 micasoc2 P2-4] Prevent affected root wrappers from going into negative coordinates
+    const affectedRoots=wrappers.filter(w=>!w.parent&&!w.collapsed&&selVisible.some(id=>w.instances.has(id)));
+    for(const rootW of affectedRoots){
+      if(rootW.x<20||rootW.y<20){
+        const dxShift=Math.max(0,20-rootW.x),dyShift=Math.max(0,20-rootW.y);
+        const subWraps=wrapperSubtree(rootW);
+        const shiftedInsts=new Set();
+        for(const sw of subWraps){
+          sw.x+=dxShift;sw.y+=dyShift;
+          for(const iid of sw.instances){
+            if(shiftedInsts.has(iid))continue;
+            shiftedInsts.add(iid);
+            if(instances[iid]){instances[iid].x+=dxShift;instances[iid].y+=dyShift;}
+          }
+        }
+      }
     }
     if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
     if(typeof renderAllInstances==='function')renderAllInstances();

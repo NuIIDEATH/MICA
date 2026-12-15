@@ -17,6 +17,79 @@ const _PROTO_ALIASES = {
   rxd: ['rxd', 'rx_data'],
   tx_data: ['tx_data', 'txd'],
   rx_data: ['rx_data', 'rxd'],
+  canh: ['canh', 'can_h'],
+  canl: ['canl', 'can_l'],
+  ssn: ['ssn', 'ss_n', 'cs_n', 'csn', 'ncs', 'nss'],
+  cs_n: ['cs_n', 'csn', 'ssn', 'ss_n', 'ncs', 'nss'],
+  pselxchk: ['pselxchk', 'pselchk'],
+  rgmii_txc: ['rgmii_txc', 'rgmii_tx_clk', 'rgmii_txclk'],
+  rgmii_rxc: ['rgmii_rxc', 'rgmii_rx_clk', 'rgmii_rxclk'],
+  rgmii_tx_ctl: ['rgmii_tx_ctl', 'rgmii_txctl'],
+  rgmii_rx_ctl: ['rgmii_rx_ctl', 'rgmii_rxctl'],
+  smbalert: ['smbalert', 'smbalert_n'],
+  smbsus: ['smbsus', 'smbsus_n'],
+  // PIPE
+  tx_data_k: ['tx_data_k', 'tx_datak', 'txdatak'],
+  rx_data_k: ['rx_data_k', 'rx_datak', 'rxdatak'],
+  tx_elec_idle: ['tx_elec_idle', 'tx_elecidle', 'txelecidle'],
+  rx_elec_idle: ['rx_elec_idle', 'rx_elecidle', 'rxelecidle'],
+  tx_detect_rx: ['tx_detect_rx', 'tx_detectrx', 'txdetectrx'],
+  tx_start_block: ['tx_start_block', 'tx_startblock', 'txstartblock'],
+  rx_start_block: ['rx_start_block', 'rx_startblock', 'rxstartblock'],
+  tx_sync_header: ['tx_sync_header', 'tx_syncheader', 'txsyncheader'],
+  rx_sync_header: ['rx_sync_header', 'rx_syncheader', 'rxsyncheader'],
+  tx_data_valid: ['tx_data_valid', 'tx_datavalid', 'txdatavalid'],
+  rx_data_valid: ['rx_data_valid', 'rx_datavalid', 'rxdatavalid'],
+  // MDIO_INT
+  mdio_i: ['mdio_i', 'mdio_in', 'mdi'],
+  mdio_o: ['mdio_o', 'mdio_out', 'mdo'],
+  mdio_oe: ['mdio_oe', 'mdio_t', 'mdo_en'],
+  mdio_oen: ['mdio_oen', 'mdio_t_n'],
+  // MIPI-PPI
+  tx_skewcal_hs: ['tx_skewcal_hs', 'tx_skew_cal_hs'],
+  stopstate_data: ['stopstate_data', 'stop_state_data'],
+  stopstate_clk: ['stopstate_clk', 'stop_state_clk'],
+  // DPI
+  de: ['de', 'data_en', 'den', 'href', 'active_video'],
+  hsync: ['hsync', 'h_sync', 'hs'],
+  vsync: ['vsync', 'v_sync', 'vs'],
+  pixel_data: ['pixel_data', 'pix_data', 'vid_data', 'rgb_data', 'video_data', 'dpi_data'],
+  // TileLink
+  a_address: ['a_address', 'a_addr'],
+  b_address: ['b_address', 'b_addr'],
+  c_address: ['c_address', 'c_addr'],
+  // Avalon-MM / ST
+  writedata: ['writedata', 'write_data'],
+  readdata: ['readdata', 'read_data'],
+  readdatavalid: ['readdatavalid', 'readdata_valid', 'read_data_valid'],
+  waitrequest: ['waitrequest', 'wait_request'],
+  byteenable: ['byteenable', 'byte_enable'],
+  burstcount: ['burstcount', 'burst_count'],
+  beginbursttransfer: ['beginbursttransfer', 'begin_burst_transfer'],
+  writeresponsevalid: ['writeresponsevalid', 'write_response_valid'],
+  chipselect: ['chipselect', 'chip_select'],
+  startofpacket: ['startofpacket', 'start_of_packet', 'sop'],
+  endofpacket: ['endofpacket', 'end_of_packet', 'eop'],
+  // DMA-DW & DMA-PL330
+  dma_req: ['dma_req', 'dma_breq', 'dreq'],
+  dma_single: ['dma_single', 'dma_sreq'],
+  dma_ack: ['dma_ack', 'dack'],
+  dma_finish: ['dma_finish', 'dma_fin'],
+  drvalid: ['drvalid', 'dr_valid'],
+  drready: ['drready', 'dr_ready'],
+  drtype: ['drtype', 'dr_type'],
+  drlast: ['drlast', 'dr_last'],
+  davalid: ['davalid', 'da_valid'],
+  daready: ['daready', 'da_ready'],
+  datype: ['datype', 'da_type'],
+  // SRAM-2P
+  wr_en: ['wr_en', 'wren', 'we', 'wen'],
+  rd_en: ['rd_en', 'rden', 're', 'ren'],
+  wr_addr: ['wr_addr', 'waddr', 'wraddr'],
+  rd_addr: ['rd_addr', 'raddr', 'rdaddr'],
+  wr_data: ['wr_data', 'wdata', 'wrdata'],
+  rd_data: ['rd_data', 'rdata', 'rddata'],
+  wr_mask: ['wr_mask', 'wmask', 'wstrb', 'wr_be', 'wbe'],
 };
 
 // [v3 #7] Sorted by length descending (two-letter prefixes before single-letter)
@@ -43,6 +116,12 @@ const _PROTO_KNOWN_STEMS = new Set([
   'write', 'slverr', 'trans', 'mastlock', 'keep', 'dest', 'wakeup', 'trace', 'loop',
   'domain', 'snoop', 'bar', 'atop', 'chunkv', 'chunknum', 'chunkstrb', 'tag', 'tagop',
   'poison', 'idunq', 'mmusid', 'mmussidv', 'mmusecsid', 'mpam', 'nsaid', 'subsysid',
+  'nse', 'mecid', 'chunken',
+  'tagupdate', 'tagmatch', 'comp', 'persist',
+  'datachk', 'strbchk', 'keepchk', 'lastchk', 'idchk', 'destchk', 'userchk',
+  'validchk', 'readychk', 'wakeupchk', 'enablechk', 'slverrchk', 'selxchk', 'selchk',
+  'auserchk', 'wuserchk', 'ruserchk', 'buserchk', 'addrchk', 'ctrlchk', 'protchk',
+  'respchk', 'readyoutchk',
   'unique', 'en', 'dv', 'clk', 'resetn', 'reset', 'err', 'req', 'ack',
 ]);
 
@@ -65,6 +144,9 @@ const _PROTO_SUPERSET_RANK = {
   QSPI: 20, SPI: 10,
   I2C_INT: 20, I2C_EXT: 10,
   'CHI-DVM': 20, 'CHI-NonDVM': 10,
+  'TileLink-C': 20, TileLink: 10,
+  'UCIe-FDI': 20, 'UCIe-RDI': 10,
+  MDIO_INT: 20, MDIO_EXT: 10,
 };
 
 class PortGrouper {
@@ -551,17 +633,34 @@ class PortGrouper {
     const protoRawBuckets = new Map();    // protoName -> Map<residualKey, items[]>
 
     const _isParityPort = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
+    const _SINGLE_ENDED_PROTOS = new Set(['UART', 'SPI', 'I2C', 'GPIO', 'MDIO']);
+    const _hasCanToken = e => e.meta.tokens.some(t => /^can(?:fd\d*|\d+|h|l|tx|rx)?$/.test(t)) || /^can(?:fd\d*|\d+|h|l|tx|rx)?(?:_|$)/i.test(e.p.name);
+    const _hasI3cToken = e => e.meta.tokens.some(t => /^i3c\d*$/.test(t)) || /^i3c\d*(?:_|$)/i.test(e.p.name);
+    const _hasIpiToken = e => e.meta.tokens.some(t => /^ipi\d*$/.test(t)) || /^ipi\d*(?:_|$)/i.test(e.p.name);
     for (const [protoName, comp] of Object.entries(compiled)) {
+      const isSingleEnded = _SINGLE_ENDED_PROTOS.has(protoName) || _SINGLE_ENDED_PROTOS.has(comp.pdef?.family);
+      const protoParitySigs = new Set((comp.pdef?.signals || []).filter(s => _isParityPort(s)));
       const buckets = new Map();
       for (const e of nonPragmaEntries) {
-        // [v3.7 P1-11] Exclude parity/check sideband ports from standard bus protocol matching
-        if (_isParityPort(e.p.name)) continue;
+        // [v3.7 P1-11 + micasoc2 P1-17] Exclude parity/check sideband ports unless explicitly part of protocol's official signals (e.g. UCIe-FDI lp_corrupt_crc)
+        const isParPort = _isParityPort(e.p.name);
+        if (isParPort && protoParitySigs.size === 0) continue;
+        // [v3.7.1 P1-8] Single-ended serial/GPIO protocols must never absorb differential pairs
+        if (isSingleEnded && e.meta.isDiffPair === true) continue;
+        // [v3.7.1 P1-8] Exclude CAN-prefixed ports from UART; require CAN token for CAN protocol
+        if (protoName === 'UART' && _hasCanToken(e)) continue;
+        if (protoName === 'CAN' && !_hasCanToken(e)) continue;
+        // [v3.7.1 Spec Alignment] Disambiguate I3C vs I2C_EXT, and MIPI-IPI vs DPI
+        if (protoName === 'I2C_EXT' && _hasI3cToken(e)) continue;
+        if (protoName === 'I3C' && !_hasI3cToken(e)) continue;
+        if (protoName === 'DPI' && _hasIpiToken(e)) continue;
         let hit = this._matchTokensWithPatterns(e.meta.tokens, comp.patterns);
         // Also try rawTokens when direction suffix (_in/_out) is part of the canonical signal name (e.g. I2C_INT scl_in/scl_out)
         if (!hit && e.meta.rawTokens && e.meta.rawTokens.length !== e.meta.tokens.length) {
           hit = this._matchTokensWithPatterns(e.meta.rawTokens, comp.patterns);
         }
         if (!hit) continue;
+        if (isParPort && !protoParitySigs.has(hit.sig)) continue;
         const rk = hit.residualKey;
         if (!buckets.has(rk)) buckets.set(rk, []);
         buckets.get(rk).push({ entry: e, sig: hit.sig, residualKey: rk });
@@ -936,6 +1035,18 @@ class PortGrouper {
     const portByName = new Map((ports || []).map(p => [p.name, p]));
     const parentGroup = grp.slotMeta?.parentGroup || grp.name;
 
+    const parseOuterDim = dimStr => {
+      const s = String(dimStr || '').trim();
+      const parts = typeof _splitTopColon === 'function' ? _splitTopColon(s) : null;
+      if (parts && typeof _resolveExpr === 'function') {
+        const a = _resolveExpr(parts[0], evalParams);
+        const b = _resolveExpr(parts[1], evalParams);
+        if (a !== null && b !== null) return { lo: Math.min(a, b), count: Math.abs(a - b) + 1 };
+      }
+      const cnt = (typeof _rangeBits === 'function' ? _rangeBits(s, evalParams) : null)
+        ?? (typeof _resolveExpr === 'function' ? _resolveExpr(s, evalParams) : null);
+      return (cnt != null && cnt > 0) ? { lo: 0, count: cnt } : null;
+    };
     const divPorts = [];
     const leftover = [];
     for (const pn of (grp.portNames || [])) {
@@ -944,23 +1055,20 @@ class PortGrouper {
       const bits = typeof portWidthBits === 'function' ? portWidthBits(p, evalParams) : (p._meta?.bits ?? null);
       const isUnpacked = (p.dimensions || []).length > 0;
       if (isUnpacked) {
-        // Unpacked array: check first dimension == N (range like S_COUNT-1:0 or count S_COUNT)
-        const d0Str = String(p.dimensions[0] || '');
-        const d0 = (typeof _rangeBits === 'function' ? _rangeBits(d0Str, evalParams) : null)
-          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(d0Str, evalParams) : null);
-        if (d0 === N) { divPorts.push({ p, w: 1, mode: 'unpacked' }); continue; }
+        // Unpacked array: check first dimension == N (supports non-zero lower bounds like [7:4] or [4:7])
+        const d0 = parseOuterDim(p.dimensions[0]);
+        if (d0 && d0.count === N) { divPorts.push({ p, w: 1, lo: d0.lo, mode: 'unpacked' }); continue; }
       }
-      // Check 2D packed array (e.g. [3:0][31:0]) where outer packed dim == N
+      // Check 2D packed array (e.g. [3:0][31:0] or [7:4][31:0]) where outer packed dim == N
       const packedBrackets = p.width && typeof _extractTopBrackets === 'function'
         ? _extractTopBrackets(p.width).map(b => b.inner.trim())
         : [];
       if (packedBrackets.length >= 2) {
-        const p0 = (typeof _rangeBits === 'function' ? _rangeBits(packedBrackets[0], evalParams) : null)
-          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(packedBrackets[0], evalParams) : null);
-        if (p0 === N) { divPorts.push({ p, w: 1, mode: 'packed2d' }); continue; }
+        const p0 = parseOuterDim(packedBrackets[0]);
+        if (p0 && p0.count === N) { divPorts.push({ p, w: 1, lo: p0.lo, mode: 'packed2d' }); continue; }
       }
       if (bits != null && bits >= N && bits % N === 0) {
-        divPorts.push({ p, w: bits / N, mode: 'packed1d' });
+        divPorts.push({ p, w: bits / N, lo: 0, mode: 'packed1d' });
       } else {
         leftover.push(pn);
       }
@@ -973,10 +1081,10 @@ class PortGrouper {
       const idx = order === 'msb' ? (N - 1 - i) : i;
       const portSlices = {};
       let sliceMode = 'packed1d';
-      for (const { p, w, mode } of divPorts) {
+      for (const { p, w, lo, mode } of divPorts) {
         if (mode === 'unpacked' || mode === 'packed2d') {
           sliceMode = mode;
-          portSlices[p.name] = `[${idx}]`;
+          portSlices[p.name] = `[${(lo || 0) + idx}]`;
         } else {
           portSlices[p.name] = w === 1 ? `[${idx}]` : `[${(idx + 1) * w - 1}:${idx * w}]`;
         }
@@ -1100,7 +1208,8 @@ class PortGrouper {
         totalW += 1.5;
         earnedW += (bits === spec ? 1.5 : -0.75);
       } else if (spec === 'D/8') {
-        const dataSig = ['wdata', 'pwdata', 'hwdata', 'tdata', 'wb_dat_o', 'sram_wdata', 'dfi_wrdata', 'mdata', 'atdata'].find(k => bySig.has(k));
+        const dataSig = ['wdata', 'pwdata', 'hwdata', 'tdata', 'wb_dat_o', 'sram_wdata', 'dfi_wrdata', 'mdata', 'atdata',
+                         'xgmii_txd', 'a_data', 'b_data', 'writedata', 'wr_data'].find(k => bySig.has(k));
         const rawDataBits = dataSig ? bySig.get(dataSig).meta.bits : null;
         const wdataBits = rawDataBits == null ? null : (divisor > 1 ? (rawDataBits % divisor === 0 ? rawDataBits / divisor : null) : rawDataBits);
         totalW += 1;
@@ -1200,7 +1309,7 @@ class PortGrouper {
     } else if (protoName === 'AXI4') {
       if (hasAny(['wid'])) pIllegal += 30;
       if (hasAny(['awdomain', 'awsnoop', 'ardomain', 'arsnoop', 'acvalid'])) pIllegal += 25;
-      if (hasAny(['awtrace', 'awloop', 'awidunq', 'awmmusid', 'awtagop', 'awchunkv'])) pIllegal += 20;
+      if (hasAny(['awtrace', 'awloop', 'awidunq', 'awmmusid', 'awtagop', 'wpoison', 'rpoison', 'rchunkv', 'wtag', 'rtag', 'btagmatch'])) pIllegal += 20;
       // Check AXI3 width markers (awlen=4 or awlock=2) using per-slot width when flattened
       for (const it of items) {
         const eb = _effBits(it);
@@ -1226,13 +1335,45 @@ class PortGrouper {
         pIllegal += 30;
       }
       if (hasAny(['wid'])) pIllegal += 30;
-    } else if (protoName === 'UART') {
-      // [v3.7 P1-14] UART tx/rx must be 1-bit (or unresolved parametric width)
+    } else if (protoName === 'UART' || protoName === 'CAN') {
+      // [v3.7 P1-14 + v3.7.1 P1-8] UART/CAN tx/rx/canh/canl must be 1-bit (or unresolved parametric width)
       for (const it of items) {
-        if (it.sig === 'tx' || it.sig === 'rx') {
+        if (it.sig === 'tx' || it.sig === 'rx' || it.sig === 'canh' || it.sig === 'canl') {
           const eb = _effBits(it);
           if (eb != null && eb > 1) return null;
         }
+      }
+    } else if (protoName === 'UTMI+') {
+      const utmiAnchors = ['line_state', 'op_mode', 'xcvr_select', 'term_select', 'suspend_m',
+                           'rx_active', 'rx_error', 'dp_pulldown', 'dm_pulldown', 'host_disconnect'];
+      if (!items.some(it => utmiAnchors.includes(it.sig))) return null;
+    } else if (protoName === 'DPI') {
+      const syncItems = items.filter(it => it.sig === 'hsync' || it.sig === 'vsync');
+      if (syncItems.length === 0) return null;
+      if (items.length <= 2 && !syncItems.some(it => /sync/i.test(it.entry?.p?.name || ''))) return null;
+    } else if (protoName === 'Avalon-MM') {
+      const avAnchors = ['waitrequest', 'readdatavalid', 'writedata', 'readdata',
+                         'burstcount', 'beginbursttransfer', 'writeresponsevalid', 'byteenable', 'chipselect'];
+      if (!items.some(it => avAnchors.includes(it.sig))) return null;
+      if (hasAny(['awvalid', 'arvalid', 'pselx', 'penable', 'htrans', 'gnt'])) pIllegal += 30;
+    } else if (protoName === 'Avalon-ST') {
+      if (!items.some(it => it.sig === 'startofpacket' || it.sig === 'endofpacket')) return null;
+    } else if (protoName === 'OBI') {
+      if (!items.some(it => it.sig === 'req') || !items.some(it => it.sig === 'gnt')) return null;
+      if (hasAny(['awvalid', 'arvalid', 'wvalid', 'bvalid', 'pselx', 'penable', 'htrans', 'haddr'])) pIllegal += 30;
+    } else if (protoName === 'SRAM-2P') {
+      const hasWrAddr = items.some(it => it.sig === 'wr_addr');
+      const hasRdAddr = items.some(it => it.sig === 'rd_addr');
+      if (!hasWrAddr || !hasRdAddr) return null;
+      if (hasAny(['awvalid', 'arvalid', 'wvalid', 'bvalid', 'pselx', 'penable', 'htrans', 'gnt'])) pIllegal += 30;
+    } else if (protoName === 'UCIe-RDI') {
+      if (hasAny(['lp_stream', 'pl_stream', 'lp_corrupt_crc', 'lp_dllp', 'pl_dllp',
+                  'pl_flit_cancel', 'pl_protocol', 'pl_protocol_flitfmt', 'lp_rx_active_sts', 'pl_rx_active_req'])) {
+        pIllegal += 25;
+      }
+    } else if (protoName === 'TileLink') {
+      if (hasAny(['b_valid', 'b_opcode', 'c_valid', 'c_opcode', 'e_valid', 'e_sink'])) {
+        pIllegal += 25;
       }
     }
 
@@ -1325,7 +1466,7 @@ class PortGrouper {
 
     // [D4] Priority 1 (right after protocol groups): Sub-module instantiation co-occurrence
     if (rem.length >= 2) {
-      const cooc = this._axisCooccur(rem, [...existingGroups, ...outGroups]);
+      const cooc = this._axisCooccur(rem, [...existingGroups, ...outGroups], layoutStyle, evalParams);
       outGroups.push(...cooc.groups);
       rem = cooc.remaining;
     }
@@ -1360,9 +1501,17 @@ class PortGrouper {
     return outGroups;
   }
 
-  // Axis 1: Template Slot Factorization (Section 5.1 + [D3] multi-stem slot threshold)
+  // Axis 1: Template Slot Factorization (Section 5.1 + [D3] multi-stem slot threshold + [v3.7.1 P1-3] adjacent semantic anchor for pure-digit slots)
   _axis1TemplateSlots(entries, existingGroups) {
     const isIdxTok = t => /^\d+$/.test(t) || /^[a-z]+\d+$/.test(t);
+    const _NUM_ADJ_STOP = new Set([
+      'i', 'o', 'in', 'out', 'io', 'n', 'p', 'b', 'l', 'pos', 'neg', 't', 'c',
+      'sig', 'bus', 'port', 'pin', 'bit', 'val', 'reg', 'en', 'enable', 'cfg',
+      'ctrl', 'sel', 'slct', 'inst', 'core', 'mode', 'stat', 'status', 'err',
+      'irq', 'mask', 'cnt', 'valid', 'vld', 'ready', 'rdy', 'data', 'addr',
+    ]);
+    const _CTX_STRIP = new Set(['tx', 'rx', 'wr', 'rd', 'p', 'n', 'pos', 'neg', 't', 'c', 'i', 'o', 'in', 'out', 'io']);
+
     const stemToSlotVals = new Map(); // stem -> Map<slotVal, entry[]>
     for (const e of entries) {
       const toks = e.meta.tokens;
@@ -1376,32 +1525,55 @@ class PortGrouper {
       }
     }
 
-    // [D3] Track BOTH entries AND distinct stems per slot value
-    const slotBuckets = new Map(); // slotVal -> { entries: Set<entry>, stems: Set<string> }
+    const slotBuckets = new Map(); // bucketKey -> { label, prefixKey, entries: Set<entry>, stems: Set<string> }
     for (const [stem, valMap] of stemToSlotVals.entries()) {
       if (valMap.size < 2) continue;
+      const stemParts = stem.split('_');
+      const dollarIdx = stemParts.indexOf('$');
+      const leftParts = stemParts.slice(0, dollarIdx);
+
+      // Resolve adjacent semantic anchor for pure-digit slots
+      let anchorCtx = '';
+      if (dollarIdx > 0) {
+        let adjIdx = dollarIdx - 1;
+        if (/^(?:p|n|pos|neg|t|c)$/.test(leftParts[adjIdx]) && adjIdx >= 1) adjIdx--;
+        const adjTok = leftParts[adjIdx] || '';
+        if (adjTok && !/^\d+$/.test(adjTok) && !_NUM_ADJ_STOP.has(adjTok)) {
+          const ctxToks = leftParts.slice(0, adjIdx + 1).filter(t => t && !_CTX_STRIP.has(t));
+          anchorCtx = ctxToks.slice(-2).join('_') || adjTok;
+        }
+      }
+
       for (const [val, list] of valMap.entries()) {
-        if (!slotBuckets.has(val)) slotBuckets.set(val, { entries: new Set(), stems: new Set() });
-        const b = slotBuckets.get(val);
+        const isPureNum = /^\d+$/.test(val);
+        if (isPureNum && !anchorCtx) continue;
+        const bKey = isPureNum ? `${anchorCtx}::${val}` : val;
+        const label = isPureNum ? `${anchorCtx}_${val}` : val;
+        const pKey = isPureNum ? anchorCtx : '__named__';
+        if (!slotBuckets.has(bKey)) slotBuckets.set(bKey, { label, prefixKey: pKey, entries: new Set(), stems: new Set() });
+        const b = slotBuckets.get(bKey);
         b.stems.add(stem);
         for (const e of list) b.entries.add(e);
       }
     }
 
-    // [D3] Require >=2 distinct slot values AND >=2 distinct stems per slot (prevents splitting dma_irq_0..3)
-    const validSlots = [...slotBuckets.entries()].filter(([, b]) => b.entries.size >= 2 && b.stems.size >= 2);
+    // [D3] Require >=2 distinct stems per slot AND >=2 valid slots sharing the same prefixKey
+    const candSlots = [...slotBuckets.entries()].filter(([, b]) => b.entries.size >= 2 && b.stems.size >= 2);
+    const byPfxCount = new Map();
+    for (const [, b] of candSlots) byPfxCount.set(b.prefixKey, (byPfxCount.get(b.prefixKey) || 0) + 1);
+    const validSlots = candSlots.filter(([, b]) => (byPfxCount.get(b.prefixKey) || 0) >= 2);
     if (validSlots.length < 2) return { groups: [], remaining: entries };
 
-    validSlots.sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    validSlots.sort((a, b) => a[1].label.localeCompare(b[1].label, undefined, { numeric: true }));
 
     const used = new Set();
     const groups = [];
-    for (const [slotVal, bucket] of validSlots) {
+    for (const [, bucket] of validSlots) {
       const list = [...bucket.entries].filter(e => !used.has(e.p.name));
       if (list.length < 2) continue;
       list.sort((a, b) => a.meta.declIndex - b.meta.declIndex);
       for (const e of list) used.add(e.p.name);
-      const gname = this._uniqueGroupName([...existingGroups, ...groups], slotVal.toUpperCase());
+      const gname = this._uniqueGroupName([...existingGroups, ...groups], bucket.label.toUpperCase());
       groups.push({
         name: gname,
         role: null,
@@ -1409,7 +1581,7 @@ class PortGrouper {
         family: null,
         origin: 'auto',
         locked: false,
-        residualKey: slotVal,
+        residualKey: bucket.label,
         portNames: list.map(e => e.p.name),
         sigMap: {},
       });
@@ -1526,8 +1698,8 @@ class PortGrouper {
     };
   }
 
-  // [D4] Sub-module instantiation co-occurrence grouping (Wrapper strong cohesion)
-  _axisCooccur(entries, existingGroups) {
+  // [D4 + v3.7.1 P1-9] Sub-module instantiation co-occurrence grouping (+ guarded >48 secondary split)
+  _axisCooccur(entries, existingGroups, layoutStyle = 'grouped', evalParams = {}) {
     const out = [];
     const used = new Set();
     const byInst = new Map();
@@ -1545,8 +1717,55 @@ class PortGrouper {
       const avail = list.filter(e => !used.has(e.p.name));
       if (avail.length < 2) continue;
       avail.sort((a, b) => a.meta.declIndex - b.meta.declIndex);
+      const baseUpper = subInst.toUpperCase();
+      if (avail.length > 48) {
+        const ax1 = this._axis1TemplateSlots(avail, []);
+        const ax2 = ax1.remaining.length >= 2
+          ? this._axis2AffixTrie(ax1.remaining, layoutStyle, evalParams, ax1.groups)
+          : { groups: [], remaining: ax1.remaining };
+        const subGroups = [...ax1.groups, ...ax2.groups].filter(g => (g.portNames?.length || 0) >= 2);
+        const coveredCnt = subGroups.reduce((s, g) => s + g.portNames.length, 0);
+        // Guard 1: require >=2 subgroups AND >=50% port coverage, else keep intact
+        if (subGroups.length >= 2 && coveredCnt * 2 >= avail.length) {
+          for (const sg of subGroups) {
+            // Guard 2: contextual naming <SUBINST>_<SUBPREFIX>
+            const subBase = sg.name.startsWith(baseUpper + '_') ? sg.name : `${baseUpper}_${sg.name}`;
+            const gname = this._uniqueGroupName([...existingGroups, ...out], subBase);
+            for (const pn of sg.portNames) used.add(pn);
+            out.push({
+              name: gname,
+              role: null,
+              protocol: null,
+              family: null,
+              origin: 'auto',
+              locked: false,
+              residualKey: `${subInst}_${sg.residualKey || sg.name.toLowerCase()}`,
+              portNames: sg.portNames,
+              sigMap: {},
+            });
+          }
+          // Guard 3: residual >=2 ports collected into <SUBINST>_MISC
+          const remMisc = avail.filter(e => !used.has(e.p.name));
+          if (remMisc.length >= 2) {
+            for (const e of remMisc) used.add(e.p.name);
+            const mname = this._uniqueGroupName([...existingGroups, ...out], `${baseUpper}_MISC`);
+            out.push({
+              name: mname,
+              role: null,
+              protocol: null,
+              family: null,
+              origin: 'auto',
+              locked: false,
+              residualKey: `${subInst}_misc`,
+              portNames: remMisc.map(e => e.p.name),
+              sigMap: {},
+            });
+          }
+          continue;
+        }
+      }
       for (const e of avail) used.add(e.p.name);
-      const gname = this._uniqueGroupName([...existingGroups, ...out], subInst.toUpperCase());
+      const gname = this._uniqueGroupName([...existingGroups, ...out], baseUpper);
       out.push({
         name: gname,
         role: null,
@@ -1574,12 +1793,19 @@ class PortGrouper {
         byHard.get(hid).push(e);
       }
 
+      const _trimBannerName = s => {
+        const clean = s.replace(/[^A-Za-z0-9_\s&/-]+/g, '').trim();
+        if (clean.length <= 28) return clean;
+        const cut = clean.slice(0, 28);
+        const sepIdx = Math.max(cut.lastIndexOf(' '), cut.lastIndexOf('_'), cut.lastIndexOf('/'), cut.lastIndexOf('-'));
+        return (sepIdx >= 14 ? cut.slice(0, sepIdx) : cut).trim();
+      };
       const emitBlock = (list, fallbackId) => {
         if (list.length < 2 || list.length > 12) return;
         list.sort((a, b) => a.meta.declIndex - b.meta.declIndex);
         const banner = list.find(e => e.meta.blockBanner)?.meta.blockBanner || '';
         const baseName = banner
-          ? banner.replace(/[^A-Za-z0-9_\s&/-]+/g, '').trim().slice(0, 28)
+          ? _trimBannerName(banner)
           : `BLOCK_${fallbackId}`;
         const gname = this._uniqueGroupName([...existingGroups, ...out], baseName);
         for (const e of list) used.add(e.p.name);

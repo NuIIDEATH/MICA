@@ -13,8 +13,9 @@ class CorpusStats {
     if (!modDef || !Array.isArray(modDef.ports)) return toks;
     for (const p of modDef.ports) {
       if (p.direction === 'interface') continue;
-      const meta = typeof buildPortMeta === 'function' ? buildPortMeta(p, {}) : null;
-      const list = meta ? meta.tokens : (typeof _tokenize === 'function' ? _tokenize(p.name) : p.name.toLowerCase().split('_').filter(Boolean));
+      const list = typeof _extractPortTokens === 'function'
+        ? _extractPortTokens(p.name, p.direction)
+        : (typeof _tokenize === 'function' ? _tokenize(p.name) : p.name.toLowerCase().split('_').filter(Boolean));
       for (const t of list) toks.add(t);
     }
     return toks;

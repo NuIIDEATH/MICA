@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// MICA v3.7.0 Zero-Dependency Companion MCP Server (Pure Node.js Headless Kernel + optional --open Browser HTTP/SSE Bridge)
+// MICA v3.7.1 Zero-Dependency Companion MCP Server (Pure Node.js Headless Kernel + optional --open Browser HTTP/SSE Bridge)
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -100,26 +100,82 @@ const CONTENT_TYPES = {
 const ALLOWED_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.h', '.json', '.f']);
 const RTL_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.h', '.json']);
 
+const _safeRealpathSync = d => {
+  if (!d) return '';
+  try { return fsSync.realpathSync(d); } catch (_) { return d; }
+};
+const realWorkspaceRoot = _safeRealpathSync(workspaceRoot);
+const realRoRoots = roRoots.map(_safeRealpathSync);
+
 function isPathInsideDir(resolved, dir) {
   if (!dir) return false;
   const withSep = dir.endsWith(path.sep) ? dir : dir + path.sep;
   return resolved === dir || resolved.startsWith(withSep);
 }
 
+async function _resolveRealPathForWrite(resolved, depth = 0) {
+  if (depth > 16) throw new Error(`Symlink loop detected while resolving "${resolved}"`);
+  let cur = resolved;
+  const tail = [];
+  while (true) {
+    try {
+      const realAnc = await fs.realpath(cur);
+      return tail.length ? path.join(realAnc, ...tail.reverse()) : realAnc;
+    } catch (_) {
+      try {
+        const lst = await fs.lstat(cur);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = await fs.readlink(cur);
+          const nextAbs = path.resolve(path.dirname(cur), linkTarget);
+          const nextFull = tail.length ? path.join(nextAbs, ...tail.reverse()) : nextAbs;
+          return await _resolveRealPathForWrite(nextFull, depth + 1);
+        }
+      } catch (_) {}
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 async function resolveSafeFilePath(inputPath, { forWrite = false } = {}) {
   const raw = String(inputPath || '').trim();
   if (!raw) throw new Error('File path cannot be empty');
   const resolved = path.resolve(workspaceRoot || process.cwd(), raw);
-  if (workspaceRoot) {
-    const allowedWrite = isPathInsideDir(resolved, workspaceRoot);
-    const allowedRead = allowedWrite || roRoots.some(r => isPathInsideDir(resolved, r));
-    if (forWrite ? !allowedWrite : !allowedRead) {
-      throw new Error(`Path "${raw}" escapes allowed --root${!forWrite && roRoots.length ? ' / --ro-root' : ''} directory`);
-    }
-  }
   if (!forWrite) {
     const st = await fs.stat(resolved);
     if (!st.isFile()) throw new Error(`Not a regular file: "${raw}"`);
+    const real = await fs.realpath(resolved);
+    if (workspaceRoot) {
+      const allowedRead = isPathInsideDir(real, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(real, r));
+      if (!allowedRead) {
+        throw new Error(`Path "${raw}" escapes allowed --root${roRoots.length ? ' / --ro-root' : ''} directory`);
+      }
+    }
+    return resolved;
+  }
+  if (workspaceRoot) {
+    const realWrite = await _resolveRealPathForWrite(resolved);
+    if (!isPathInsideDir(realWrite, realWorkspaceRoot)) {
+      throw new Error(`Path "${raw}" escapes allowed --root directory`);
+    }
+  }
+  return resolved;
+}
+
+async function resolveSafeDirPath(inputPath) {
+  const raw = String(inputPath || '').trim();
+  if (!raw) throw new Error('Directory path cannot be empty');
+  const resolved = path.resolve(workspaceRoot || process.cwd(), raw);
+  const st = await fs.stat(resolved);
+  if (!st.isDirectory()) throw new Error(`Not a directory: "${raw}"`);
+  const real = await fs.realpath(resolved);
+  if (workspaceRoot) {
+    const allowedRead = isPathInsideDir(real, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(real, r));
+    if (!allowedRead) {
+      throw new Error(`Directory "${raw}" escapes allowed --root${roRoots.length ? ' / --ro-root' : ''} directory`);
+    }
   }
   return resolved;
 }
@@ -211,7 +267,7 @@ function mergeDefinesByKey(existingStr, newList) {
 
 async function parseFilelistRecursive(flAbsPath, opts = {}) {
   const visited = opts.visited || new Set();
-  const acc = opts.acc || { files: [], incDirs: [], defines: [], missingEnv: [] };
+  const acc = opts.acc || { files: [], incDirs: [], defines: [], missingEnv: [], skippedLibFlags: [] };
   const envMap = opts.envMap || process.env;
   const relativeToFile = !!opts.relativeToFile;
   if (visited.has(flAbsPath)) return acc;
@@ -225,22 +281,46 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
     if (fsSync.existsSync(rootCand)) return rootCand;
     return path.resolve(baseDir, tok);
   };
+  const _resolveFlFile = async (cand, rawTok, lineNo) => {
+    try {
+      return await resolveSafeFilePath(cand, { forWrite: false });
+    } catch (err) {
+      throw new Error(`Failed to resolve "${rawTok}" at ${flAbsPath}:${lineNo}: ${err.message}`);
+    }
+  };
   // Strip /* ... */ block comments preserving newlines for accurate line numbers
   const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
   const tokens = [];
   const rawLines = stripped.split(/\r?\n/);
+  const _stripFlLineComment = s => {
+    let inQ = null;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQ) {
+        if (ch === '\\' && inQ === '"') { i++; continue; }
+        if (ch === inQ) inQ = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { inQ = ch; continue; }
+      const atBoundary = i === 0 || /\s/.test(s[i - 1]);
+      if (atBoundary && (ch === '#' || (ch === '/' && s[i + 1] === '/'))) {
+        return s.slice(0, i);
+      }
+    }
+    return s;
+  };
   for (let li = 0; li < rawLines.length; li++) {
-    const line = rawLines[li].replace(/(?:\/\/|#).*$/, '').trim();
+    const line = _stripFlLineComment(rawLines[li]).trim();
     if (!line) continue;
     const re = /"([^"]+)"|'([^']+)'|(\S+)/g;
     let m;
     while ((m = re.exec(line)) !== null) {
       const exp = expandEnvVars(m[1] || m[2] || m[3], envMap, flAbsPath, li + 1, acc.missingEnv);
-      tokens.push(exp);
+      tokens.push({ ...exp, lineNo: li + 1 });
     }
   }
   for (let i = 0; i < tokens.length; i++) {
-    const { text: tok, hadMissing } = tokens[i];
+    const { text: tok, hadMissing, lineNo } = tokens[i];
     if ((tok === '-f' || tok === '-F') && i + 1 < tokens.length) {
       const nextTok = tokens[++i];
       if (nextTok.hadMissing) continue;
@@ -248,7 +328,7 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
       const subCand = path.isAbsolute(nextTok.text)
         ? nextTok.text
         : (isFUpper ? path.resolve(baseDir, nextTok.text) : resolveRel(nextTok.text));
-      const subAbs = await resolveSafeFilePath(subCand, { forWrite: false });
+      const subAbs = await _resolveFlFile(subCand, nextTok.text, nextTok.lineNo);
       await parseFilelistRecursive(subAbs, { visited, acc, envMap, relativeToFile: isFUpper });
       continue;
     }
@@ -256,7 +336,8 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
     if (tok.startsWith('+incdir+')) {
       for (const dirPart of tok.slice('+incdir+'.length).split('+').filter(Boolean)) {
         const dAbs = resolveRel(dirPart);
-        if (workspaceRoot && !isPathInsideDir(dAbs, workspaceRoot) && !roRoots.some(r => isPathInsideDir(dAbs, r))) continue;
+        const realD = _safeRealpathSync(dAbs);
+        if (workspaceRoot && !isPathInsideDir(realD, realWorkspaceRoot) && !realRoRoots.some(r => isPathInsideDir(realD, r))) continue;
         acc.incDirs.push(dAbs);
       }
       continue;
@@ -267,15 +348,47 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
       }
       continue;
     }
-    if (tok === '-v' || tok === '-y') { i++; continue; } // skip library flags + arg
+    if ((tok === '-incdir' || tok === '-I') && i + 1 < tokens.length) {
+      const nextTok = tokens[++i];
+      if (!nextTok.hadMissing) {
+        const dAbs = resolveRel(nextTok.text);
+        const realD = _safeRealpathSync(dAbs);
+        if (!workspaceRoot || isPathInsideDir(realD, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(realD, r))) {
+          acc.incDirs.push(dAbs);
+        }
+      }
+      continue;
+    }
+    if (tok.startsWith('-I') && tok.length > 2) {
+      const dAbs = resolveRel(tok.slice(2));
+      const realD = _safeRealpathSync(dAbs);
+      if (!workspaceRoot || isPathInsideDir(realD, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(realD, r))) {
+        acc.incDirs.push(dAbs);
+      }
+      continue;
+    }
+    if (tok === '-D' && i + 1 < tokens.length) {
+      const nextTok = tokens[++i];
+      if (!nextTok.hadMissing && nextTok.text) acc.defines.push(nextTok.text);
+      continue;
+    }
+    if (tok.startsWith('-D') && tok.length > 2) {
+      acc.defines.push(tok.slice(2));
+      continue;
+    }
+    if (tok === '-v' || tok === '-y') {
+      const argTok = i + 1 < tokens.length ? tokens[++i].text : '';
+      acc.skippedLibFlags.push(`${tok} ${argTok} (${path.basename(flAbsPath)}:${lineNo})`.trim());
+      continue;
+    }
     if (tok.startsWith('-') || tok.startsWith('+')) continue; // ignore simulator switches
     const candPath = resolveRel(tok);
     const ext = path.extname(candPath).toLowerCase();
     if (ext === '.f') {
-      const subAbs = await resolveSafeFilePath(candPath, { forWrite: false });
+      const subAbs = await _resolveFlFile(candPath, tok, lineNo);
       await parseFilelistRecursive(subAbs, { visited, acc, envMap, relativeToFile });
     } else if (RTL_EXTS.has(ext)) {
-      const abs = await resolveSafeFilePath(candPath, { forWrite: false });
+      const abs = await _resolveFlFile(candPath, tok, lineNo);
       if (!acc.files.includes(abs)) acc.files.push(abs);
     }
   }
@@ -287,28 +400,56 @@ async function resolveMissingIncludesFromDisk(resolvedFiles, incDirs) {
   const queue = [...resolvedFiles];
   const extra = [];
   const incRe = /^\s*`include\s+"([^"]+)"/gm;
+  const _incBaseDir = (absFile, normInc) => {
+    const normAbs = absFile.replace(/\\/g, '/');
+    if (normInc.includes('/') && normAbs.endsWith('/' + normInc)) {
+      const base = normAbs.slice(0, normAbs.length - normInc.length).replace(/\/+$/, '');
+      return path.resolve(base || '/');
+    }
+    return path.dirname(absFile);
+  };
   while (queue.length) {
     const abs = queue.shift();
     if (/\.json$/i.test(abs)) continue;
     let txt = '';
     try { txt = await fs.readFile(abs, 'utf8'); } catch (_) { continue; }
-    const searchDirs = [path.dirname(abs), ...incDirs];
+    txt = txt.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
+    const searchDirs = [path.dirname(abs), ...incDirs, ...loadedIncDirs];
     let m;
     while ((m = incRe.exec(txt)) !== null) {
-      const inc = m[1].trim();
+      const inc = m[1].trim().replace(/\\/g, '/');
       if (!inc) continue;
+      let resolvedHit = false;
       for (const dir of searchDirs) {
         const cand = path.resolve(dir, inc);
-        if (existing.has(cand)) break;
+        if (existing.has(cand)) {
+          loadedIncDirs.add(_incBaseDir(cand, inc));
+          resolvedHit = true;
+          break;
+        }
         try {
           const safe = await resolveSafeFilePath(cand, { forWrite: false });
           if (RTL_EXTS.has(path.extname(safe).toLowerCase())) {
             existing.add(safe);
             extra.push(safe);
             queue.push(safe);
+            loadedIncDirs.add(_incBaseDir(safe, inc));
+            resolvedHit = true;
             break;
           }
         } catch (_) {}
+      }
+      if (!resolvedHit) {
+        const incBase = inc.split('/').pop();
+        let suffixHit = null, baseHit = null;
+        const knownFiles = new Set([...existing, ...loadedPathMap.keys()]);
+        for (const exAbs of knownFiles) {
+          const nEx = exAbs.replace(/\\/g, '/');
+          if (nEx.endsWith('/' + inc)) { suffixHit = exAbs; break; }
+          if (!baseHit && path.basename(exAbs) === incBase) baseHit = exAbs;
+        }
+        const hitAbs = suffixHit || baseHit;
+        if (hitAbs) loadedIncDirs.add(_incBaseDir(hitAbs, inc));
       }
     }
   }
@@ -492,7 +633,7 @@ const TOOLS = [
   },
   {
     name: 'mica_load_files',
-    description: 'Read local RTL (.v/.sv/.vh/.svh/.h), Wrap (.mica.json), or native .f filelist (-f/+incdir+/+define+/$ENV) from disk and load into MICA. Returns only modules from loaded files with file-level isFileTop detection.',
+    description: 'Read local RTL (.v/.sv/.vh/.svh/.h), Wrap (.mica.json), or native .f filelist (-f/+incdir+/+define+/$ENV) from disk and load into MICA. Returns only modules from loaded files with cross-file isTop detection.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -500,7 +641,7 @@ const TOOLS = [
         filelist: { type: 'string', description: 'Optional path to a .f filelist (recursively parses -f/-F, +incdir+, +define+, $ENV/${ENV:-default}/$(ENV))' },
         env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional environment variable overrides for .f filelist expansion (highest priority over --env / --env-file / process.env)' },
         autoRebind: { type: 'boolean', description: 'When reloading an existing module with renamed ports, automatically migrate high-confidence (>=70) port renames' },
-        topOnly: { type: 'boolean', description: 'Filter returned modules list to file-level top modules only (isFileTop: true)' },
+        topOnly: { type: 'boolean', description: 'Filter returned modules list to cross-file top-level modules only (isTop: true)' },
         headerOnly: { type: 'boolean', description: 'Force header-only lazy parsing (skips module body scan; auto-enabled for files > 2MB)' },
       },
       additionalProperties: false,
@@ -513,6 +654,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         summaryOnly: { type: 'boolean', description: 'Omit per-module params and per-instance portGroups details for large SoCs' },
+        topOnly: { type: 'boolean', description: 'Return only cross-file top-level modules (via getModuleHierarchy)' },
         limit: { type: 'number', description: 'Max number of modules/instances to return' },
         offset: { type: 'number', description: 'Number of leading modules/instances to skip for pagination (default 0)' },
       },
@@ -526,7 +668,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         names: { type: 'array', items: { type: 'string' }, description: 'Instance names to query (e.g. ["u_cpu", "u_xbar"])' },
-        unconnectedOnly: { type: 'boolean', description: 'Return only unwired ports' },
+        unconnectedOnly: { type: 'boolean', description: 'Return only unbound ports (excluding wired, tied, floated, exposed, and sliced ports)' },
         portFilter: { type: 'string', description: 'Optional case-insensitive regex to filter port names' },
         summaryOnly: { type: 'boolean', description: 'Return only groups, clocks/resets, and port/connection counts without full port list' },
         limit: { type: 'number', description: 'Max number of ports to return per instance' },
@@ -538,7 +680,7 @@ const TOOLS = [
   },
   {
     name: 'mica_match_preview',
-    description: 'Read-only deterministic candidate recall & scoring via ConnectionMatcher (supports instances[] or groupPair, optional categories/minScore). Use to review high/medium candidates, polarity/width/CDC warnings, and PBE suggestions after demonstrating 2 manual connects. Recommended workflow: (1) load & instantiate (+ add_custom_protocol/group_op if needed), (2) auto_connect clkrst first to activate runtime CDC detection, (3) connect_bus or auto_connect protocol, (4) mica_match_preview to disambiguate medium/warnings, (5) tie_group/promote_group_to_top -> layout -> mica_lint -> mica_export.',
+    description: 'Read-only deterministic candidate recall & scoring via ConnectionMatcher (supports instances[] or groupPair, optional categories/minScore). Recommended workflow: (1) mica_load_files -> instantiate -> audit & adjust metadata/groups (set_port_meta/group_op, default syncPeers:true), (2) mica_match_preview(categories:["clkrst"]) -> auto_connect clkrst, (3) connect_bus / auto_connect protocol / connect_pattern, (4) tie/tie_ports/tie_group/wrap/layout, (5) mica_lint -> mica_export(filelistMode:"self"|"standalone").',
     inputSchema: {
       type: 'object',
       properties: {
@@ -564,7 +706,7 @@ const TOOLS = [
   },
   {
     name: 'mica_apply',
-    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Returns all blocking newErrors + warningSummary + up to 10 warning samples. Supported ops & key fields: instantiate({module,name?,params?}), delete_instance({name}), rename_instance({name,newName}), set_params({name,params}), set_port_meta({target:"inst.port",kind?:"clk"|"rst"|"normal",activeLow?:bool}), connect({src,dst,srcSlice?,dstSlice?,invert?,netName?}), connect_pattern({srcInst,dstInst,srcPattern,dstTemplate,srcSlice?,dstSlice?,invert?}), connect_bus({src:"i.g",dst:"i.g",includeMedium?}), auto_connect({instances?,categories?,minScore?}), disconnect({src,dst}), tie({target,value}), tie_ports({pattern,value,instances?}), set_const_slices({target,slices}), set_dst_fill({target,fill:"0"|"1"}), expose_top({target,topName}), add_custom_protocol({definition}), group_op({instance,action:"auto_group"|"set_role"|"create"|"rename"|"add_ports"|"remove_ports"|"delete"|"split_slots"|"merge_slots",targetKind?:"port"|"clk"|"rst",group?,newName?,protocol?,role?,ports?,slotCount?,order?}), tie_group({target,value}), promote_group_to_top({target,prefix?}), clear_group_conns({target}), expand_interface({mode:"single"|"dual",target?,src?,dst?,name?}), expand_struct({target,name?}), create_user_module({name,ports,content?}), wrap({name,instanceName?,instances,params?,portRenames?}), edit_wrapper({name,newName?,newInstanceName?,collapsed?,params?,portRenames?}), unpack_wrap({name}), set_top_config({topName?,topParams?,defines?,unconnInput?:"empty"|"tie"|"block",exportPortOrder?:"decl"|"group"}), layout({direction?,density?,scope?}).',
+    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Returns all blocking newErrors + warningSummary + up to 10 warning samples. Supported ops & key fields: instantiate({module,name?,params?}), delete_instance({name}), rename_instance({name,newName}), set_params({name,params}), set_port_meta({target:"inst.port",kind?:"clk"|"rst"|"normal",activeLow?:bool,syncPeers?:bool(default true)}), connect({src,dst,srcSlice?,dstSlice?,invert?,netName?}), edit_connection({src,dst,srcSlice?,dstSlice?,newSrcSlice?,newDstSlice?,invert?,netName?}), connect_pattern({srcInst,dstInst,srcPattern,dstTemplate,srcSlice?,dstSlice?,invert?}), connect_bus({src:"i.g",dst:"i.g",includeMedium?}), auto_connect({instances?,categories?,minScore?}), disconnect({src?,dst?,srcSlice?,dstSlice?,netName?}), tie({target,value}), tie_ports({pattern,value:"0"|"1"|"float"|"top"|"top:<sharedName>"|"",instances?}), set_const_slices({target,slices}), set_dst_fill({target,fill:"0"|"1"}), expose_top({target,topName}), add_custom_protocol({definition}), group_op({instance,action:"auto_group"|"set_role"|"create"|"rename"|"add_ports"|"remove_ports"|"delete"|"split_slots"|"merge_slots",targetKind?:"port"|"clk"|"rst",group?,newName?,protocol?,role?,ports?,slotCount?,order?,syncPeers?:bool(default true)}), tie_group({target,value}), promote_group_to_top({target,prefix?}), clear_group_conns({target}), expand_interface({mode:"single"|"dual",target?,src?,dst?,name?}), expand_struct({target,name?}), create_user_module({name,ports,content?,instanceName?} — auto-instantiates u_<name>), wrap({name,instanceName?,instances,params?,portRenames?}), edit_wrapper({name,newName?,newInstanceName?,collapsed?,params?,portRenames?}), delete_wrapper({name}), unpack_wrap({name}), set_top_config({topName?,topParams?,defines?,unconnInput?:"empty"|"tie"|"block",exportPortOrder?:"decl"|"group"}), layout({direction?,density?,scope?}).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -605,6 +747,11 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string', enum: ['filelist', 'connectivity', 'manifest'] },
           description: 'Optional extra downstream artifacts: filelist (<top>.f), connectivity (<top>_connectivity.md/.csv), manifest (connectivity_manifest.json)',
+        },
+        filelistMode: {
+          type: 'string',
+          enum: ['self', 'standalone'],
+          description: 'Filelist (.f) export mode: "self" (default — MICA-generated .sv only, relative paths, no upstream IP/+incdir+/+define+) or "standalone" (+define+, +incdir+, instantiated upstream RTL + generated .sv)',
         },
         force: { type: 'boolean', description: 'Bypass unconnInput="block" export gate when true' },
       },
@@ -651,6 +798,12 @@ async function executeTool(name, args = {}) {
     const rawPaths = Array.isArray(args.paths) ? [...args.paths] : [];
     if (args.filelist) rawPaths.unshift(args.filelist);
     if (rawPaths.length === 0) return { ok: false, error: 'Provide non-empty paths[] or filelist' };
+    const prevIncDirs = new Set(loadedIncDirs);
+    const _restoreIncDirs = () => {
+      loadedIncDirs.clear();
+      for (const d of prevIncDirs) loadedIncDirs.add(d);
+    };
+    try {
     const resolvedList = [];
     const flDefines = [];
     const flIncDirs = [];
@@ -661,6 +814,7 @@ async function executeTool(name, args = {}) {
       ...cliEnv,
       ...(args.env && typeof args.env === 'object' ? args.env : {}),
     };
+    const flWarnings = [];
     for (const rawP of rawPaths) {
       const expP = expandEnvVars(rawP, envMap, '<args>', 0, missingEnvAll);
       if (expP.hadMissing) continue;
@@ -668,6 +822,7 @@ async function executeTool(name, args = {}) {
       const abs = await resolveSafeFilePath(p, { forWrite: false });
       const ext = path.extname(abs).toLowerCase();
       if (!ALLOWED_EXTS.has(ext)) {
+        _restoreIncDirs();
         return { ok: false, error: `Unsupported file extension "${ext}" for "${p}"` };
       }
       if (ext === '.f') {
@@ -676,11 +831,13 @@ async function executeTool(name, args = {}) {
         for (const fAbs of parsed.files) if (!resolvedList.includes(fAbs)) resolvedList.push(fAbs);
         for (const d of parsed.incDirs) { flIncDirs.push(d); loadedIncDirs.add(d); }
         for (const def of parsed.defines) flDefines.push(def);
+        for (const sf of (parsed.skippedLibFlags || [])) flWarnings.push(`Skipped library flag: ${sf}`);
       } else {
         if (!resolvedList.includes(abs)) resolvedList.push(abs);
       }
     }
     if (missingEnvAll.length > 0) {
+      _restoreIncDirs();
       return {
         ok: false,
         error: 'Unresolved environment variables in filelist',
@@ -691,24 +848,33 @@ async function executeTool(name, args = {}) {
     // Resolve `include files from +incdir+ and sibling directories
     const extraIncFiles = await resolveMissingIncludesFromDisk(resolvedList, [...loadedIncDirs]);
     for (const ef of extraIncFiles) if (!resolvedList.includes(ef)) resolvedList.unshift(ef);
-    if (resolvedList.length === 0) return { ok: false, error: 'No RTL files found in paths / filelist' };
-    // Apply deduplicated +define+ flags from .f before parsing RTL files (without pushing extra Undo records)
-    if (flDefines.length > 0) {
-      if (!flagBrowserBridge) {
+    if (resolvedList.length === 0) {
+      _restoreIncDirs();
+      return { ok: false, error: 'No RTL files found in paths / filelist' };
+    }
+    // Apply deduplicated +define+ flags from .f before parsing RTL files (with rollback on loadFiles failure)
+    let definesChanged = false;
+    let prevDefinesVal = '';
+    let hadPriorRtlForDefs = false;
+    const _applyDefines = async (val, useApply) => {
+      if (useApply) {
+        const r = await callEngine('apply', { ops: [{ op: 'set_top_config', defines: val }] });
+        if (r && r.ok === false) throw new Error(r.error || 'Failed to apply +define+ flags');
+      } else if (!flagBrowserBridge) {
         const kernel = await ensureNodeKernel();
-        const cur = await callEngine('inspect', { summaryOnly: true });
-        const existingDefs = String(cur?.defines || '').trim();
-        const merged = mergeDefinesByKey(existingDefs, flDefines);
-        if (merged !== existingDefs) {
-          kernel.setDefinesSilent(merged);
-        }
+        kernel.setDefinesSilent(val);
       } else {
-        const cur = await callEngine('inspect', { summaryOnly: true });
-        const existingDefs = String(cur?.defines || '').trim();
-        const merged = mergeDefinesByKey(existingDefs, flDefines);
-        if (merged !== existingDefs) {
-          await callEngine('setDefines', { defines: merged });
-        }
+        await callEngine('setDefines', { defines: val });
+      }
+    };
+    if (flDefines.length > 0) {
+      const cur = await callEngine('inspect', { summaryOnly: true });
+      hadPriorRtlForDefs = loadedPathMap.size > 0 || (Array.isArray(cur?.modules) && cur.modules.length > 0);
+      prevDefinesVal = String(cur?.defines || '').trim();
+      const merged = mergeDefinesByKey(prevDefinesVal, flDefines);
+      if (merged !== prevDefinesVal) {
+        await _applyDefines(merged, hadPriorRtlForDefs);
+        definesChanged = true;
       }
     }
     // Disambiguate colliding basenames across both current batch and previously loaded files
@@ -718,6 +884,7 @@ async function executeTool(name, args = {}) {
       batchBaseCounts.set(b, (batchBaseCounts.get(b) || 0) + 1);
     }
     const files = [];
+    const newlyMapped = [];
     for (const abs of resolvedList) {
       let displayName = loadedPathMap.get(abs);
       if (!displayName) {
@@ -737,25 +904,50 @@ async function executeTool(name, args = {}) {
         if (!displayName) displayName = abs;
         loadedPathMap.set(abs, displayName);
         loadedDisplayToAbs.set(displayName, abs);
+        newlyMapped.push([abs, displayName]);
       }
       const content = await fs.readFile(abs, 'utf8');
       files.push({ name: displayName, content });
     }
-    const res = await callEngine('loadFiles', {
-      files,
-      autoRebind: !!args.autoRebind,
-      topOnly: !!args.topOnly,
-      headerOnly: !!args.headerOnly,
-    });
-    if (res?.ok && (flIncDirs.length > 0 || flDefines.length > 0)) {
-      res.filelistMeta = { incDirs: [...new Set(flIncDirs)], defines: flDefines, extraIncludesLoaded: extraIncFiles.length };
+    let res;
+    try {
+      res = await callEngine('loadFiles', {
+        files,
+        autoRebind: !!args.autoRebind,
+        topOnly: !!args.topOnly,
+        headerOnly: !!args.headerOnly,
+      });
+    } catch (err) {
+      for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
+      if (definesChanged) { try { await _applyDefines(prevDefinesVal, hadPriorRtlForDefs); } catch (_) {} }
+      _restoreIncDirs();
+      throw err;
+    }
+    if (!res?.ok) {
+      for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
+      if (definesChanged) { try { await _applyDefines(prevDefinesVal, hadPriorRtlForDefs); } catch (_) {} }
+      _restoreIncDirs();
+      return res;
+    }
+    if (flIncDirs.length > 0 || flDefines.length > 0 || flWarnings.length > 0) {
+      res.filelistMeta = {
+        incDirs: [...new Set(flIncDirs)],
+        defines: flDefines,
+        extraIncludesLoaded: extraIncFiles.length,
+        ...(flWarnings.length > 0 ? { warnings: flWarnings } : {}),
+      };
     }
     return res;
+    } catch (err) {
+      _restoreIncDirs();
+      throw err;
+    }
   }
 
   if (name === 'mica_inspect') {
     return await callEngine('inspect', {
       summaryOnly: !!args.summaryOnly,
+      topOnly: !!args.topOnly,
       limit: args.limit,
       offset: args.offset,
     });
@@ -799,23 +991,43 @@ async function executeTool(name, args = {}) {
   if (name === 'mica_export') {
     const format = args.format || 'split';
     const extras = Array.isArray(args.extras) ? args.extras : [];
+    const filelistMode = String(args.filelistMode || 'self').trim().toLowerCase();
     const outDir = args.outDir ? await resolveSafeFilePath(args.outDir, { forWrite: true }) : null;
-    // [v3.7 4.1] MCP filelist strictly emits absolute paths
+    // [v3.7 4.1 + v3.7.1 P1-3] standalone emits absolute paths; self emits relative generated .sv only
     const absPathMap = {};
-    if (extras.includes('filelist')) {
+    if (extras.includes('filelist') && filelistMode === 'standalone') {
       for (const [disp, abs] of loadedDisplayToAbs.entries()) {
         absPathMap[disp] = abs;
       }
     }
+    const getDiskMetaForWorkspace = () => {
+      const meta = {};
+      if (loadedDisplayToAbs.size > 0) {
+        const pathMapOut = {};
+        for (const [disp, absP] of loadedDisplayToAbs.entries()) {
+          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
+            ? path.relative(workspaceRoot, absP)
+            : absP;
+        }
+        meta.sourceFilePaths = pathMapOut;
+      }
+      if (loadedIncDirs.size > 0) {
+        meta.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
+      }
+      return meta;
+    };
+    const diskMeta = getDiskMetaForWorkspace();
     const art = await callEngine('exportArtifacts', {
       format,
       topName: args.topName,
       extras,
+      filelistMode,
       force: !!args.force,
       pathMap: absPathMap,
-      absOnly: loadedDisplayToAbs.size > 0,
-      incDirs: [...loadedIncDirs],
+      absOnly: filelistMode === 'standalone' && loadedDisplayToAbs.size > 0,
+      incDirs: filelistMode === 'standalone' ? [...loadedIncDirs] : [],
       onlyInstantiated: true,
+      diskMeta,
     });
     if (!art?.ok) return art || { ok: false, error: 'Export failed' };
     if (!outDir) {
@@ -836,6 +1048,22 @@ async function executeTool(name, args = {}) {
     const writtenSvAbs = [];
     const safeTop = String(art.topName || 'soc_top').replace(/[^a-zA-Z0-9_.-]/g, '_');
 
+    const attachDiskMetaToWorkspace = data => {
+      if (!data || typeof data !== 'object') return data;
+      if (loadedDisplayToAbs.size > 0) {
+        const pathMapOut = {};
+        for (const [disp, absP] of loadedDisplayToAbs.entries()) {
+          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
+            ? path.relative(workspaceRoot, absP)
+            : absP;
+        }
+        data.sourceFilePaths = pathMapOut;
+      }
+      if (loadedIncDirs.size > 0) {
+        data.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
+      }
+      return data;
+    };
     if (format === 'zip') {
       if (!art.zipBase64) return { ok: false, error: 'ZIP payload unavailable (fflate not loaded)' };
       const zp = path.join(outDir, `${safeTop}.zip`);
@@ -847,6 +1075,7 @@ async function executeTool(name, args = {}) {
       written.push(svp);
       writtenSvAbs.push(svp);
       if (art.micaJson) {
+        attachDiskMetaToWorkspace(art.micaJson);
         const jp = path.join(outDir, `${safeTop}.mica.json`);
         await fs.writeFile(jp, JSON.stringify(art.micaJson, null, 2), 'utf8');
         written.push(jp);
@@ -869,20 +1098,28 @@ async function executeTool(name, args = {}) {
         writtenSvAbs.push(svp);
       }
       if (art.micaJson) {
+        attachDiskMetaToWorkspace(art.micaJson);
         const jp = path.join(outDir, `${safeTop}.mica.json`);
         await fs.writeFile(jp, JSON.stringify(art.micaJson, null, 2), 'utf8');
         written.push(jp);
       }
     }
     if (art.filelist !== undefined) {
-      // Ensure generated SV entries in .f use real written paths on disk (no phantom paths for zip); keep relative source RTL when loaded from workspace
-      const flLines = art.filelist.split(/\r?\n/).filter(l => l.trim().length > 0);
-      const genRelSet = new Set([...Object.keys(art.files || {}), `${safeTop}.sv`]);
-      const headerAndSrc = loadedDisplayToAbs.size > 0
-        ? flLines.filter(l => l.startsWith('//') || l.startsWith('+incdir+') || path.isAbsolute(l))
-        : flLines.filter(l => !genRelSet.has(l));
+      let finalFl;
       const zipNote = format === 'zip' ? [`// Generated SV bundled in: ${path.join(outDir, `${safeTop}.zip`)}`] : [];
-      const finalFl = [...headerAndSrc, ...zipNote, ...writtenSvAbs].join('\n') + '\n';
+      if (filelistMode !== 'standalone') {
+        const selfHeader = `// MICA v3.7.1 generated filelist (self) for ${art.topName || safeTop}`;
+        const relGenerated = writtenSvAbs.map(p => path.basename(p));
+        finalFl = [selfHeader, ...zipNote, ...relGenerated].join('\n') + '\n';
+      } else {
+        // Standalone: emit +define+, +incdir+, absolute upstream RTL, and real written SV paths
+        const flLines = art.filelist.split(/\r?\n/).filter(l => l.trim().length > 0);
+        const genRelSet = new Set([...Object.keys(art.files || {}), `${safeTop}.sv`]);
+        const headerAndSrc = loadedDisplayToAbs.size > 0
+          ? flLines.filter(l => l.startsWith('//') || l.startsWith('+define+') || l.startsWith('+incdir+') || path.isAbsolute(l))
+          : flLines.filter(l => !genRelSet.has(l));
+        finalFl = [...headerAndSrc, ...zipNote, ...writtenSvAbs].join('\n') + '\n';
+      }
       const fp = path.join(outDir, `${safeTop}.f`);
       await fs.writeFile(fp, finalFl, 'utf8');
       written.push(fp);
@@ -948,6 +1185,17 @@ async function executeTool(name, args = {}) {
           }
         }
       }
+      if (data.sourceFilePaths && typeof data.sourceFilePaths === 'object' && !Array.isArray(data.sourceFilePaths)) {
+        for (const [dispName, refPath] of Object.entries(data.sourceFilePaths)) {
+          if (!dispName || !refPath || restoredMap.has(dispName)) continue;
+          try {
+            const safeAbs = await resolveSafeFilePath(String(refPath), { forWrite: false });
+            restoredMap.set(dispName, safeAbs);
+          } catch (_) {
+            // Ignore moved/out-of-sandbox paths when embedded sourceFiles already exist
+          }
+        }
+      }
       const res = await callEngine('workspace', { action: 'load', data });
       if (res?.ok) {
         loadedPathMap.clear();
@@ -956,6 +1204,18 @@ async function executeTool(name, args = {}) {
         for (const [disp, absP] of restoredMap.entries()) {
           loadedDisplayToAbs.set(disp, absP);
           loadedPathMap.set(absP, disp);
+        }
+        // [v3.7.1 P1-3] Restore persisted incDirs from .mica.json
+        if (Array.isArray(data.incDirs)) {
+          for (const rawDir of data.incDirs) {
+            if (!rawDir) continue;
+            try {
+              const safeDir = await resolveSafeDirPath(String(rawDir));
+              loadedIncDirs.add(safeDir);
+            } catch (_) {
+              // Skip non-existent or out-of-sandbox incDirs safely
+            }
+          }
         }
         if (missingSourceFileRefs.length > 0) res.missingSourceFileRefs = missingSourceFileRefs;
       }
@@ -979,6 +1239,20 @@ async function executeTool(name, args = {}) {
             : absP;
           return { name: disp, path: savedPath };
         });
+      }
+      // [v3.7.1 P1-11] Always persist disk path mapping so full workspaces also round-trip standalone .f absolute paths
+      if (res.data && loadedDisplayToAbs.size > 0) {
+        const pathMapOut = {};
+        for (const [disp, absP] of loadedDisplayToAbs.entries()) {
+          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
+            ? path.relative(workspaceRoot, absP)
+            : absP;
+        }
+        res.data.sourceFilePaths = pathMapOut;
+      }
+      // [v3.7.1 P1-3] Persist loadedIncDirs into .mica.json for standalone .f round-trip
+      if (res.data && loadedIncDirs.size > 0) {
+        res.data.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
       }
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, JSON.stringify(res.data, null, 2), 'utf8');
@@ -1007,7 +1281,7 @@ async function handleJsonRpcMessage(req) {
         result: {
           protocolVersion: req.params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'mica-mcp', version: '3.7.0' },
+          serverInfo: { name: 'mica-mcp', version: '3.7.1' },
         },
       });
     }

@@ -35,7 +35,14 @@ function _wName(a,b){
   }
   return base.replace(/[^a-z0-9_]/gi,'_');
 }
+let _activeExportParamsMap=null;
 function _exportParams(inst){
+  if(!inst)return {};
+  if(_activeExportParamsMap){
+    let ep=_activeExportParamsMap.get(inst.id);
+    if(!ep){ep=inst.getEvalParams();_activeExportParamsMap.set(inst.id,ep);}
+    return ep;
+  }
   return inst.getEvalParams();
 }
 function _buildExportNetNames(){
@@ -179,6 +186,9 @@ function canPreserveExpr(expr,exposedParamSet){
 // [mica4 A2] Shared SSOT wrapper boundary port derivation (used by UI collapsed black-box & export.js)
 function computeWrapperBoundaryPorts(wrapper){
   if(!wrapper)return [];
+  const _prevEpMap=_activeExportParamsMap;
+  _activeExportParamsMap=new Map();
+  try{
   const allInsts=new Set(wrapper.instances||[]);
   if(typeof wrappers!=='undefined'){
     const seen=new Set([wrapper.id]);
@@ -196,6 +206,23 @@ function computeWrapperBoundaryPorts(wrapper){
   }
   const renames=wrapper.portRenames||{};
   const byAuto=new Map();
+  // [v3.7.1 micasoc2 P1-1] Pre-scan incoming cross-boundary connections to detect uniform srcSlice / dstSlice narrowing
+  const incomingByAuto=new Map();
+  for(const c of (typeof connections!=='undefined'?connections:[])){
+    const sIn=allInsts.has(c.srcInst),dIn=allInsts.has(c.dstInst);
+    if(sIn===dIn||sIn)continue;
+    const srcInst=instances[c.srcInst];
+    const autoName=c.netName&&String(c.netName).trim()?c.netName.trim():('w_'+_cleanWire(srcInst?.instanceName||c.srcInst)+'_'+_cleanWire(c.srcPort));
+    if(!incomingByAuto.has(autoName))incomingByAuto.set(autoName,[]);
+    incomingByAuto.get(autoName).push(c);
+  }
+  const uniformSrcSliceByAuto=new Map();
+  for(const [an,list] of incomingByAuto.entries()){
+    if(list.length>0&&list.every(x=>x.srcSlice&&x.srcSlice===list[0].srcSlice)){
+      uniformSrcSliceByAuto.set(an,list[0].srcSlice);
+    }
+  }
+  const exposedSet=new Set((wrapper.params||[]).map(p=>p.name));
   for(const c of (typeof connections!=='undefined'?connections:[])){
     const sIn=allInsts.has(c.srcInst),dIn=allInsts.has(c.dstInst);
     if(sIn===dIn)continue;
@@ -207,7 +234,19 @@ function computeWrapperBoundaryPorts(wrapper){
     const srcInst=instances[c.srcInst];
     const autoName=c.netName&&String(c.netName).trim()?c.netName.trim():('w_'+_cleanWire(srcInst?.instanceName||c.srcInst)+'_'+_cleanWire(c.srcPort));
     if(!byAuto.has(autoName)){
-      const rp=resolvePortForExport(p,_exportParams(inst));
+      let rp=resolvePortForExport(p,_exportParams(inst),exposedSet,inst.params,_localParamsOf(inst));
+      if(!sIn){
+        const sp=srcInst?.getPort(c.srcPort);
+        const srcParams=srcInst?_exportParams(srcInst):{};
+        const rsp=sp?resolvePortForExport(sp,srcParams,exposedSet,srcInst.params,_localParamsOf(srcInst)):null;
+        const uniSl=uniformSrcSliceByAuto.get(autoName);
+        if(uniSl&&rsp&&typeof _slicePortShape==='function'){
+          const sh=_slicePortShape(rsp,uniSl,srcParams);
+          rp={...rp,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rsp.type||rp.type||''};
+        }else if(c.dstSlice&&rsp){
+          rp={...rp,width:rsp.width||'',dimensions:[...(rsp.dimensions||[])],type:rsp.type||rp.type||''};
+        }
+      }
       byAuto.set(autoName,{
         autoName,
         portName:renames[autoName]||autoName,
@@ -223,35 +262,121 @@ function computeWrapperBoundaryPorts(wrapper){
   }
   for(const id of allInsts){
     const inst=instances[id];if(!inst)continue;
+    const lp=_localParamsOf(inst);
     for(const p of inst.ports){
       const tie=inst._ties?.[p.name]||'';
       if(tie.startsWith('top:')){
         const tn=tie.slice(4);
         if(!byAuto.has(tn)){
-          const rp=resolvePortForExport(p,_exportParams(inst));
+          const rp=resolvePortForExport(p,_exportParams(inst),exposedSet,inst.params,lp);
           byAuto.set(tn,{autoName:tn,portName:renames[tn]||tn,direction:p.direction,width:rp?.width||'',type:rp?.type||'',dimensions:rp?.dimensions||[],conns:[]});
         }
       }
       const expTop=inst._exposeTop?.[p.name];
       if(expTop&&!byAuto.has(expTop)){
-        const rp=resolvePortForExport(p,_exportParams(inst));
+        const rp=resolvePortForExport(p,_exportParams(inst),exposedSet,inst.params,lp);
         byAuto.set(expTop,{autoName:expTop,portName:renames[expTop]||expTop,direction:'output',width:rp?.width||'',type:rp?.type||'',dimensions:rp?.dimensions||[],conns:[]});
       }
       for(const st of (inst._sliceTopTies?.[p.name]||[])){
         if(!st?.topName||byAuto.has(st.topName))continue;
         const ep=_exportParams(inst);
-        const rp=resolvePortForExport(p,ep);
+        const rp=resolvePortForExport(p,ep,exposedSet,inst.params,lp);
         const sh=st.slice?_slicePortShape(rp,st.slice,ep):rp;
         byAuto.set(st.topName,{autoName:st.topName,portName:renames[st.topName]||st.topName,direction:p.direction,width:sh?.width||'',type:rp?.type||'',dimensions:sh?.dimensions||[],conns:[]});
       }
     }
   }
   return [...byAuto.values()].sort((a,b)=>a.portName.localeCompare(b.portName));
+  }finally{
+    _activeExportParamsMap=_prevEpMap;
+  }
 }
-// [micartl #3] Substitute local param bindings and preserve symbolic expr ONLY when bound to exposedSet
-function _tryPreserveExpr(expr,exposedSet,instParams){
+// [v3.7.1 P1-1] Extract module localparams for symbolic width expansion
+function _localParamsOf(inst){
+  if(!inst||typeof parser==='undefined')return null;
+  const md=parser.getModule?.(inst.moduleKey);
+  if(!md?.params?.length)return null;
+  let map=null;
+  for(const pm of md.params){
+    if(pm?.isLocal&&pm.name){
+      if(!map)map={};
+      map[pm.name]=String(pm.default??pm.value??'').trim();
+    }
+  }
+  return map;
+}
+// [v3.7.1 P1-1] Lexer-safe SV module block splitter (ignores comments & string literals)
+function _splitSvModuleBlocks(sv){
+  const s=String(sv||'');
+  const blocks=[];
+  let i=0,n=s.length;
+  let curStart=-1,curName='';
+  const isIdStart=c=>(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c==='_'||c==='$';
+  const isIdCh=c=>isIdStart(c)||(c>='0'&&c<='9');
+  while(i<n){
+    const ch=s[i];
+    if(ch==='/'&&s[i+1]==='/'){
+      i+=2;while(i<n&&s[i]!=='\n')i++;continue;
+    }
+    if(ch==='/'&&s[i+1]==='*'){
+      i+=2;while(i<n&&!(s[i]==='*'&&s[i+1]==='/'))i++;i+=2;continue;
+    }
+    if(ch==='"'){
+      i++;while(i<n){if(s[i]==='\\'){i+=2;continue;}if(s[i]==='"'){i++;break;}i++;}continue;
+    }
+    if(isIdStart(ch)){
+      const ws=i;while(i<n&&isIdCh(s[i]))i++;
+      const word=s.slice(ws,i);
+      if(curStart<0&&word==='module'){
+        let p=i;while(p<n&&/\s/.test(s[p]))p++;
+        const ns=p;while(p<n&&isIdCh(s[p]))p++;
+        let nm=s.slice(ns,p);
+        if(nm==='automatic'||nm==='static'){
+          while(p<n&&/\s/.test(s[p]))p++;
+          const ns2=p;while(p<n&&isIdCh(s[p]))p++;
+          nm=s.slice(ns2,p);
+        }
+        if(nm){
+          // Start at beginning of line containing `module`
+          let lineStart=ws;
+          while(lineStart>0&&s[lineStart-1]!=='\n')lineStart--;
+          curStart=lineStart;curName=nm;
+        }
+      }else if(curStart>=0&&word==='endmodule'){
+        let endPos=i;
+        while(endPos<n&&s[endPos]!=='\n')endPos++;
+        if(endPos<n&&s[endPos]==='\n')endPos++;
+        blocks.push({name:curName,content:s.slice(curStart,endPos)});
+        curStart=-1;curName='';
+        i=endPos;continue;
+      }
+      continue;
+    }
+    i++;
+  }
+  return blocks;
+}
+// [micartl #3 + v3.7.1 P1-1] Substitute localparam & instance param bindings and preserve symbolic expr ONLY when bound to exposedSet
+function _tryPreserveExpr(expr,exposedSet,instParams,localParams){
   if(!expr||!exposedSet||exposedSet.size===0)return null;
   let sub=String(expr);
+  if(localParams){
+    for(let round=0;round<6;round++){
+      let changed=false;
+      const curIds=typeof _extractParamSymbols==='function'?_extractParamSymbols(sub,[]):(sub.match(/\b[A-Za-z_]\w*\b/g)||[]);
+      for(const lid of [...new Set(curIds)]){
+        if(Object.prototype.hasOwnProperty.call(localParams,lid)){
+          if(instParams&&Object.prototype.hasOwnProperty.call(instParams,lid))continue;
+          const lv=String(localParams[lid]||'').trim();
+          if(!lv||new RegExp('\\b'+lid+'\\b').test(lv))continue;
+          const rep=/^[A-Za-z_]\w*$/.test(lv)?lv:`(${lv})`;
+          const next=sub.replace(new RegExp('\\b'+lid+'\\b','g'),rep);
+          if(next!==sub){sub=next;changed=true;}
+        }
+      }
+      if(!changed)break;
+    }
+  }
   const ids=typeof _extractParamSymbols==='function'?_extractParamSymbols(sub,[]):(sub.match(/\b[A-Za-z_]\w*\b/g)||[]);
   if(!ids.length)return null;
   for(const id of [...new Set(ids)]){
@@ -306,12 +431,12 @@ function _slicePortShape(port,sliceStr,params){
   }
   return {width:remPacked.join(''),dimensions:remUnpacked};
 }
-function resolvePortForExport(port,params,exposedSet,instParams){
+function resolvePortForExport(port,params,exposedSet,instParams,localParams){
   if(!port)return port;
-  const preservedW=_tryPreserveExpr(port.width,exposedSet,instParams);
+  const preservedW=_tryPreserveExpr(port.width,exposedSet,instParams,localParams);
   const w=preservedW!==null?preservedW:resolveWidthExpr(port.width||'',params);
   const dims=(port.dimensions||[]).map(d=>{
-    const pd=_tryPreserveExpr(d,exposedSet,instParams);
+    const pd=_tryPreserveExpr(d,exposedSet,instParams,localParams);
     return pd!==null?pd:resolveDimensionExpr(d,params);
   });
   return {...port,width:w,dimensions:dims};
@@ -334,7 +459,7 @@ function _svTieVal(tie,w,dir,params,port,isParametric){
   return tie;
 }
 function _svPortDecl(p,exposedSet){
-  if(p._params)p=resolvePortForExport(p,p._params,exposedSet,p._instParams);
+  if(p._params)p=resolvePortForExport(p,p._params,exposedSet,p._instParams,p._localParams);
   if(p.direction==='interface'&&p.ifType){
     const m=p.ifModport?'.'+p.ifModport:'';
     const d=(p.dimensions||[]).map(x=>`[${x}]`).join('');
@@ -346,6 +471,9 @@ function _svPortDecl(p,exposedSet){
   return `${p.direction} ${t}${w}${p.name}${d}`;
 }
 function _genExportVerilog(topName){
+  const _prevEpMap=_activeExportParamsMap;
+  _activeExportParamsMap=new Map();
+  try{
   _wireReg=new WireRegistry();
   _widthResolveWarnings=new Set();
   _exportNetNames=null;
@@ -502,7 +630,8 @@ function _genExportVerilog(topName){
         if(!internalWires.has(wn)){
           let sp=instances[c.srcInst]?.getPort(c.srcPort);
           let dp=instances[c.dstInst]?.getPort(c.dstPort);
-          const rsp=resolvePortForExport(sp,_exportParams(instances[c.srcInst]),exposedSet,instances[c.srcInst]?.params);
+          const srcInstTmp=instances[c.srcInst];
+          const rsp=resolvePortForExport(sp,_exportParams(srcInstTmp),exposedSet,srcInstTmp?.params,_localParamsOf(srcInstTmp));
           internalWires.set(wn,{type:rsp?.type||'',width:rsp?.width||'',dims:rsp?.dimensions||[],isInterface:rsp?.direction==='interface'&&rsp?.ifType,ifType:rsp?.ifType||'',ifModport:rsp?.ifModport||'',hasExplicitIf:isSrcIf||isDstIf,isInout:sp?.direction==='inout'||dp?.direction==='inout'});
         }else{
           const iw=internalWires.get(wn);
@@ -523,19 +652,21 @@ function _genExportVerilog(topName){
         const insideInst=instances[inside];
         let ip=insideInst?.getPort(insidePort);
         const params=_exportParams(insideInst);
-        const rip=resolvePortForExport(ip,params,exposedSet,insideInst?.params);
+        const rip=resolvePortForExport(ip,params,exposedSet,insideInst?.params,_localParamsOf(insideInst));
         let extPortBase=rip;
         let extWidth=rip?.width||'';
         let extDims=rip?.dimensions||[];
         let extType=rip?.type||'';
         let extParams=params;
         let extInstParams=insideInst?.params;
+        let extLocalParams=_localParamsOf(insideInst);
         let narrowedSrcSlice=null;
         if(!srcIn){
           const srcInstObj=instances[c.srcInst];
           const srcPortObj=srcInstObj?.getPort(c.srcPort);
           const srcParams=_exportParams(srcInstObj);
-          const rsp=srcPortObj?resolvePortForExport(srcPortObj,srcParams,exposedSet,srcInstObj?.params):null;
+          const srcLocalParams=_localParamsOf(srcInstObj);
+          const rsp=srcPortObj?resolvePortForExport(srcPortObj,srcParams,exposedSet,srcInstObj?.params,srcLocalParams):null;
           const incEdges=incomingByWn.get(wn)||[];
           const hasAnySrcSlice=incEdges.some(e=>!!e.srcSlice);
           if(uniformSrcSliceByWn.has(wn)&&rsp){
@@ -546,6 +677,7 @@ function _genExportVerilog(topName){
             extType=rsp.type||'';
             extParams=srcParams;
             extInstParams=srcInstObj?.params;
+            extLocalParams=srcLocalParams;
             narrowedSrcSlice=c.srcSlice;
           }else if(hasAnySrcSlice&&rsp){
             extPortBase=rsp;
@@ -554,6 +686,7 @@ function _genExportVerilog(topName){
             extType=rsp.type||'';
             extParams=srcParams;
             extInstParams=srcInstObj?.params;
+            extLocalParams=srcLocalParams;
           }else if(c.dstSlice&&rsp){
             extPortBase=rsp;
             extWidth=rsp.width||'';
@@ -561,6 +694,7 @@ function _genExportVerilog(topName){
             extType=rsp.type||'';
             extParams=srcParams;
             extInstParams=srcInstObj?.params;
+            extLocalParams=srcLocalParams;
           }
         }
         // [micartl #13.3] If any connection on wn has an output driver inside this wrapper, force direction='output'
@@ -568,7 +702,7 @@ function _genExportVerilog(topName){
         const extDir=hasInternalOutDriver?'output':(ip?.direction||'input');
         const extPortName=wRenames[wn]||wn;
         if(!externalPorts[wn]){
-          externalPorts[wn]={...extPortBase,width:extWidth,dimensions:extDims,type:extType,name:extPortName,_autoName:wn,direction:extDir,_params:extParams,_instParams:extInstParams,_narrowedSrcSlice:narrowedSrcSlice};
+          externalPorts[wn]={...extPortBase,width:extWidth,dimensions:extDims,type:extType,name:extPortName,_autoName:wn,direction:extDir,_params:extParams,_instParams:extInstParams,_localParams:extLocalParams,_narrowedSrcSlice:narrowedSrcSlice};
         }else{
           if(hasInternalOutDriver)externalPorts[wn].direction='output';
           else if(extDir==='inout'&&externalPorts[wn].direction!=='output')externalPorts[wn].direction='inout';
@@ -605,14 +739,16 @@ function _genExportVerilog(topName){
         if(tie.startsWith('top:')){
           const tn=tie.slice(4);
           const params=_exportParams(inst);
-          if(!externalPorts[tn])externalPorts[tn]={...resolvePortForExport(p,params,exposedSet,inst.params),name:wRenames[tn]||tn,_autoName:tn,_params:params,_instParams:inst.params};
+          const lps=_localParamsOf(inst);
+          if(!externalPorts[tn])externalPorts[tn]={...resolvePortForExport(p,params,exposedSet,inst.params,lps),name:wRenames[tn]||tn,_autoName:tn,_params:params,_instParams:inst.params,_localParams:lps};
         }
         const expTop=inst._exposeTop?.[p.name];
         if(expTop){
           const params=_exportParams(inst);
-          const rp=resolvePortForExport(p,params,exposedSet,inst.params);
+          const lps=_localParamsOf(inst);
+          const rp=resolvePortForExport(p,params,exposedSet,inst.params,lps);
           const portNm=wRenames[expTop]||expTop;
-          if(!externalPorts[expTop])externalPorts[expTop]={...rp,name:portNm,_autoName:expTop,direction:'output',_params:params,_instParams:inst.params};
+          if(!externalPorts[expTop])externalPorts[expTop]={...rp,name:portNm,_autoName:expTop,direction:'output',_params:params,_instParams:inst.params,_localParams:lps};
           const srcKey=id+'::'+p.name;
           const wireN=srcWireMap[srcKey]||(allConns.find(c=>c.srcInst===id&&c.srcPort===p.name)?_wName(allConns.find(c=>c.srcInst===id&&c.srcPort===p.name),null):null);
           if(wireN)exposeAssigns.push({portNm,wireN});
@@ -621,12 +757,13 @@ function _genExportVerilog(topName){
         const sliceTies=inst._sliceTopTies?.[p.name];
         if(Array.isArray(sliceTies)&&sliceTies.length>0){
           const params=_exportParams(inst);
-          const rp=resolvePortForExport(p,params,exposedSet,inst.params);
+          const lps=_localParamsOf(inst);
+          const rp=resolvePortForExport(p,params,exposedSet,inst.params,lps);
           for(const st of sliceTies){
             if(!st||!st.slice||!st.topName)continue;
             const shaped=typeof _slicePortShape==='function'?_slicePortShape(rp,st.slice,params):rp;
             const portNm=wRenames[st.topName]||st.topName;
-            if(!externalPorts[st.topName])externalPorts[st.topName]={...rp,width:shaped.width||'',dimensions:[...(shaped.dimensions||[])],name:portNm,_autoName:st.topName,_params:params,_instParams:inst.params};
+            if(!externalPorts[st.topName])externalPorts[st.topName]={...rp,width:shaped.width||'',dimensions:[...(shaped.dimensions||[])],name:portNm,_autoName:st.topName,_params:params,_instParams:inst.params,_localParams:lps};
           }
         }
       }
@@ -682,11 +819,13 @@ function _genExportVerilog(topName){
       if(!slicedDstGroups.has(dKey)){
         const dInst=instances[dstInstId],dPort=dInst?.getPort(dstPortName);
         if(!dInst||!dPort)return null;
-        const rdp=resolvePortForExport(dPort,_exportParams(dInst),exposedSet,dInst.params);
+        const rdp=resolvePortForExport(dPort,_exportParams(dInst),exposedSet,dInst.params,_localParamsOf(dInst));
         const vecWire=_wireReg.register('w_'+_cleanWire(dInst.instanceName||dstInstId)+'_'+_cleanWire(dstPortName));
         slicedDstGroups.set(dKey,{wireName:vecWire,port:rdp,inst:dInst,conns:[]});
         if(!internalWires.has(vecWire)){
-          internalWires.set(vecWire,{type:rdp?.type||'',width:rdp?.width||'',dims:rdp?.dimensions||[],isInterface:false,ifType:'',ifModport:''});
+          internalWires.set(vecWire,{type:rdp?.type||'',width:rdp?.width||'',dims:rdp?.dimensions||[],isInterface:false,ifType:'',ifModport:'',isSlicedDst:true});
+        }else{
+          internalWires.get(vecWire).isSlicedDst=true;
         }
       }
       return slicedDstGroups.get(dKey);
@@ -711,7 +850,7 @@ function _genExportVerilog(topName){
           else if(p?.direction==='output'){
             const srcKey=id+'::'+pn;
             if(!srcWireMap[srcKey]){
-              const rp=resolvePortForExport(p,_exportParams(inst),exposedSet,inst.params);
+              const rp=resolvePortForExport(p,_exportParams(inst),exposedSet,inst.params,_localParamsOf(inst));
               const wn=_wireReg.register('w_'+_cleanWire(inst.instanceName||id)+'_'+_cleanWire(pn));
               srcWireMap[srcKey]=wn;
               if(!internalWires.has(wn))internalWires.set(wn,{type:rp?.type||'',width:rp?.width||'',dims:rp?.dimensions||[],isInterface:false,ifType:'',ifModport:''});
@@ -724,7 +863,7 @@ function _genExportVerilog(topName){
     const wireEntries=[...internalWires.entries()].filter(([wn,info])=>!info.isInterface&&!externalPorts[wn])
       .sort((a,b)=>a[0].localeCompare(b[0]));
     for(const [wn,info] of wireEntries){
-      let wireDecl=info.type?(info.isInout?`wire ${info.type}`:info.type):'wire';
+      let wireDecl=info.type?((info.isInout||info.isSlicedDst)?`wire ${info.type}`:info.type):'wire';
       const d=(info.dims||[]).map(x=>`[${x}]`).join('');
       if(info.width&&info.width!=='1'){wireDecl+=` ${info.width}`;}
       v+=`    ${wireDecl} ${wn}${d};\n`;
@@ -772,11 +911,15 @@ function _genExportVerilog(topName){
         v+=`    assign ${grp.wireName}${st.slice} = ${_sigName(st.topName)};\n`;
         _pushInterval(st.slice);
       }
-      // [micartl #13.2 + v3.7 P2-04] Warn on partial multi-dim dstSlice
-      const isMultiDimSlice=grp.conns.some(c=>(typeof _extractTopBrackets==='function'?_extractTopBrackets(String(c.dstSlice||'')).length:0)>1)||/\]\s*\[/.test(grp.port?.width||'');
-      if(isMultiDimSlice)v+=`    // WARNING: partial multi-dim dstSlice on ${grp.wireName}; verify unassigned bits\n`;
+      // [micartl #13.2 + v3.7 P2-04 + v3.7.1 P0-1] Warn on partial multi-dim dstSlice (covering conns, _constSlices, _sliceTopTies)
+      const _isMultiSeg=sl=>(typeof _extractTopBrackets==='function'?_extractTopBrackets(String(sl||'')).length:0)>1;
+      const isMultiDimSlice=grp.conns.some(c=>_isMultiSeg(c.dstSlice))
+        ||(grp.inst?._constSlices?.[grp.port.name]||[]).some(cs=>_isMultiSeg(cs?.slice))
+        ||(grp.inst?._sliceTopTies?.[grp.port.name]||[]).some(st=>_isMultiSeg(st?.slice))
+        ||/\]\s*\[/.test(grp.port?.width||'');
+      if(isMultiDimSlice)v+=`    // WARNING: partial multi-dim dstSlice on ${grp.wireName}; verify unassigned sub-element bits\n`;
       if(isUnpacked){
-        // Unpacked array element default fill (0 or 1)
+        // Unpacked array element default fill (0 or 1); never cast fill literal pkt_t'('0)
         const dim0=grp.port.dimensions[0];
         const dmParts=typeof _splitTopColon==='function'?_splitTopColon(String(dim0)):null;
         let uLo=0,uHi=-1;
@@ -788,14 +931,22 @@ function _genExportVerilog(topName){
           if(n!==null&&n>0){uLo=0;uHi=n-1;}
         }
         const elemBits=portWidthBits({width:grp.port.width||'',dimensions:grp.port.dimensions.slice(1)},dstParams);
-        const fillLit=grp.port.dimensions.length>1?`'{default: '${fillBit}}`:(grp.port.type?`${grp.port.type}'('${fillBit})`:(typeof elemBits==='number'?(fillBit==='1'?`{${elemBits}{1'b1}}`:`${elemBits}'b0`):`'${fillBit}`));
+        const fillLit=grp.port.dimensions.length>1
+          ?`'{default: '${fillBit}}`
+          :(grp.port.type
+            ?`'${fillBit}`
+            :(typeof elemBits==='number'?(fillBit==='1'?`{${elemBits}{1'b1}}`:`${elemBits}'b0`):`'${fillBit}`));
         const coveredSet=new Set();
         for(const [lo,hi] of coveredIntervals)for(let k=lo;k<=hi;k++)coveredSet.add(k);
         for(let k=uLo;k<=uHi;k++){
           if(!coveredSet.has(k))v+=`    assign ${grp.wireName}[${k}] = ${fillLit};\n`;
         }
       }else{
-        const vecRange=_parsePortVectorRange(grp.port?.width,dstParams);
+        let vecRange=_parsePortVectorRange(grp.port?.width,dstParams);
+        if(!vecRange&&!grp.port?.width&&grp.port?.type&&typeof parser!=='undefined'&&typeof parser.getStruct==='function'){
+          const st=parser.getStruct(grp.port.type);
+          if(st&&typeof st.totalBits==='number'&&st.totalBits>0)vecRange={hi:st.totalBits-1,lo:0,ascending:false};
+        }
         if(vecRange&&coveredIntervals.length>0){
           coveredIntervals.sort((a,b)=>a[0]-b[0]);
           const merged=[];
@@ -827,7 +978,15 @@ function _genExportVerilog(topName){
     for(const id of instIds){
       const inst=instances[id];if(!inst||!inst._sliceTopTies)continue;
       for(const [pn,list] of Object.entries(inst._sliceTopTies)){
-        const p=inst.getPort(pn);if(!p||p.direction!=='output')continue;
+        const p=inst.getPort(pn);if(!p)continue;
+        if(p.direction==='inout'){
+          for(const st of (list||[])){
+            if(!st||!st.slice||!st.topName)continue;
+            v+=`    // WARNING: inout slice top-tie on ${inst.instanceName}.${pn}${st.slice} -> ${_sigName(st.topName)} requires manual alias/bridge\n`;
+          }
+          continue;
+        }
+        if(p.direction!=='output')continue;
         const wn=srcWireMap[id+'::'+pn];if(!wn)continue;
         for(const st of (list||[])){
           if(!st||!st.slice||!st.topName)continue;
@@ -1032,7 +1191,7 @@ function _genExportVerilog(topName){
         if(sectionHeader)pendingHdr=sectionHeader;
         let tie=inst._ties[p.name]||'';
         const tieKind=(inst._tiesKind||{})[p.name];
-        const isParamW=_tryPreserveExpr(p.width,exposedSet,inst.params)!==null;
+        const isParamW=_tryPreserveExpr(p.width,exposedSet,inst.params,_localParamsOf(inst))!==null;
         if(tieKind==='0'||tieKind==='1')tie=_svTieVal(tieKind,p.width,p.direction,_exportParams(inst),p,isParamW);
         const tn=tie.startsWith('top:')?tie.slice(4):p.name;
         // [mica4 A4 + mica6 P0 #3 + mica7 P1 #1] IEEE 1800 compliant SV interface array binding
@@ -1044,8 +1203,9 @@ function _genExportVerilog(topName){
         }
         const iS=allConns.find(c=>c.srcInst===id&&c.srcPort===p.name);
         const iD=allConns.find(c=>c.dstInst===id&&c.dstPort===p.name);
+        const hasFullPhysConn=!!(allConns.find(c=>(c.srcInst===id&&c.srcPort===p.name&&!c.srcSlice)||(c.dstInst===id&&c.dstPort===p.name&&!c.dstSlice)));
         const slicedVec=slicedDstGroups.get(id+'::'+p.name);
-        if(slicedVec){
+        if(slicedVec&&!hasFullPhysConn){
           _pushCnn(`        .${p.name}(${slicedVec.wireName})`);
         }else if(iS||iD){
           const conn=p.direction==='input'?(iD||iS):(iS||iD);
@@ -1079,11 +1239,17 @@ function _genExportVerilog(topName){
           }else{
             _pushCnn(`        .${p.name}() /* UNCONNECTED */`);
           }
+        }else if(p.direction==='interface'){
+          _pushCnn(`        // WARNING: unconnected interface port ${inst.instanceName}.${p.name}\n        .${p.name}() /* UNCONNECTED */`);
+        }else if(p.direction==='output'){
+          _pushCnn(`        .${p.name}() /* UNCONNECTED */`);
+        }else if(p.direction==='inout'){
+          _pushCnn(`        .${p.name}() /* UNCONNECTED */`);
         }
       }
       const renderedCnns=cnns.map((item,idx)=>{
         const comma=idx<cnns.length-1?',':'';
-        const lineWithComma=/ \/\* (?:UNCONNECTED|UNUSED) \*\/$/.test(item.line)
+        const lineWithComma=/ \/\* (UNCONNECTED|UNUSED) \*\/$/.test(item.line)
           ?item.line.replace(/ \/\* (UNCONNECTED|UNUSED) \*\/$/,`${comma} /* $1 */`)
           :item.line+comma;
         return item.hdr?`        // --- ${item.hdr} ---\n${lineWithComma}`:lineWithComma;
@@ -1134,18 +1300,26 @@ function _genExportVerilog(topName){
       out+=um;
     }
   }
-  // Build wrapper tree
-  const depth=w=>{let d=0,p=w.parent;while(p){d++;const pw=wrappers.find(x=>x.id===p);if(!pw)break;p=pw.parent;}return d;};
+  // Build wrapper tree (deepest first; append after user_mods so output is user_mod -> inner_wrap -> outer_wrap -> top)
+  const depth=w=>{
+    let d=0,p=w.parent;
+    const seen=new Set([w.id]);
+    while(p&&!seen.has(p)){
+      seen.add(p);d++;
+      const pw=wrappers.find(x=>x.id===p);
+      if(!pw)break;
+      p=pw.parent;
+    }
+    return d;
+  };
   const sorted=[...wrappers].sort((a,b)=>depth(b)-depth(a)); // deepest first
-  // Generate wrapper modules (deepest first)
   for(const w of sorted){
     if(w.instances.size===0)continue;
     const childWrs=wrappers.filter(cw=>cw.parent===w.id);
-    // Direct instances = wrapper instances minus child wrapper instances
     const childInstSet=new Set();
     for(const cw of childWrs)for(const ci of cw.instances)childInstSet.add(ci);
     const directIds=[...w.instances].filter(id=>instances[id]&&!childInstSet.has(id));
-    out=genModule(w.name,directIds,childWrs,w.id,w.params||[])+'\n'+out;
+    out+=genModule(w.name,directIds,childWrs,w.id,w.params||[])+'\n';
   }
   // Top module: root wrappers + unwrapped instances
   const roots=wrappers.filter(w=>!w.parent||!wrappers.some(p=>p.id===w.parent));
@@ -1163,12 +1337,15 @@ function _genExportVerilog(topName){
     toast(msg,'info',4000);
   }
   return out;
+  }finally{
+    _activeExportParamsMap=_prevEpMap;
+  }
 }
 // [v3.1 1.3 + micartl #1] Pure RTL preview (no download) & unified .sv export
 function _getExportBlockingErrors(){
   const all=typeof collectErrors==='function'?collectErrors():[];
   const blockUnconn=typeof confUnconnInput!=='undefined'&&confUnconnInput==='block';
-  return all.filter(e=>e.severity!=='warning'&&e.type!=='unconn-out'&&(blockUnconn||e.type!=='unconn-in'));
+  return all.filter(e=>e.severity!=='warning'&&e.type!=='unconn-out'&&(e.type==='unconn-if'||blockUnconn||e.type!=='unconn-in'));
 }
 function previewExportRtl(){
   const ids=Object.keys(instances);if(ids.length===0){toast('No instances','error');return null;}
@@ -1183,18 +1360,19 @@ function _performExportDownload(v){
   if(confExportMode==='zip'||confExportMode==='auto'){
     if(typeof fflate==='undefined'){toast('fflate not loaded','error');return}
     const files={};
-    const blocks=v.split(/(?=(?:^|\n)\s*module\s+\w+\b)/m).filter(b=>b.trim());
+    const blocks=_splitSvModuleBlocks(v);
     for(const block of blocks){
-      const m=block.match(/^\s*module\s+(\w+)/m);
-      const name=m?m[1]:'unnamed';
-      files[name+'.'+ext]=new Uint8Array(new TextEncoder().encode(block));
+      files[(block.name||'unnamed')+'.'+ext]=new Uint8Array(new TextEncoder().encode(block.content));
     }
     if(typeof _buildWorkspacePayload==='function'){
       const wrapJson=JSON.stringify(_buildWorkspacePayload(true),null,2);
       files[confTopName+'.mica.json']=new Uint8Array(new TextEncoder().encode(wrapJson));
     }
     if(typeof _genFilelist==='function'){
-      files[confTopName+'.f']=new Uint8Array(new TextEncoder().encode(_genFilelist(confTopName)));
+      files[confTopName+'.f']=new Uint8Array(new TextEncoder().encode(_genFilelist(confTopName,{
+        filelistMode:'self',
+        generatedFiles:Object.keys(files).filter(f=>f.endsWith('.sv')),
+      })));
     }
     if(typeof _genConnectivityTable==='function'){
       const ct=_genConnectivityTable(confTopName);
@@ -1233,13 +1411,13 @@ function exportWrapperSubtree(wrapperId){
   for(const sw of subWrappers)for(const iid of (sw.instances||[]))subInstIds.add(iid);
   const wModName=w.name.replace(/[^a-zA-Z0-9_]/g,'_');
   const v=_genExportVerilog(confTopName);
-  const blocks=v.split(/(?=(?:^|\n)\s*module\s+\w+\b)/m).filter(b=>b.trim());
+  const blocks=_splitSvModuleBlocks(v);
   const neededMods=new Set([wModName,...subWrappers.map(sw=>sw.name.replace(/[^a-zA-Z0-9_]/g,'_'))]);
   for(const iid of subInstIds){
     const inst=instances[iid];
     if(inst&&inst.moduleKey.startsWith('__user__::'))neededMods.add(inst.moduleName);
   }
-  const svBlocks=blocks.filter(b=>{const m=b.match(/^\s*module\s+(\w+)/m);return m&&neededMods.has(m[1]);});
+  const svBlocks=blocks.filter(b=>neededMods.has(b.name)).map(b=>b.content);
   const payload=_buildWorkspacePayload(true);
   const subInsts={};
   for(const id of subInstIds)if(payload.instances?.[id])subInsts[id]=payload.instances[id];
@@ -1263,7 +1441,13 @@ function exportWrapperSubtree(wrapperId){
       if(pObj?.direction==='output'&&hasInternalUse){
         if(!subInsts[inId]._exposeTop)subInsts[inId]._exposeTop={};
         subInsts[inId]._exposeTop[inPort]=topNm;
-      }else if(!( !sIn && c.dstSlice )){
+      }else if(!sIn&&c.dstSlice){
+        if(!subInsts[inId]._sliceTopTies)subInsts[inId]._sliceTopTies={};
+        if(!Array.isArray(subInsts[inId]._sliceTopTies[inPort]))subInsts[inId]._sliceTopTies[inPort]=[];
+        if(!subInsts[inId]._sliceTopTies[inPort].some(x=>x.slice===c.dstSlice)){
+          subInsts[inId]._sliceTopTies[inPort].push({slice:c.dstSlice,topName:topNm});
+        }
+      }else{
         if(!subInsts[inId]._ties)subInsts[inId]._ties={};
         if(!subInsts[inId]._tiesKind)subInsts[inId]._tiesKind={};
         if(!subInsts[inId]._ties[inPort]){
@@ -1272,13 +1456,13 @@ function exportWrapperSubtree(wrapperId){
         }
       }
       if(pObj){
+        const crossSl=(!sIn&&c.dstSlice)?c.dstSlice:null;
         if(!pinMap[topNm])pinMap[topNm]=[];
-        const ref=`${instObj.instanceName}.${inPort}`;
+        const ref=crossSl?`${instObj.instanceName}.${inPort}${crossSl}`:`${instObj.instanceName}.${inPort}`;
         if(!pinMap[topNm].includes(ref))pinMap[topNm].push(ref);
         if(!portsMap.has(topNm)){
-          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params);
-          const sl=(!sIn&&c.dstSlice)?c.dstSlice:null;
-          const shaped=(sl&&typeof _slicePortShape==='function')?_slicePortShape(rp,sl,instObj.getEvalParams()):rp;
+          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params,_localParamsOf(instObj));
+          const shaped=(crossSl&&typeof _slicePortShape==='function')?_slicePortShape(rp,crossSl,instObj.getEvalParams()):rp;
           portsMap.set(topNm,{name:topNm,direction:pObj.direction,width:shaped.width||'',dimensions:[...(shaped.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||''});
         }
       }
@@ -1287,6 +1471,7 @@ function exportWrapperSubtree(wrapperId){
   // Include existing top: ties and _exposeTop inside subtree (reading original instObj to avoid chained rename collisions)
   for(const iid of subInstIds){
     const instObj=instances[iid];if(!instObj)continue;
+    const lpObj=_localParamsOf(instObj);
     for(const pObj of (instObj.ports||[])){
       const tv=instObj._ties?.[pObj.name]||'';
       const exp=instObj._exposeTop?.[pObj.name]||'';
@@ -1298,7 +1483,7 @@ function exportWrapperSubtree(wrapperId){
         const ref=`${instObj.instanceName}.${pObj.name}`;
         if(!pinMap[mappedTn].includes(ref))pinMap[mappedTn].push(ref);
         if(!portsMap.has(mappedTn)){
-          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params);
+          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params,lpObj);
           portsMap.set(mappedTn,{name:mappedTn,direction:pObj.direction,width:rp.width||'',dimensions:[...(rp.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||''});
         }
       }
@@ -1309,7 +1494,7 @@ function exportWrapperSubtree(wrapperId){
         const ref=`${instObj.instanceName}.${pObj.name}`;
         if(!pinMap[mappedExp].includes(ref))pinMap[mappedExp].push(ref);
         if(!portsMap.has(mappedExp)){
-          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params);
+          const rp=resolvePortForExport(pObj,instObj.getEvalParams(),exposedSet,instObj.params,lpObj);
           portsMap.set(mappedExp,{name:mappedExp,direction:'output',width:rp.width||'',dimensions:[...(rp.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||''});
         }
       }
@@ -1327,7 +1512,7 @@ function exportWrapperSubtree(wrapperId){
           if(!pinMap[mappedSt].includes(ref))pinMap[mappedSt].push(ref);
           if(!portsMap.has(mappedSt)){
             const ep=instObj.getEvalParams();
-            const rp=resolvePortForExport(pObj,ep,exposedSet,instObj.params);
+            const rp=resolvePortForExport(pObj,ep,exposedSet,instObj.params,lpObj);
             const sh=st.slice?_slicePortShape(rp,st.slice,ep):rp;
             portsMap.set(mappedSt,{name:mappedSt,direction:pObj.direction,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||''});
           }
@@ -1357,14 +1542,53 @@ function exportWrapperSubtree(wrapperId){
   if(typeof toast==='function')toast(`Exported wrapper ${wModName}.zip`,'success');
   if(typeof logMsg==='function')logMsg(`Exported wrapper subtree: ${wModName}.zip`);
 }
-// [v3.6 2.2 + v3.7 4.1] Extended Downstream Export Artifacts: instantiated-only .f filelist, connectivity table, manifest
+// [v3.6 2.2 + v3.7 4.1 + v3.7.1 P1-3] Extended Downstream Export Artifacts: two-tier .f filelist (self default / standalone)
 function _genFilelist(topName,opts={}){
   const tn=String(topName||(typeof confTopName!=='undefined'?confTopName:'soc_top')).trim()||'soc_top';
+  const mode=String(opts?.filelistMode||'self').trim().toLowerCase();
+  const genFiles=Array.isArray(opts?.generatedFiles)&&opts.generatedFiles.length>0?opts.generatedFiles:[tn+'.sv'];
+  // [v3.7.1 P1-3] Default "self" mode: only MICA-generated .sv (user_mod -> inner wrapper -> outer wrapper -> top.sv), relative paths, no upstream IP / +incdir+ / +define+
+  if(mode!=='standalone'){
+    const lines=['// MICA v3.7.1 generated filelist (self) for '+tn];
+    for(const gf of genFiles){
+      const rel=String(gf||'').split(/[\\/]/).pop();
+      if(rel)lines.push(rel);
+    }
+    return lines.join('\n')+'\n';
+  }
   const pathMap=opts?.pathMap||{};
   const mapPath=fn=>pathMap[fn]||fn;
   const allSrcFiles=Object.keys(parser.sourceFiles||{}).filter(f=>f&&f!=='__user__'&&!/\.json$/i.test(f));
   const onlyInst=opts?.onlyInstantiated!==false&&Object.keys(instances||{}).length>0;
   let srcFiles=allSrcFiles;
+  const pkgToFile=new Map();
+  const pkgDeps=new Map(); // pkgName -> Set<depPkgName>
+  const _stripClean=txt=>typeof parser._stripCommentsPreserve==='function'
+    ?parser._stripCommentsPreserve(txt)
+    :String(txt||'').replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>(m[0]==='"'?m:' '));
+  for(const fn of allSrcFiles){
+    const cleanTxt=_stripClean(String(parser.sourceFiles?.[fn]||''));
+    const pre=/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?(\w+)\s*;/g;let pm;
+    const pkgsInFile=[];
+    while((pm=pre.exec(cleanTxt))!==null){pkgToFile.set(pm[1],fn);pkgsInFile.push(pm[1]);}
+    if(pkgsInFile.length>0){
+      const deps=new Set();
+      const depRe=/\b(\w+)::/g;let dm;
+      while((dm=depRe.exec(cleanTxt))!==null){if(!pkgsInFile.includes(dm[1]))deps.add(dm[1]);}
+      for(const pn of pkgsInFile)pkgDeps.set(pn,deps);
+    }
+  }
+  const pkgOrder=new Map(); // fn -> topo index
+  let _pkgTopoSeq=0;
+  const visitedPkgs=new Set();
+  const _topoRecordPkg=pkgName=>{
+    if(!pkgName||visitedPkgs.has(pkgName)||!pkgToFile.has(pkgName))return;
+    visitedPkgs.add(pkgName);
+    for(const dep of (pkgDeps.get(pkgName)||[]))_topoRecordPkg(dep);
+    const fn=pkgToFile.get(pkgName);
+    if(!pkgOrder.has(fn))pkgOrder.set(fn,_pkgTopoSeq++);
+  };
+  for(const pn of pkgToFile.keys())_topoRecordPkg(pn);
   if(onlyInst){
     const needed=new Set();
     const includedHeaders=new Set();
@@ -1372,16 +1596,13 @@ function _genFilelist(topName,opts={}){
     for(const m of Object.values(parser.modules||{})){
       if(m?.name&&!m.key?.startsWith('__user__::'))modByName.set(m.name,m);
     }
-    const pkgToFile=new Map();
     for(const fn of allSrcFiles){
-      const txt=String(parser.sourceFiles?.[fn]||'');
-      const pre=/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?(\w+)\s*;/g;let pm;
-      while((pm=pre.exec(txt))!==null)pkgToFile.set(pm[1],fn);
       // Include top-level pure macro/header files initially; headers `include'd by instantiated files will be handled via +incdir+
       if(/\.(?:vh|svh|h)$/i.test(fn))needed.add(fn);
     }
     const visitedMods=new Set();
     const visitedFiles=new Set();
+    const visitedNeededPkgs=new Set();
     const markIncludes=fn=>{
       for(const inc of (parser.fileIncludes?.[fn]||[])){
         if(!inc||includedHeaders.has(inc))continue;
@@ -1396,20 +1617,39 @@ function _genFilelist(topName,opts={}){
       needed.add(fn);
       markIncludes(fn);
     };
+    const visitPkg=pkgName=>{
+      if(!pkgName||visitedNeededPkgs.has(pkgName)||!pkgToFile.has(pkgName))return;
+      visitedNeededPkgs.add(pkgName);
+      for(const dep of (pkgDeps.get(pkgName)||[]))visitPkg(dep);
+      addFileWithIncludes(pkgToFile.get(pkgName));
+    };
     const visitMod=modDef=>{
       if(!modDef||visitedMods.has(modDef.key||modDef.name))return;
       visitedMods.add(modDef.key||modDef.name);
       if(modDef.filename)addFileWithIncludes(modDef.filename);
       for(const imp of (modDef.imports||[])){
         const pkg=String(imp).split('::')[0];
-        if(pkgToFile.has(pkg))addFileWithIncludes(pkgToFile.get(pkg));
+        visitPkg(pkg);
       }
+      const _scanPkgRefs=expr=>{
+        if(!expr)return;
+        const re=/\b(\w+)::\w+/g;let pm;
+        while((pm=re.exec(String(expr)))!==null){
+          visitPkg(pm[1]);
+        }
+      };
       for(const p of (modDef.ports||[])){
         if(p.ifType&&modByName.has(p.ifType))visitMod(modByName.get(p.ifType));
         if(p.type&&p.type.includes('::')){
           const pkg=p.type.split('::')[0];
-          if(pkgToFile.has(pkg))addFileWithIncludes(pkgToFile.get(pkg));
+          visitPkg(pkg);
         }
+        _scanPkgRefs(p.width);
+        for(const d of (p.dimensions||[]))_scanPkgRefs(d);
+      }
+      for(const pm of (modDef.params||[])){
+        _scanPkgRefs(pm.default);
+        _scanPkgRefs(pm.value);
       }
       for(const sub of (modDef.subModules||[])){
         if(modByName.has(sub))visitMod(modByName.get(sub));
@@ -1428,25 +1668,51 @@ function _genFilelist(topName,opts={}){
   }
   const _order=fn=>{
     if(/\.(?:vh|svh|h)$/i.test(fn))return 0;
+    if(pkgOrder.has(fn))return 1;
     const txt=String(parser.sourceFiles?.[fn]||'');
-    const hasDef=/^\s*`define\b/m.test(txt)||/\bpackage\s+\w+/m.test(txt);
+    if(typeof _micaFileOrder==='function')return _micaFileOrder(fn,txt);
+    const hasDef=/^\s*`define\b/m.test(txt)||/^\s*package\s+\w+/m.test(txt);
     const hasIf=/^\s*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(txt);
     const hasMod=/^\s*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(txt);
     if(hasDef&&!hasMod&&!hasIf)return 1;
     if(hasIf&&!hasMod)return 2;
     return 3;
   };
-  const sorted=[...srcFiles].sort((a,b)=>_order(a)-_order(b)||a.localeCompare(b));
-  const lines=['// MICA v3.7 generated filelist for '+tn];
+  const sorted=[...srcFiles].sort((a,b)=>{
+    const oa=_order(a),ob=_order(b);
+    if(oa!==ob)return oa-ob;
+    if(oa===1){
+      const pa=pkgOrder.has(a)?pkgOrder.get(a):1e9;
+      const pb=pkgOrder.has(b)?pkgOrder.get(b):1e9;
+      if(pa!==pb)return pa-pb;
+    }
+    return a.localeCompare(b);
+  });
+  const lines=['// MICA v3.7.1 generated filelist (standalone) for '+tn];
+  // [v3.7.1 P1-3] Emit deduplicated +define+ flags from confDefines / opts.defines
+  const rawDefs=opts?.defines!==undefined?opts.defines:(typeof confDefines!=='undefined'?confDefines:'');
+  if(rawDefs){
+    const defMap=new Map();
+    for(const raw of String(rawDefs).split(/[\n,;]+/)){
+      const t=raw.trim();if(!t)continue;
+      const m=t.match(/^(?:`define\s+)?(\w+)(?:\s*(?:=\s*|\s+)(.+))?$/);
+      if(m)defMap.set(m[1],m[2]!==undefined?m[2].trim():'');
+    }
+    for(const [k,v] of defMap.entries()){
+      lines.push(v?`+define+${k}=${v}`:`+define+${k}`);
+    }
+  }
   if(Array.isArray(opts?.incDirs)){
-    for(const d of opts.incDirs)if(d)lines.push(`+incdir+${d}`);
+    const seenInc=new Set();
+    for(const d of opts.incDirs){
+      if(d&&!seenInc.has(d)){seenInc.add(d);lines.push(`+incdir+${d}`);}
+    }
   }
   for(const sf of sorted){
     const mapped=mapPath(sf);
     if(opts?.absOnly&&!pathMap[sf])continue;
     lines.push(mapped);
   }
-  const genFiles=Array.isArray(opts?.generatedFiles)&&opts.generatedFiles.length>0?opts.generatedFiles:[tn+'.sv'];
   for(const gf of genFiles)lines.push(gf);
   return lines.join('\n')+'\n';
 }
@@ -1478,6 +1744,10 @@ function _genConnectivityTable(topName){
     }
     for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
       for(const st of (list||[]))md.push(`| \`${inst.instanceName}.${pn}\` | sliceTop | \`${st.slice} -> top:${st.topName}\` |`);
+    }
+    for(const [pn,tn] of Object.entries(inst._exposeTop||{})){
+      if(!tn)continue;
+      md.push(`| \`${inst.instanceName}.${pn}\` | exposeTop | \`top:${tn}\` |`);
     }
   }
   return {md:md.join('\n')+'\n',csv:csv.join('\n')+'\n'};
@@ -1749,7 +2019,8 @@ function _expandDualInterfaceConn(conn,opts={}){
   connections=connections.filter(c=>c.id!==conn.id);
   selectedConnId=null;
   const midX=(sa.x+da.x)/2,midY=(sa.y+da.y)/2;
-  let name1=(confUserModName||'user_mod')+'_'+(++userModuleIdx);
+  const customBase=opts.name&&String(opts.name).trim()?String(opts.name).trim().replace(/[^A-Za-z0-9_]/g,'_'):'';
+  let name1=customBase?(customBase+'_1'):((confUserModName||'user_mod')+'_'+(++userModuleIdx));
   if(parser.modules['__user__::'+name1]){let k=2;while(parser.modules['__user__::'+name1+'_'+k])k++;name1+='_'+k;}
   const key1='__user__::'+name1;
   const mod1={name:name1,filename:'__user__',params:[],ports:[],imports:[],key:key1,source:`// Unwrap ${ifDef.name}: ${name1}`};
@@ -1759,7 +2030,7 @@ function _expandDualInterfaceConn(conn,opts={}){
   instances[inst1.id]=inst1;
   _unwrapInterfaceIntoUserMod(inst1,ifDef,mp1,isSrcIf?sa.getEvalParams():{},conn.srcPort||ifDef.name);
 
-  let name2=(confUserModName||'user_mod')+'_'+(++userModuleIdx);
+  let name2=customBase?(customBase+'_2'):((confUserModName||'user_mod')+'_'+(++userModuleIdx));
   if(parser.modules['__user__::'+name2]){let k=2;while(parser.modules['__user__::'+name2+'_'+k])k++;name2+='_'+k;}
   const key2='__user__::'+name2;
   const mod2={name:name2,filename:'__user__',params:[],ports:[],imports:[],key:key2,source:`// Wrap ${ifDef.name}: ${name2}`};
