@@ -20,7 +20,7 @@ class Instance{
     if(modDef.sourceGroups&&modDef.sourceGroups.length>0){
       for(let gi=0;gi<modDef.sourceGroups.length;gi++){
         for(const nm of modDef.sourceGroups[gi]){
-          const p=this.ports.find(x=>x.name===nm);
+          const p=this.ports.find(port=>port.name===nm);
           if(p)p._srcGroupId=gi;
         }
       }
@@ -117,6 +117,9 @@ class Instance{
               if(list[idx]&&list[idx]._collapsed!==undefined)rebuilt.slotGroups[idx]._collapsed=list[idx]._collapsed;
             }
             nextGroups.push(...rebuilt.slotGroups);
+            for(const pn of rebuilt.leftover||[]){
+              if(!this.ungroupedPorts.includes(pn))this.ungroupedPorts.push(pn);
+            }
           }else{
             nextGroups.push(...list);
           }
@@ -127,7 +130,7 @@ class Instance{
   }
   autoGroup(){
     const g=grouper.groupPorts(this.ports,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle,portOverrides:this._portOverrides});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(group=>group.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     this._subGroupClkRst();
@@ -222,7 +225,7 @@ class Instance{
     // Exclude interface ports from grouping
     const nonIfPorts=this.ports.filter(p=>p.direction!=='interface');
     const g=grouper.groupPortsProtocol(nonIfPorts,{evalParams:this.getEvalParams(),layoutStyle:this.layoutStyle,portOverrides:this._portOverrides});
-    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(g=>g.portNames.length>=2);
+    this.portGroups=g.groups.map(x=>({name:x.name,role:x.role,protocol:x.protocol,family:x.family||null,origin:x.origin||'auto',locked:!!x.locked,residualKey:x.residualKey||'',sigMap:x.sigMap||{},infraKind:x.infraKind||null,portNames:x.portNames,...(x.isParitySideband?{isParitySideband:true}:{}),...(x.slotMeta?{slotMeta:x.slotMeta}:{})})).filter(group=>group.portNames.length>=2);
     this.clocks=g.clocks.map(p=>p.name); this.resets=g.resets.map(p=>p.name);
     this.ungroupedPorts=g.ungrouped.map(p=>p.name);
     // Also add interface ports to ungrouped
@@ -273,11 +276,11 @@ class Instance{
       const wDepth=w=>{let d=0,cur=w,seen=new Set();while(cur&&cur.parent&&!seen.has(cur.id)){seen.add(cur.id);d++;cur=wrappers.find(x=>x.id===cur.parent);}return d;};
       const containing=wrappers.filter(w=>w.instances?.has(this.id)&&Array.isArray(w.params)).sort((a,b)=>wDepth(a)-wDepth(b));
       for(const w of containing){
-        for(const wp of w.params)if(wp?.name&&wp.default!=null)scopeDefaults[wp.name]=String(wp.default);
+        for(const wp of w.params)if(wp?.name&&wp.default!=null&&!Object.hasOwn(scopeDefaults,wp.name))scopeDefaults[wp.name]=String(wp.default);
       }
     }
     const defines=Object.fromEntries(Object.entries(parser.defines||{}).filter(([,v])=>typeof v==='string'||typeof v==='number'));
-    const out=Object.assign({},scopeDefaults,defines,parser.userDefines,parser.unitParams||{});
+    const out=Object.assign({},defines,parser.userDefines,parser.unitParams||{});
     const mod=parser.getModule(this.moduleKey);
     const _applyImports=impList=>{
       if(!Array.isArray(impList)||!parser.packages)return;
@@ -295,6 +298,7 @@ class Instance{
     if(mod?.filename&&parser.fileUnitParams?.[mod.filename]){
       Object.assign(out,parser.fileUnitParams[mod.filename]);
     }
+    Object.assign(out,scopeDefaults);
     _applyImports(mod?.imports);
     if(mod)for(const p of mod.params)out[p.name]=p.default||p.value||'';
     for(const [k,v] of Object.entries(this.params||{})){
@@ -370,7 +374,7 @@ class Instance{
         const p=this.getPort(name);
         return p&&p.declIndex!=null?p.declIndex:999999;
       };
-      const sorted=g.protocol?[...uniq].sort((a,b)=>{
+      const sorted=g.protocol?[...uniq].sort((left,b)=>{
         const pdef=grouper.protocols[g.protocol];
         const order=s=>{
           if(!pdef)return 999;
@@ -378,8 +382,8 @@ class Instance{
           const idx=sig?pdef.signals.indexOf(sig):-1;
           return idx>=0?idx:999;
         };
-        return order(a)-order(b)||declOf(a)-declOf(b)||a.localeCompare(b);
-      }):[...uniq].sort((a,b)=>declOf(a)-declOf(b)||a.localeCompare(b));
+        return order(left)-order(b)||declOf(left)-declOf(b)||left.localeCompare(b);
+      }):[...uniq].sort((left,b)=>declOf(left)-declOf(b)||left.localeCompare(b));
       for(const n of sorted){
         const p=this.getPort(n);
         if(p)add(p,'group',g.name,gidx,g.slotMeta?(g.slotMeta.portSlices?.[n]||null):null);

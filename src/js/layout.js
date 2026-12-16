@@ -25,6 +25,11 @@ function _fitView(){
       minX=Math.min(minX,w.x);minY=Math.min(minY,w.y);maxX=Math.max(maxX,w.x+w.w);maxY=Math.max(maxY,w.y+w.h);
     }
   }
+  if(!Number.isFinite(minX)){
+    zoom=1;panX=0;panY=0;applyTransform();
+    if(typeof renderMinimap==='function')renderMinimap();
+    return;
+  }
   const pad=80;minX-=pad;minY-=pad;maxX+=pad;maxY+=pad;
   const wrapRect=canvasWrap.getBoundingClientRect();
   const vpW=wrapRect.width,vpH=wrapRect.height;
@@ -707,9 +712,10 @@ function autoLayoutCanvas(opts={}){
   if(!opts.deferRender&&typeof renderAllInstances==='function')renderAllInstances();
   if(!opts.deferRender&&typeof _fitView==='function'&&typeof canvasWrap!=='undefined')_fitView();
   if(!opts.silent&&typeof toast==='function')toast('Layout complete','success');
+  return true; // Full canvas layout requests fit after deferred rendering.
 }
 
 if(typeof document!=='undefined'){
   document.getElementById('btn-fit')?.addEventListener('click',_fitView);
-  document.getElementById('btn-auto-layout')?.addEventListener('click',autoLayoutCanvas);
+  document.getElementById('btn-auto-layout')?.addEventListener('click',()=>autoLayoutCanvas());
 }

@@ -91,8 +91,11 @@ npm run dev      # Serve src/MICA.html at http://127.0.0.1:4173/MICA.html
 npm run mcp      # Start zero-dependency MCP server (pure Node kernel default; supports --port, --open, --src, --root, --ro-root, --env, --env-file)
 npm run build    # Inline all CSS/JS into dist/MICA.html
 npm run build:release  # Also replace the root MICA.html
-npm test         # Build, then run Playwright desktop/mobile smoke tests
+npm run lint     # Check browser scripts and Node modules with 28 ESLint rules (Node 22.13+ LTS recommended)
+npm test         # Run Node tests, build, then run Playwright desktop/mobile smoke tests
 ```
+
+The lint command uses `--no-opt` to avoid an intermittent V8 crash observed on Node 26.15. This flag applies only to the lint process. Browser scripts share the HTML load order. The check recognizes direct calls in double-quoted inline event attributes and skips third-party vendor files.
 
 | Path | Purpose |
 | --- | --- |
@@ -135,7 +138,7 @@ Mica ships a zero-dependency Model Context Protocol server (`scripts/mica-mcp.mj
 | `--browser-cmd <cmd>` | Custom browser command for `--open` (or set `MICA_BROWSER_CMD` env var) |
 | `--src` | Serve modular `src/MICA.html` instead of bundled `dist/MICA.html` in `--open` mode |
 | `--port <n>` | Bind the local HTTP/SSE bridge to a fixed port in `--open` mode (default: ephemeral `127.0.0.1:0`) |
-| `--root <dir>` | Restrict local file read/write access to `<dir>` (default: current working directory) |
+| `--root <dir>` | Restrict local file read/write access to `<dir>`. Optional. When omitted, relative paths resolve from the current working directory without an MCP root restriction. |
 | `--ro-root <dir>` | Allow additional read-only directories for `.f`/RTL/`include` loading (repeatable; writes stay locked to `--root`) |
 | `--env KEY=VAL` | Set environment variable for `.f` filelist expansion (repeatable; overrides `--env-file` & `process.env`) |
 | `--env-file <file>` | Load environment variables from a `.env` / `export` / `setenv` file for `.f` expansion (repeatable) |
@@ -209,3 +212,8 @@ MIT © 2026 NullDEATH☆
 <p align="center">
   <sub>Built with ❤️ for the hardware design community.</sub>
 </p>
+
+
+### MCP standalone filelist paths
+
+For absolute RTL paths in a `standalone` filelist, load the RTL from disk with `mica_load_files` or restore a workspace with valid disk paths. Embedded source text alone provides no absolute path. When exporting `sv` to `outDir`, resolve any remaining relative entries from the RTL directory or update them before compilation.

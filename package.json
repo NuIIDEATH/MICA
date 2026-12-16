@@ -12,9 +12,12 @@
     "test:matching": "node --test test/matching.test.mjs",
     "test:e2e": "npm run build && playwright test",
     "test:e2e:ui": "npm run build && playwright test --ui",
-    "test:e2e:headed": "npm run build && playwright test --headed"
+    "test:e2e:headed": "npm run build && playwright test --headed",
+    "lint": "node --no-opt scripts/lint.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2"
+    "@playwright/test": "^1.65.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
   }
 }

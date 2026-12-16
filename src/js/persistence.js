@@ -74,7 +74,7 @@ function _collectWrapMeta(){
           const lp=typeof _localParamsOf==='function'?_localParamsOf(inst):null;
           const rp=typeof resolvePortForExport==='function'?resolvePortForExport(p,ep,exposedSet,inst.params,lp):p;
           const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(rp,slice,ep):rp;
-          portsMap.set(tn,{name:tn,direction:dir,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
+          portsMap.set(tn,{name:tn,direction:dir,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:slice&&typeof _sliceExportType==='function'?_sliceExportType(rp,slice):(rp.type||''),ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
         }
       }
     }
@@ -179,7 +179,7 @@ function _buildWorkspacePayload(includeSourceFiles=true){
       }
     }
     // Drop duplicate per-instance ports on non-user instances (reconstructed from compact module stub on load)
-    for(const [id,idata] of Object.entries(st.instances||{})){
+    for(const idata of Object.values(st.instances||{})){
       if(idata&&!String(idata.moduleKey||'').startsWith('__user__::')){
         delete idata.ports;
       }
@@ -229,7 +229,7 @@ function _cancelAutoSave(discard=false){
   ++_autoSaveEpoch;
   clearTimeout(_autoSaveTimer);
   _autoSaveTimer=null;
-  if(discard)try{localStorage.removeItem(_AUTOSAVE_KEY);}catch(_){}
+  if(discard)try{localStorage.removeItem(_AUTOSAVE_KEY);}catch{}
 }
 function _flushAutoSave(){
   if(_autoSaveTimer===null)return;
@@ -258,7 +258,7 @@ function _writeAutoSave(){
       let json=JSON.stringify(_buildWorkspacePayload(srcBytes<=3*1024*1024));
       if(srcBytes<=3*1024*1024&&json.length>4*1024*1024)json=JSON.stringify(_buildWorkspacePayload(false));
       if(json.length<=4.5*1024*1024)localStorage.setItem(_AUTOSAVE_KEY,json);
-    }catch(_){}
+    }catch{}
 }
 function _checkWorkspace(s){
   const record=v=>v&&typeof v==='object'&&!Array.isArray(v);
@@ -346,8 +346,8 @@ function _installWorkspace(s){
   if(s.configuration?.topName)confTopName=s.configuration.topName;
   confDefines=s.configuration?.defines??'';parser.setDefines(confDefines);
   if(typeof confTopParams!=='undefined')confTopParams=Array.isArray(s.configuration?.topParams)?JSON.parse(JSON.stringify(s.configuration.topParams)):[];
-  if(typeof confUnconnInput!=='undefined'&&s.configuration?.unconnInput)confUnconnInput=s.configuration.unconnInput;
-  if(typeof confExportPortOrder!=='undefined'&&s.configuration?.exportPortOrder)confExportPortOrder=s.configuration.exportPortOrder;
+  if(typeof confUnconnInput!=='undefined')confUnconnInput=s.configuration?.unconnInput||'empty';
+  if(typeof confExportPortOrder!=='undefined')confExportPortOrder=s.configuration?.exportPortOrder||'decl';
   const savedCustomProto=s.configuration?.customProto!==undefined?s.configuration.customProto:s.confCustomProto;
   if(typeof savedCustomProto==='string'&&typeof confCustomProto!=='undefined'){
     confCustomProto=savedCustomProto;
@@ -358,7 +358,7 @@ function _installWorkspace(s){
   if(s.parserDefines)Object.assign(parser.defines,s.parserDefines);
   [typeof instancesLayer!=='undefined'?instancesLayer:null,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
-  const hasRecoveredLightSrc=Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0&&Object.keys(parser.sourceFiles).some(fn=>!/\.json$/i.test(fn)&&!!parser.sourceFiles[fn]);
+  const hasRecoveredLightSrc=Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0&&Object.keys(parser.sourceFiles).some(fn=>!/\.json$/i.test(fn)&&typeof parser.sourceFiles[fn]==='string');
   if(s.parserUnitParams)Object.assign(parser.unitParams,JSON.parse(JSON.stringify(s.parserUnitParams)));
   if(s.parserFileUnitParams)Object.assign(parser.fileUnitParams,JSON.parse(JSON.stringify(s.parserFileUnitParams)));
   if(s.parserFileUnitImports)Object.assign(parser.fileUnitImports,JSON.parse(JSON.stringify(s.parserFileUnitImports)));
@@ -368,8 +368,9 @@ function _installWorkspace(s){
     if(s.parserPackages)Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
     if(s.parserStructs)Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
     const stubSnapshot={...parser.modules};
-    const orderedSrc=Object.entries(parser.sourceFiles).filter(([fn,txt])=>!/\.json$/i.test(fn)&&typeof txt==='string'&&txt.length>0);
-    if(typeof _micaFileOrder==='function')orderedSrc.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
+    const restoredSrc=Object.entries(parser.sourceFiles).filter(([fn,txt])=>!/\.json$/i.test(fn)&&typeof txt==='string');
+    const orderedSrc=_orderRtlEntries(restoredSrc);
+    const restored=new Set(orderedSrc.map(([fn])=>fn));
     const prevReloadOpts=parser._reloadOpts;
     parser._reloadOpts={silent:true};
     try{
@@ -381,7 +382,10 @@ function _installWorkspace(s){
     for(const [k,stub] of Object.entries(stubSnapshot)){
       if(!stub)continue;
       if(!parser.modules[k]){
-        parser.modules[k]=stub;
+        if(restored.has(stub.filename)&&!stub.isWrap&&!k.startsWith('__user__::')){
+          parser.unresolvedModules[k]=stub;
+          parser.parseWarnings.push({file:stub.filename,module:stub.name,msg:'Module disappeared from restored source: '+stub.name});
+        }else parser.modules[k]=stub;
       }else{
         if(stub._savedGroupTemplate&&!parser.modules[k]._savedGroupTemplate)parser.modules[k]._savedGroupTemplate=stub._savedGroupTemplate;
         if(stub._savedGroupTemplates&&!parser.modules[k]._savedGroupTemplates)parser.modules[k]._savedGroupTemplates=stub._savedGroupTemplates;
@@ -393,23 +397,15 @@ function _installWorkspace(s){
       }
     }
   }else{
-    if(s.parserPackages){
-      Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
-    }else if(s.sourceFiles&&typeof parser._parsePackages==='function'){
-      for(const [fn,code] of Object.entries(s.sourceFiles)){
-        if(/\.json$/i.test(fn))continue;
-        parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
+    if(s.sourceFiles&&Object.keys(s.sourceFiles).length&&(!s.parserUnitParams||!s.parserPackages||!s.parserStructs)){
+      parser.rebuildGlobalMeta();
+      // Retain metadata supplied by sources absent from partial workspaces.
+      for(const [dst,saved] of [[parser.defines,s.parserDefines],[parser.packages,s.parserPackages],[parser.structs,s.parserStructs],[parser.unitParams,s.parserUnitParams]]){
+        for(const [key,val] of Object.entries(saved||{}))if(!Object.hasOwn(dst,key))dst[key]=val;
       }
-    }
-    if(s.parserStructs){
-      Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
-    }else if(s.sourceFiles&&typeof parser._parseStructs==='function'){
-      for(const [fn,code] of Object.entries(s.sourceFiles)){
-        if(/\.json$/i.test(fn))continue;
-        const clean=parser._stripCommentsPreserve(parser._preprocess(code||''));
-        const noPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,x=>parser._blankPreserve(x));
-        parser._parseStructs(noPkg,null,{});
-      }
+    }else{
+      if(s.parserPackages)Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
+      if(s.parserStructs)Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
     }
     parser.fileMissingIncludes=s.fileMissingIncludes||{};
     if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
@@ -495,11 +491,11 @@ function _checkAutoSaveRestore(){
         catch(err){toast('Restore failed: '+err.message,'error');}
       });
     }
-  }catch(_){}
+  }catch{}
 }
 if(typeof window!=='undefined'){
 window.addEventListener('beforeunload',e=>{
-  if(typeof _isDirty!=='undefined'&&_isDirty&&Object.keys(instances).length>0){
+  if((typeof _isDirty!=='undefined'&&_isDirty)||(typeof _viewStack!=='undefined'&&_viewStack.some(f=>f.isDirty))){
     e.preventDefault();
     e.returnValue='';
   }

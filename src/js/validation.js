@@ -42,7 +42,7 @@ function _boundaryNameError(w,renames=w.portRenames||{}){
 function collectErrors(topName=confTopName){
   const errors=[];
   // 1. Instance name conflicts (including wrappers)
-  const nameMap={};
+  const nameMap=Object.create(null);
   const _idOk=s=>typeof _SV_ID_RE==='undefined'||_SV_ID_RE.test(String(s||''));
   for(const [id,inst] of Object.entries(instances)){
     if(!_idOk(inst.instanceName))errors.push({type:'name',msg:`Invalid SV identifier for instance: "${inst.instanceName}"`,ids:[id],instId:id});
@@ -127,7 +127,7 @@ function collectErrors(topName=confTopName){
     errors.push({type:'topname',msg:`Invalid SV identifier for top module: "${topName}"`});
   }
   // 2. [mica4 A1] Top name conflicts — shared inputs (or shared inouts) are allowed; multiple outputs or output+input conflict
-  const topNames={};
+  const topNames=Object.create(null);
   for(const [id,inst] of Object.entries(instances)){
     for(const p of inst.ports){
       const t=inst._ties[p.name]||'';
@@ -148,7 +148,15 @@ function collectErrors(topName=confTopName){
       }
     }
   }
+  const topParamNames=new Set((typeof confTopParams==='undefined'?[]:confTopParams).map(p=>p.name));
+  for(const conn of connections){
+    const net=String(conn.netName||'').trim();
+    if(!net)continue;
+    if(!_idOk(net))errors.push({type:'topname',msg:'Invalid SV net identifier: "'+net+'"',conn});
+    else if(topNames[net]||nameMap[net]||topParamNames.has(net))errors.push({type:'topname',msg:'Net name "'+net+'" conflicts with a port, instance or parameter',conn});
+  }
   for(const [tn,refs] of Object.entries(topNames)){
+    if(nameMap[tn]||topParamNames.has(tn))errors.push({type:'topname',msg:'Top port "'+tn+'" conflicts with an instance or parameter',refs});
     if(!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(tn)){
       errors.push({type:'topname',msg:`Invalid top port identifier: "${tn}"`,refs});
     }
@@ -435,8 +443,10 @@ function collectErrors(topName=confTopName){
         continue;
       }
       if(sp.direction==='interface'||dp.direction==='interface'){
-        const sd=spMulti?.remDims??sp.dimensions??[],dd=dpMulti?.remDims??dp.dimensions??[];
+        const sd=spMulti?.remDims??(sp.dimensions||[]).map(d=>_dimBits(d,_epOf(si)));
+        const dd=dpMulti?.remDims??(dp.dimensions||[]).map(d=>_dimBits(d,_epOf(di)));
         if(sd.length!==dd.length)errors.push({type:'width',msg:'Interface array rank mismatch: '+c.srcPort+' ↔ '+c.dstPort,conn:c});
+        else if(sd.some((n,i)=>n!=null&&dd[i]!=null&&n!==dd[i]))errors.push({type:'width',msg:'Interface array length mismatch: '+c.srcPort+' ↔ '+c.dstPort,conn:c});
         continue;
       }
       const sb=spMulti?spMulti.totalBits:fullSb;
@@ -792,9 +802,9 @@ function scanErrors(){
         const spObj=instances[e.conn.srcInst]?.getPort(e.conn.srcPort);
         const dpObj=instances[e.conn.dstInst]?.getPort(e.conn.dstPort);
         if(spObj?.direction!=='interface'&&dpObj?.direction!=='interface'){
-          if(e.srcBits>e.dstBits&&e.dstBits>0&&!e.conn.srcSlice&&!spObj?.dimensions?.length){
-            const sl=e.dstBits===1?'[0]':`[${e.dstBits-1}:0]`;
-            fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
+          if(e.srcBits>e.dstBits&&e.dstBits>0&&!e.conn.srcSlice&&!spObj?.dimensions?.length&&!_hasMultiBitElement(spObj)&&_extractTopBrackets(spObj?.width).length<=1){
+            const sl=_formatLowSlice(spObj,e.dstBits,instances[e.conn.srcInst].getEvalParams());
+            if(sl)fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSlice('${e.conn.id}','${sl}')">✂️ Slice ${sl}</button>`;
           }else if(e.srcBits<e.dstBits&&!e.conn.dstSlice&&typeof _suggestNextDstSlice==='function'){
             const nextSl=_suggestNextDstSlice(e.conn);
             if(nextSl)fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixDstSlice('${e.conn.id}','${nextSl}')">✂️ Dst Slice ${nextSl}</button>`;

@@ -1,12 +1,15 @@
 // ====== connections.js ======
 // ============================================================
+function _shouldSwapEndpoints(srcDir,dstDir){
+  return (srcDir!=='output'&&dstDir==='output')||(srcDir==='input'&&dstDir==='inout');
+}
 function addConnection(si,sp,di,dp,opts={}){
   if(si===di&&sp===dp&&(opts.srcSlice??null)===(opts.dstSlice??null))return null;
   // [v3 #2] Orient output -> input FIRST and keep siInst/diInst in sync before dedup & PBE learning
   let siInst=instances[si],diInst=instances[di];
   const spPort=siInst?.getPort(sp),dpPort=diInst?.getPort(dp);
   let sSlice=opts.srcSlice??null,dSlice=opts.dstSlice??null;
-  if(spPort?.direction!=='output'&&dpPort?.direction==='output'){
+  if(_shouldSwapEndpoints(spPort?.direction,dpPort?.direction)){
     [si,sp,di,dp]=[di,dp,si,sp];
     [siInst,diInst]=[diInst,siInst];
     [sSlice,dSlice]=[dSlice,sSlice];
@@ -95,9 +98,17 @@ function connectionShouldWarn(c){
   return false;
 }
 function refreshConnectionWarnings(){
-  for(const c of connections)c.warn=connectionShouldWarn(c);
+  for(const c of connections){
+    const sp=instances[c.srcInst]?.getPort(c.srcPort),dp=instances[c.dstInst]?.getPort(c.dstPort);
+    if(sp&&dp&&_shouldSwapEndpoints(sp.direction,dp.direction)){
+      [c.srcInst,c.dstInst]=[c.dstInst,c.srcInst];
+      [c.srcPort,c.dstPort]=[c.dstPort,c.srcPort];
+      [c.srcSlice,c.dstSlice]=[c.dstSlice,c.srcSlice];
+    }
+    c.warn=connectionShouldWarn(c);
+  }
 }
-function autoConnectGroup(si,sg,di,dg){
+function autoConnectGroup(si,sg,di,dg,callerNotifies=false){
   const sa=instances[si],da=instances[di];
   if(!sa||!da){logMsg(`autoConnectGroup: inst not found`);return 0;}
   const sgp=sa.portGroups.find(g=>g.name===sg),dgp=da.portGroups.find(g=>g.name===dg);
@@ -116,7 +127,7 @@ function autoConnectGroup(si,sg,di,dg){
     c=connections.length-beforeLen;
     if(c)saveSnapshot({before});
     refreshConnectionWarnings();
-    toast(`Bus: ${c} signal(s) connected`,'success');
+    if(c&&!callerNotifies)toast(`Bus: ${c} signal(s) connected`,'success');
     logMsg(`Bus connected: ${sg} ↔ ${dg} (${c} wires)`);
   }
   if(res.medium.length>0&&typeof showAutoConnectConfirmModal==='function'){
@@ -212,7 +223,7 @@ function renderPortSections(inst,dp,conn){
     const sl=p._slotSlice||null;
     if(sl){
       return connections.some(c=>(c.srcInst===inst.id&&c.srcPort===p.name&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===p.name&&(c.dstSlice===sl||!c.dstSlice)))
-        ||(inst._constSlices?.[p.name]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[p.name]||[]).some(x=>x.slice===sl)||!!inst._ties?.[p.name];
+        ||(inst._constSlices?.[p.name]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[p.name]||[]).some(x=>x.slice===sl)||!!inst._ties?.[p.name]||!!inst._exposeTop?.[p.name];
     }
     return conn.has(p.name)||!!inst._exposeTop?.[p.name]||(inst._constSlices?.[p.name]?.length>0)||(inst._sliceTopTies?.[p.name]?.length>0);
   };
@@ -580,7 +591,7 @@ function _gpFilterConns(){
     const pendingEl=bEl.querySelector('.gp-pending-info');const selEl=bEl.querySelector('.gp-sel-info');
     if(!list||!info)return;
     const filter=input?.value||'';let re=null;
-    if(filter)try{re=new RegExp(filter,'i')}catch(e){info.textContent='⚠ invalid regex';list.innerHTML='';return}
+    if(filter)try{re=new RegExp(filter,'i')}catch{info.textContent='⚠ invalid regex';list.innerHTML='';return}
     const mode=bEl.querySelector('.gp-filter-mode')?.value||'all';
     const test=(lP,rP)=>{if(!re)return true;if(mode==='src')return re.test(lP);if(mode==='dst')return re.test(rP);return re.test(lP)||re.test(rP);};
     const pendingSet=ctx._pendingDels||new Set();const checked=ctx._checked||new Set();
@@ -806,7 +817,7 @@ function _gpAutoMatch(){
     const bEl=document.getElementById('props-body');if(!bEl._gpCtx)return;
     const ctx=bEl._gpCtx;
     const pat=bEl.querySelector('.gp-ac-pattern')?.value||'';
-    let prx;try{prx=new RegExp(pat,'i')}catch(e){toast('Invalid regex','error');return}
+    let prx;try{prx=new RegExp(pat,'i')}catch{toast('Invalid regex','error');return}
     const sInst=instances[ctx.si],dInst=instances[ctx.di];
     if(!sInst||!dInst)return;
     const sGrp=sInst.portGroups.find(g=>g.name===ctx.sg),dGrp=dInst.portGroups.find(g=>g.name===ctx.dg);
@@ -881,7 +892,7 @@ function _gpRenderAC(bEl){
     const ctx=bEl._gpCtx;if(!ctx)return;
     const cands=ctx._acCands||[],checked=ctx._acChecked||new Set();
     const list=bEl.querySelector('.gp-ac-list');if(!list)return;
-    let h='',n=0;
+    let h='';
     for(const c of cands){
       h+=`<div style="padding:2px 4px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:4px;font-size:10px">
         <input type="checkbox" data-ac-id="${c.id}" ${checked.has(c.id)?'checked':''} style="flex:none;margin:0;cursor:pointer">
@@ -891,7 +902,6 @@ function _gpRenderAC(bEl){
         <span style="color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right">${escHtml(c.dn)}</span>
         <span style="width:5px;height:5px;border-radius:50%;flex:none;background:var(--port-${_portCssDir(c.dstDir)})"></span>
       </div>`;
-      n++;
     }
     list.innerHTML=h||`<div style="padding:4px;font-size:10px;color:var(--text)">no matches</div>`;
     // Bind checkbox events
@@ -1046,7 +1056,7 @@ function _ensureSvgDelegation(svg){
       if(st)_svgShowStubPeek?.(st.netKey,st.color);
     }
     const tip=_buildTip(el);
-    if(tip)_showWpTooltip(e,tip);
+    if(tip)window._showWpTooltip(e,tip);
   };
   const _onLeave=e=>{
     const el=_findTarget(e.target);if(!el)return;
@@ -1057,7 +1067,7 @@ function _ensureSvgDelegation(svg){
       const st=_svgStubMap.get(el.dataset.stubId);
       if(st)_svgHideStubPeek?.(st.netKey);
     }
-    _hideWpTooltip();
+    window._hideWpTooltip();
   };
   svg.addEventListener('mouseover',_onEnter);
   svg.addEventListener('mouseout',_onLeave);
@@ -1075,7 +1085,7 @@ function _ensureSvgDelegation(svg){
   });
   svg.addEventListener('contextmenu',e=>{
     const el=_findTarget(e.target);if(!el)return;
-    e.preventDefault();e.stopPropagation();_hideWpTooltip();
+    e.preventDefault();e.stopPropagation();window._hideWpTooltip();
     if(typeof guardReadOnly==='function'&&guardReadOnly())return;
     const cid=el.dataset.cid||el.dataset.hitCid;
     if(cid){
@@ -1301,11 +1311,11 @@ function renderAllConnections(){
   };
   const _clkRstNetKey=c=>{
     const nn=c.netName&&String(c.netName).trim()?String(c.netName).trim():'';
-    return nn?('net:'+nn):(c.srcInst+'::'+c.srcPort+(c.srcSlice||''));
+    return (nn?'net:'+nn:c.srcInst+'::'+c.srcPort)+(c.srcSlice||'')+(c.invert?'::inv':'');
   };
   const _clkRstNetLabel=c=>{
     const nn=c.netName&&String(c.netName).trim()?String(c.netName).trim():'';
-    return nn||c.srcPort||c.dstPort||'net';
+    return (c.invert?'~':'')+(nn||((c.srcPort||c.dstPort||'net')+(c.srcSlice||'')));
   };
   const _netStubColor=(netKey,isRst)=>{
     const pal=isRst?[345,18,325,36,5,305,46,355]:[195,212,175,228,162,242,185,204];
@@ -1617,9 +1627,11 @@ function renderAllConnections(){
     selConnSvg.querySelectorAll('.stub-peek-overlay').forEach(el=>el.remove());
   };
   _svgShowStubPeek=_showStubPeek;_svgHideStubPeek=_hideStubPeek;
+  const stubRows=new Map();
   const _renderNetStub=(c,isSrcEnd,netKey,label,color,isRst,fanoutConns)=>{
     const instId=isSrcEnd?c.srcInst:c.dstInst;
     const portName=isSrcEnd?c.srcPort:c.dstPort;
+    const sl=(isSrcEnd?c.srcSlice:c.dstSlice)||null;
     const wrapObj=_getOuterCollapsedWrapper(instId);
     const dom=wrapObj?document.getElementById(wrapObj.id):document.getElementById('inst-'+instId);
     if(!dom)return;
@@ -1639,7 +1651,7 @@ function renderAllConnections(){
       const filterQ=String(instObj?._portFilter||'').trim().toLowerCase();
       if(filterQ&&!portName.toLowerCase().includes(filterQ))return;
       const cache=instObj?._portOffsets;
-      const grpObj=portGroup(instId,portName);
+      const grpObj=portGroup(instId,portName,sl);
       const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
       const secCollapsed=(sec==='clk'&&instObj?._clkCollapsed&&!filterQ)||(sec==='rst'&&instObj?._rstCollapsed&&!filterQ);
       const subClkGrp=(!filterQ&&sec==='clk'&&!instObj?._clkCollapsed)?instObj?.clockGroups?.find(g=>g._collapsed&&g.portNames?.includes(portName)):null;
@@ -1655,12 +1667,14 @@ function renderAllConnections(){
           ay=_toCvY(hr.top+hr.height/2);
         }
       }else{
-        const cp=cache?.ports?.[portName];
+        const cp=(sl&&cache?.ports?.[portName+'::'+sl])||cache?.ports?.[portName];
         if(cp&&((dirSign>0&&cp.rx!=null)||(dirSign<0&&cp.lx!=null))){
           ax=instObj.x+(dirSign>0?cp.rx:cp.lx);
           ay=instObj.y+(dirSign>0?cp.ry:cp.ly);
         }else{
-          const dot=dom.querySelector(`[data-port="${CSS.escape(portName)}"]${side}`);
+          const selector='[data-port="'+CSS.escape(portName)+'"]'+side;
+          const dot=(sl&&dom.querySelector(selector+'[data-slice="'+CSS.escape(sl)+'"]'))||
+            dom.querySelector(selector+(sl?':not([data-slice])':''));
           const r=dot?dot.getBoundingClientRect():null;
           if(!dot||(r.width===0&&r.height===0)){
             if(!secCollapsed&&!subClkGrp&&!subRstGrp)return;
@@ -1689,22 +1703,26 @@ function renderAllConnections(){
         }
       }
     }
+    const anchorKey=[instId,dirSign,Math.round(ax),Math.round(ay)].join('::');
+    const row=stubRows.get(anchorKey)||0;
+    stubRows.set(anchorKey,row+1);
+    const labelY=ay+row*19;
     const stubLen=18;
     const x2=ax+dirSign*stubLen;
-    const shortLbl=label.length>15?label.slice(0,14)+'…':label;
+    const shortLbl=label.length>15?label.slice(0,7)+'…'+label.slice(-7):label;
     const isWarn=!!c.warn;
     const drawColor=isWarn?'var(--danger)':color;
     const pillTxt=(isWarn?'⚠ ':'')+(isRst?'🔄 ':'⏱ ')+shortLbl;
     const pillW=Math.max(48,Math.min(156,shortLbl.length*6.4+(isWarn?36:26)));
     const pillH=17;
     const pillX=dirSign>0?x2:(x2-pillW);
-    const pillY=ay-pillH/2;
+    const pillY=labelY-pillH/2;
     const g=document.createElementNS('http://www.w3.org/2000/svg','g');
     g.classList.add('net-stub-group');
     g.setAttribute('data-net-key',netKey);
     g.style.color=drawColor;
     const ln=document.createElementNS('http://www.w3.org/2000/svg','line');
-    ln.setAttribute('x1',ax);ln.setAttribute('y1',ay);ln.setAttribute('x2',x2);ln.setAttribute('y2',ay);
+    ln.setAttribute('x1',ax);ln.setAttribute('y1',ay);ln.setAttribute('x2',x2);ln.setAttribute('y2',labelY);
     ln.setAttribute('stroke',drawColor);ln.setAttribute('stroke-width','2');
     const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
     rect.classList.add('net-stub-pill');
@@ -1715,7 +1733,7 @@ function renderAllConnections(){
     rect.setAttribute('stroke',drawColor);rect.setAttribute('stroke-width',isWarn?'1.8':'1.3');
     const txt=document.createElementNS('http://www.w3.org/2000/svg','text');
     txt.classList.add('net-stub-text');
-    txt.setAttribute('x',pillX+pillW/2);txt.setAttribute('y',ay+3.5);
+    txt.setAttribute('x',pillX+pillW/2);txt.setAttribute('y',labelY+3.5);
     txt.setAttribute('text-anchor','middle');
     txt.setAttribute('fill',drawColor);
     txt.textContent=pillTxt;
@@ -1750,7 +1768,7 @@ function renderAllConnections(){
       if(!(sWrap&&dWrap&&sWrap.id===dWrap.id)){
         const srcStubKey=sWrap?('wrap:'+sWrap.id+'::'+nk):(c.srcInst+'::'+c.srcPort+'::'+nk);
         if(!drawnSrcStubs.has(srcStubKey)){drawnSrcStubs.add(srcStubKey);_renderNetStub(c,true,nk,lbl,col,isRst,fanout);}
-        const dstStubKey=dWrap?('wrap:'+dWrap.id+'::'+nk):(c.dstInst+'::'+c.dstPort+'::'+nk);
+        const dstStubKey=dWrap?('wrap:'+dWrap.id+'::'+nk):(c.dstInst+'::'+c.dstPort+'::'+(c.dstSlice||'')+'::'+nk);
         if(!drawnDstStubs.has(dstStubKey)){drawnDstStubs.add(dstStubKey);_renderNetStub(c,false,nk,lbl,col,isRst,fanout);}
       }
       // Only draw full curve if this clk/rst net is explicitly selected or has a warning
@@ -1758,7 +1776,7 @@ function renderAllConnections(){
     }
     const geom=_computeWireGeom(c);
     if(!geom)continue;
-    const {sx,sy,ex,ey,dStr,dDir}=geom;
+    const {ex,ey,dStr,dDir}=geom;
     _svgConnMap.set(c.id,c);
     const path=document.createElementNS('http://www.w3.org/2000/svg','path');
     path.setAttribute('d',dStr);
@@ -1879,7 +1897,7 @@ function selectConnection(cid,shiftDelete){
     const _findDot=(dom,portNm,sl)=>{
       if(!dom)return null;
       if(sl){const exact=dom.querySelector(`.port-dot[data-port="${CSS.escape(portNm)}"][data-slice="${CSS.escape(sl)}"]`);if(exact)return exact;}
-      return dom.querySelector('.port-dot[data-port="'+CSS.escape(portNm)+'"]');
+      return dom.querySelector('.port-dot[data-port="'+CSS.escape(portNm)+'"]'+(sl?':not([data-slice])':''));
     };
     const srcEl=_findDot(srcDom,c.srcPort,c.srcSlice);if(srcEl){const slot=srcEl.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}
     const dstEl=_findDot(dstDom,c.dstPort,c.dstSlice);if(dstEl){const slot=dstEl.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');}

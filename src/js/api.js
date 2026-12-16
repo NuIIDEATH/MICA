@@ -166,29 +166,27 @@
     if(!Array.isArray(files)||files.length===0)return {ok:false,error:'files must be a non-empty array of { name, content }'};
     const rollback=captureState({includeParser:true});
     const loadedFiles=[];
-    const _fileOrder=(nm,txt)=>{
-      if(typeof _micaFileOrder==='function')return _micaFileOrder(nm,txt);
-      if(/\.(?:vh|svh|h)$/i.test(nm))return 0;
-      if(/\.json$/i.test(nm))return 4;
-      const s=String(txt||'');
-      const hasDef=/^[ \t]*`define\b/m.test(s)||/^[ \t]*package\s+\w+/m.test(s);
-      const hasIf=/^[ \t]*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
-      const hasMod=/^[ \t]*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
-      if(hasDef&&!hasMod&&!hasIf)return 1;
-      if(hasIf&&!hasMod)return 2;
-      return 3;
-    };
-    const orderedFiles=[...files].sort((a,b)=>_fileOrder(String(a?.name||''),a?.content)-_fileOrder(String(b?.name||''),b?.content));
+    const orderedFiles=_orderRtlEntries(files,f=>String(f?.name||''),f=>f?.content);
     parser._lastReloadDiffs=[];
     const prevMissingSet=new Set(parser.missingIncludes||[]);
     parser._reloadOpts={silent:true,autoRebind:!!opts?.autoRebind};
     try{
+      const reparsed=new Set();
       if(opts.defines!==undefined&&String(opts.defines)!==confDefines){
         confDefines=String(opts.defines);
         parser.setDefines(confDefines);
         if(Object.keys(parser.sourceFiles).length){
-          parser.reparseAllSources(confDefines);
-          autoGroupAll(true,{deferRender:true});
+          // Merge the incoming RTL before parsing so dependent files see the new headers.
+          for(const file of orderedFiles){
+            const name=String(file?.name||'').trim();
+            if(!name||/\.json$/i.test(name))continue;
+            parser.sourceFiles[name]=typeof file.content==='string'?file.content:'';
+            reparsed.add(name);
+          }
+          const previous=new Map(Object.values(instances).map(inst=>[inst.id,_computePortSignature(inst.ports)]));
+          parser.reparseAllSources(confDefines,{names:reparsed,headerOnly:opts.headerOnly});
+          const changed=new Set(Object.values(instances).filter(inst=>previous.get(inst.id)!==_computePortSignature(inst.ports)).map(inst=>inst.id));
+          if(changed.size)autoGroupAll(true,{deferRender:true,instanceIds:changed});
         }
       }
       for(const f of orderedFiles){
@@ -198,7 +196,7 @@
         if(/\.json$/i.test(name)){
           const data=JSON.parse(content);
           loadWrapJsonObject(data,name);
-        }else{
+        }else if(!reparsed.has(name)){
           parser.parseFile(name,content,{headerOnly:!!opts?.headerOnly,deferBackfill:true,deferRefresh:true});
         }
         loadedFiles.push(name);
@@ -515,6 +513,19 @@
     }
     return modParams;
   }
+  function _wrapperRenameKeys(w){
+    const boundary=typeof computeWrapperBoundaryPorts==='function'?computeWrapperBoundaryPorts(w):[];
+    const validAuto=new Set(boundary.map(b=>b.autoName));
+    const refToAuto=new Map();
+    for(const b of boundary){
+      for(const c of (b.conns||[])){
+        const si=instances[c.srcInst],di=instances[c.dstInst];
+        if(si)refToAuto.set(`${si.instanceName}.${c.srcPort}`,b.autoName);
+        if(di)refToAuto.set(`${di.instanceName}.${c.dstPort}`,b.autoName);
+      }
+    }
+    return {validAuto,resolve:k=>validAuto.has(k)?k:(refToAuto.get(k)||k)};
+  }
   function _apply(ops,opts={}){
     if(_isReadOnly())return {ok:false,error:RO_ERR};
     if(!Array.isArray(ops))return {ok:false,error:'ops must be an array'};
@@ -568,7 +579,7 @@
       return '';
     };
     const _wasSyncedOp=(instId,ak)=>syncedOpsInBatch.has(`${instId}::${ak}`);
-    let applied=0;
+    let applied=0,fitAfterLayout=false,confDirty=false;
     const original=dryRun?{instances,connections,wrappers,multiSelected,selectedWrapper}:null;
     try{
       if(dryRun){
@@ -579,6 +590,9 @@
       for(let i=0;i<ops.length;i++){
         const op=ops[i];
         if(!op||typeof op!=='object'||!op.op)throw new Error(`Op[${i}] missing "op" field`);
+        if((op.op==='expand_interface'||op.op==='expand_struct')&&op.name!=null&&String(op.name).trim()&&!_SV_ID_RE.test(String(op.name).trim())){
+          throw new Error('Invalid SV module name: '+op.name);
+        }
         switch(op.op){
           case 'instantiate':{
             const mod=_findModuleByName(op.module);
@@ -643,7 +657,7 @@
             const normSrcSl=op.srcSlice?String(op.srcSlice).trim():null;
             const normDstSl=op.dstSlice?String(op.dstSlice).trim():null;
             if(si.id===di.id&&s.memberName===d.memberName&&normSrcSl===normDstSl)throw new Error(`Cannot connect port to itself: ${op.src}`);
-            const _checkSlice=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
+            const _checkSlice=slice=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(slice):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(slice));
             if(op.srcSlice&&!_checkSlice(op.srcSlice))throw new Error(`Invalid srcSlice: ${op.srcSlice}`);
             if(op.dstSlice&&!_checkSlice(op.dstSlice))throw new Error(`Invalid dstSlice: ${op.dstSlice}`);
             const existingConn=connections.find(c=>
@@ -926,9 +940,9 @@
             if(typeof confCustomProto!=='undefined')confCustomProto=merged;
             grouper.addCustomProtocols(merged);
             if(op.regroup!==false&&typeof autoGroupAll==='function'){
-              autoGroupAll(true);
+              autoGroupAll(true,{deferRender:true});
             }
-            if(!dryRun&&typeof _saveConf==='function')_saveConf();
+            confDirty=true;
             logs.push(`Registered custom protocol(s): ${names.join(', ')}`);
             break;
           }
@@ -1100,6 +1114,10 @@
             const targetKind=String(op.targetKind||'port').trim().toLowerCase();
             if(!['port','clk','rst'].includes(targetKind))throw new Error(`Invalid targetKind "${targetKind}" (expected port, clk, or rst)`);
             const inst=_findInstanceByName(op.instance);
+            if(targetKind==='port'&&['rename','add_ports','delete'].includes(action)&&
+               inst.portGroups.find(g=>g.name===String(op.group||'').trim())?.slotMeta){
+              throw new Error('Cannot edit a single virtual slot; call merge_slots first');
+            }
             const validPortSet=new Set((inst.ports||[]).map(p=>p.name));
             const removeFromBuckets=pn=>{
               for(const g of inst.portGroups||[]){
@@ -1351,6 +1369,7 @@
                 if(_wasSyncedOp(inst.id,ak)&&(inst.portGroups||[]).some(x=>x.slotMeta?.parentGroup===gName)){logs.push(`Idempotent no-op: ${inst.instanceName}.${gName} already split via sibling sync`);break;}
                 throw new Error(`Port group not found: ${inst.instanceName}.${gName}`);
               }
+              if(inst.portGroups[gIdx].slotMeta)throw new Error('Group "'+gName+'" is already split into virtual slots; call merge_slots first');
               if(!Number.isInteger(N)||N<2)throw new Error('group_op(split_slots) requires integer slotCount >= 2');
               const res=grouper.splitGroupIntoSlots(inst.portGroups[gIdx],inst.ports,inst.getEvalParams(),{slotCount:N,order,slotCountParam:op.slotCountParam||null,origin:'user',locked:true});
               if(!res)throw new Error(`Cannot split ${inst.instanceName}.${gName} into ${N} slots`);
@@ -1492,7 +1511,7 @@
                 if(wired.has(pn)||hasSlice||inst._exposeTop?.[pn])continue;
                 const p=inst.getPort(pn);if(!p)continue;
                 let topNm=pfx?(pfx+pn):(typeof _allocUniqueTopName==='function'?_allocUniqueTopName(inst,p,usedTop):(typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${pn}`));
-                if(pfx)topNm=_allocUniqueTopName(inst,p,usedTop,topNm);
+                if(pfx&&typeof _allocUniqueTopName==='function')topNm=_allocUniqueTopName(inst,p,usedTop,topNm);
                 inst._ties[pn]='top:'+topNm;
                 inst._tiesKind[pn]='T';
                 cnt++;
@@ -1625,21 +1644,12 @@
             }
             if(op.portRenames&&typeof op.portRenames==='object'){
               // [v3.7 P2-02] Accept both autoName (w_inst_port) and inst.port keys; warn on unmatched keys
-              const boundary=typeof computeWrapperBoundaryPorts==='function'?computeWrapperBoundaryPorts(w):[];
-              const validAuto=new Set(boundary.map(b=>b.autoName));
-              const refToAuto=new Map();
-              for(const b of boundary){
-                for(const c of (b.conns||[])){
-                  const si=instances[c.srcInst],di=instances[c.dstInst];
-                  if(si)refToAuto.set(`${si.instanceName}.${c.srcPort}`,b.autoName);
-                  if(di)refToAuto.set(`${di.instanceName}.${c.dstPort}`,b.autoName);
-                }
-              }
+              const {validAuto,resolve}=_wrapperRenameKeys(w);
               const unmatched=[];
               if(!w.portRenames)w.portRenames={};
               for(const [k,v] of Object.entries(op.portRenames)){
-                const mappedKey=validAuto.has(k)?k:(refToAuto.get(k)||k);
-                if(boundary.length>0&&!validAuto.has(mappedKey))unmatched.push(k);
+                const mappedKey=resolve(k);
+                if(!validAuto.has(mappedKey))unmatched.push(k);
                 const cleanV=v===null||v===undefined?'':String(v).trim();
                 if(cleanV&&typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(cleanV))throw new Error(`Invalid SV port rename identifier: "${cleanV}"`);
                 if(!cleanV||cleanV===mappedKey)delete w.portRenames[mappedKey];
@@ -1667,6 +1677,7 @@
             const inst=_findInstanceByName(t.instName);
             const port=inst.getPort(t.memberName);
             if(!port)throw new Error(`Port not found: ${op.target}`);
+            if(parser.getStruct?.(port.type)?.hasUnsupportedFields)throw new Error('Cannot expand struct with unsupported fields: '+port.type);
             if(typeof _expandStructPortToUserMod!=='function')throw new Error('expand_struct helper not available');
             const created=_expandStructPortToUserMod(inst.id,port.name,inst.x+260,inst.y,{skipSnapshot:true,name:op.name});
             if(!created)throw new Error(`Failed to expand struct port ${op.target} (not a known packed struct)`);
@@ -1937,9 +1948,19 @@
               h:Math.max(140,maxY-minY+74),
               instances:instIds,
               collapsed:!!op.collapsed,
-              portRenames:cleanRenames,
+              portRenames:{},
               params:wParams,
             };
+            if(Object.keys(cleanRenames).length){
+              const {validAuto,resolve}=_wrapperRenameKeys(w);
+              const unmatched=[];
+              for(const [key,value] of Object.entries(cleanRenames)){
+                const mappedKey=resolve(key);
+                if(!validAuto.has(mappedKey))unmatched.push(key);
+                w.portRenames[mappedKey]=value;
+              }
+              if(unmatched.length)opResults.push({index:i,op:'wrap',wrapper:w.instanceName,warnings:['portRenames key(s) did not match current boundary ports: '+unmatched.join(', ')]});
+            }
             const boundaryError=_boundaryNameError(w);
             if(boundaryError)throw new Error(boundaryError);
             wrappers.push(w);
@@ -1991,7 +2012,7 @@
                 for(const inst of Object.values(instances))inst.invalidateMeta?.();
               }
             }
-            if(!dryRun&&typeof _saveConf==='function')_saveConf();
+            confDirty=true;
             logs.push(`Updated top config (${confTopName})`);
             break;
           }
@@ -2003,9 +2024,6 @@
               logs.push(`Skipped layout: scope has only 1 instance ("${op.scope[0]}"); pass 2+ instances or omit scope for full layout`);
               break;
             }
-            if(!dryRun){
-              if(typeof renderAllInstances==='function')renderAllInstances();
-            }
             const prevSelId=selectedId,prevMulti=new Set(multiSelected),prevSelWrap=selectedWrapper;
             if(Array.isArray(op.scope)&&op.scope.length>=2){
               const scopeObjs=op.scope.map(nm=>_findInstanceByName(nm));
@@ -2014,7 +2032,7 @@
             }else{
               selectedId=null;selectedWrapper=null;multiSelected=new Set();
             }
-            if(typeof autoLayoutCanvas==='function')autoLayoutCanvas({skipSnapshot:true,deferRender:dryRun,silent:dryRun});
+            if(typeof autoLayoutCanvas==='function')fitAfterLayout=autoLayoutCanvas({skipSnapshot:true,deferRender:true,silent:dryRun})===true;
             selectedId=prevSelId;multiSelected=prevMulti;selectedWrapper=prevSelWrap;
             logs.push(`Ran layered layout (${confLayoutDir}, ${confLayoutDensity})`);
             break;
@@ -2064,6 +2082,7 @@
       if(typeof updateUndoButtons==='function')updateUndoButtons();
       if(typeof refreshModuleList==='function')refreshModuleList();
       if(typeof renderAllInstances==='function')renderAllInstances();
+      if(fitAfterLayout&&typeof _fitView==='function'&&typeof canvasWrap!=='undefined')_fitView();
       if(typeof updateProps==='function')updateProps();
       if(typeof renderOutline==='function')renderOutline();
       if(typeof scanErrors==='function')scanErrors();
@@ -2082,6 +2101,7 @@
         resolvedErrors,
       };
       if(opResults.length)resObj.opResults=opResults;
+      if(confDirty&&typeof _saveConf==='function')_saveConf();
       return resObj;
     }catch(err){
       restoreAll();
@@ -2196,12 +2216,13 @@
         selectedId=null;selectedConnId=null;selectedWrapper=null;
         if(typeof multiSelected!=='undefined')multiSelected.clear();
         undoStack=[];redoStack=[];_isDirty=false;
-        _cancelAutoSave(true);
+        if(typeof _cancelAutoSave==='function')_cancelAutoSave(true);
         for(const k of Object.keys(parser.modules||{})){
           if(k.startsWith('__user__::'))delete parser.modules[k];
         }
         if(typeof userModuleIdx!=='undefined')userModuleIdx=0;
         if(opts.clearFiles){
+          if(typeof selModKeys!=='undefined')selModKeys.clear();
           parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};
           if(parser.userDefines)parser.userDefines={};
           if(typeof confDefines!=='undefined')confDefines='';
@@ -2210,7 +2231,7 @@
           if(parser.unitParams)parser.unitParams={};
           if(parser.fileUnitParams)parser.fileUnitParams={};
           if(parser.fileUnitImports)parser.fileUnitImports={};
-          parser._unitParamFiles={};parser.fileMissingIncludes={};parser.externalRefs=[];parser.clearBatch();
+          parser._unitParamFiles={};parser.fileMissingIncludes={};parser.externalRefs=[];parser.externalPackageFiles={};parser.clearBatch();
           if(parser.missingIncludes)parser.missingIncludes=[];
           if(parser.parseWarnings)parser.parseWarnings=[];
           if(parser.fileIncludes)parser.fileIncludes={};
@@ -2218,9 +2239,10 @@
         }
         if(typeof updateUndoButtons==='function')updateUndoButtons();
         if(typeof refreshModuleList==='function')refreshModuleList();
-        if(typeof renderWrappers==='function')renderWrappers();
+        if(typeof updateBottomSource==='function')updateBottomSource();
         if(typeof renderAllInstances==='function')renderAllInstances();
-        if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+        if(typeof renderOutline==='function')renderOutline();
+        if(typeof renderTopPorts==='function')renderTopPorts();
         if(typeof updateProps==='function')updateProps();
         if(typeof scanErrors==='function')scanErrors();
         return {ok:true,action:'reset',clearFiles:!!opts.clearFiles};
@@ -2277,7 +2299,7 @@
   // ============================================================
   if(typeof window==='undefined'||typeof location==='undefined'||typeof EventSource==='undefined')return;
   let token='';
-  try{token=new URLSearchParams(location.search||'').get('mcp_token')||'';}catch(_){return;}
+  try{token=new URLSearchParams(location.search||'').get('mcp_token')||'';}catch{return;}
   if(!token)return;
 
   let badge=null;
@@ -2309,7 +2331,7 @@
   es.addEventListener('superseded',()=>{es.close();setBadge('superseded');});
   es.onmessage=async(ev)=>{
     let msg;
-    try{msg=JSON.parse(ev.data);}catch(_){return;}
+    try{msg=JSON.parse(ev.data);}catch{return;}
     const {id,method,params}=msg||{};
     if(!id||!method)return;
     let reply;
@@ -2337,6 +2359,6 @@
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify(reply),
       });
-    }catch(_){}
+    }catch{}
   };
 })();

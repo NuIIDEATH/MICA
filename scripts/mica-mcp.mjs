@@ -102,7 +102,7 @@ const RTL_EXTS = new Set(['.v', '.sv', '.vh', '.svh', '.h', '.json']);
 
 const _safeRealpathSync = d => {
   if (!d) return '';
-  try { return fsSync.realpathSync(d); } catch (_) { return d; }
+  try { return fsSync.realpathSync(d); } catch { return d; }
 };
 const realWorkspaceRoot = _safeRealpathSync(workspaceRoot);
 const realRoRoots = roRoots.map(_safeRealpathSync);
@@ -121,7 +121,7 @@ async function _resolveRealPathForWrite(resolved, depth = 0) {
     try {
       const realAnc = await fs.realpath(cur);
       return tail.length ? path.join(realAnc, ...tail.reverse()) : realAnc;
-    } catch (_) {
+    } catch {
       try {
         const lst = await fs.lstat(cur);
         if (lst.isSymbolicLink()) {
@@ -130,7 +130,7 @@ async function _resolveRealPathForWrite(resolved, depth = 0) {
           const nextFull = tail.length ? path.join(nextAbs, ...tail.reverse()) : nextAbs;
           return await _resolveRealPathForWrite(nextFull, depth + 1);
         }
-      } catch (_) {}
+      } catch {}
       const parent = path.dirname(cur);
       if (parent === cur) return resolved;
       tail.push(path.basename(cur));
@@ -419,7 +419,7 @@ async function resolveMissingIncludesFromDisk(resolvedFiles, incDirs) {
     const abs = queue.shift();
     if (/\.json$/i.test(abs)) continue;
     let txt = '';
-    try { txt = await fs.readFile(abs, 'utf8'); } catch (_) { continue; }
+    try { txt = await fs.readFile(abs, 'utf8'); } catch { continue; }
     txt = txt.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
     const searchDirs = [path.dirname(abs), ...incDirs, ...loadedIncDirs];
     let m;
@@ -444,7 +444,7 @@ async function resolveMissingIncludesFromDisk(resolvedFiles, incDirs) {
             resolvedHit = true;
             break;
           }
-        } catch (_) {}
+        } catch {}
       }
       if (!resolvedHit) {
         const incBase = inc.split('/').pop();
@@ -466,7 +466,7 @@ async function resolveMissingIncludesFromDisk(resolvedFiles, incDirs) {
 function notifyConnected() {
   while (connectWaiters.length) {
     const fn = connectWaiters.shift();
-    try { fn(); } catch (_) {}
+    try { fn(); } catch {}
   }
 }
 
@@ -483,7 +483,7 @@ function waitForBrowser(timeoutMs = 15000) {
   });
 }
 
-function callBrowser(method, params = {}, timeoutMs = 30000) {
+function callBrowser(method, params = {}, timeoutMs = ['loadFiles', 'exportArtifacts', 'workspace'].includes(method) ? 180000 : 30000) {
   if (!activeSse) {
     return Promise.reject(new Error(`No MICA browser connected. Open ${bridgeUrl} in your browser first.`));
   }
@@ -539,7 +539,7 @@ const server = http.createServer(async (req, res) => {
     let pathname;
     try {
       pathname = decodeURIComponent(url.pathname);
-    } catch (_) {
+    } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad Request');
       return;
     }
@@ -551,7 +551,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (activeSse) {
-        try { activeSse.write('event: superseded\ndata: {}\n\n'); activeSse.end(); } catch (_) {}
+        try { activeSse.write('event: superseded\ndata: {}\n\n'); activeSse.end(); } catch {}
         for (const [id, entry] of pendingRpcs.entries()) {
           clearTimeout(entry.timer);
           pendingRpcs.delete(id);
@@ -568,7 +568,7 @@ const server = http.createServer(async (req, res) => {
       if (keepAliveTimer) clearInterval(keepAliveTimer);
       keepAliveTimer = setInterval(() => {
         if (activeSse) {
-          try { activeSse.write(': ping\n\n'); } catch (_) {}
+          try { activeSse.write(': ping\n\n'); } catch {}
         }
       }, 20000);
       notifyConnected();
@@ -610,7 +610,7 @@ const server = http.createServer(async (req, res) => {
     if (!useSrc) {
       let found = false;
       for (const cand of [distHtmlPath, siblingHtmlPath, rootHtmlPath]) {
-        try { await fs.access(cand); resolvedHtmlPath = cand; found = true; break; } catch (_) {}
+        try { await fs.access(cand); resolvedHtmlPath = cand; found = true; break; } catch {}
       }
       if (!found) useSrc = true;
     }
@@ -817,7 +817,9 @@ async function executeTool(name, args = {}) {
     if (args.filelist) rawPaths.unshift(args.filelist);
     if (rawPaths.length === 0) return { ok: false, error: 'Provide non-empty paths[] or filelist' };
     const prevIncDirs = new Set(loadedIncDirs);
-    const _restoreIncDirs = () => {
+    const newlyMapped = [];
+    const _rollbackLoad = () => {
+      for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
       loadedIncDirs.clear();
       for (const d of prevIncDirs) loadedIncDirs.add(d);
     };
@@ -840,7 +842,7 @@ async function executeTool(name, args = {}) {
       const abs = await resolveSafeFilePath(p, { forWrite: false });
       const ext = path.extname(abs).toLowerCase();
       if (!ALLOWED_EXTS.has(ext)) {
-        _restoreIncDirs();
+        _rollbackLoad();
         return { ok: false, error: `Unsupported file extension "${ext}" for "${p}"` };
       }
       if (ext === '.f') {
@@ -856,7 +858,7 @@ async function executeTool(name, args = {}) {
       }
     }
     if (missingEnvAll.length > 0) {
-      _restoreIncDirs();
+      _rollbackLoad();
       return {
         ok: false,
         error: 'Unresolved environment variables in filelist',
@@ -868,7 +870,7 @@ async function executeTool(name, args = {}) {
     const extraIncFiles = await resolveMissingIncludesFromDisk(resolvedList, [...loadedIncDirs]);
     for (const ef of extraIncFiles) if (!resolvedList.includes(ef)) resolvedList.unshift(ef);
     if (resolvedList.length === 0) {
-      _restoreIncDirs();
+      _rollbackLoad();
       return { ok: false, error: 'No RTL files found in paths / filelist' };
     }
     // Parse filelist defines and sources in one undoable engine transaction.
@@ -885,7 +887,6 @@ async function executeTool(name, args = {}) {
       batchBaseCounts.set(b, (batchBaseCounts.get(b) || 0) + 1);
     }
     const files = [];
-    const newlyMapped = [];
     for (const abs of resolvedList) {
       let displayName = loadedPathMap.get(abs);
       if (!displayName) {
@@ -910,22 +911,14 @@ async function executeTool(name, args = {}) {
       const content = await fs.readFile(abs, 'utf8');
       files.push({ name: displayName, content });
     }
-    let res;
-    try {
-      res = await callEngine('loadFiles', {
-        files, defines,
-        autoRebind: !!args.autoRebind,
-        topOnly: !!args.topOnly,
-        headerOnly: !!args.headerOnly,
-      });
-    } catch (err) {
-      for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
-      _restoreIncDirs();
-      throw err;
-    }
+    const res = await callEngine('loadFiles', {
+      files, defines,
+      autoRebind: !!args.autoRebind,
+      topOnly: !!args.topOnly,
+      headerOnly: !!args.headerOnly,
+    });
     if (!res?.ok) {
-      for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
-      _restoreIncDirs();
+      _rollbackLoad();
       return res;
     }
     if (flIncDirs.length > 0 || flDefines.length > 0 || flWarnings.length > 0) {
@@ -938,7 +931,7 @@ async function executeTool(name, args = {}) {
     }
     return res;
     } catch (err) {
-      _restoreIncDirs();
+      _rollbackLoad();
       throw err;
     }
   }
@@ -1162,6 +1155,14 @@ async function executeTool(name, args = {}) {
       const raw = await fs.readFile(abs, 'utf8');
       const data = JSON.parse(raw);
       // [micas #2] Recover external RTL sourceFiles & disk path mappings from lightweight sourceFileRefs
+      const resolveWorkspacePath = async (ref, resolve = resolveSafeFilePath) => {
+        try {
+          return await resolve(ref);
+        } catch (err) {
+          if (path.isAbsolute(ref) || err.code !== 'ENOENT') throw err;
+          return resolve(path.resolve(path.dirname(abs), ref));
+        }
+      };
       const restoredMap = new Map();
       const missingSourceFileRefs = [];
       if (Array.isArray(data.sourceFileRefs) && data.sourceFileRefs.length > 0) {
@@ -1171,18 +1172,12 @@ async function executeTool(name, args = {}) {
           const refPath = typeof ref === 'string' ? ref : String(ref?.path || ref?.name || '').trim();
           if (!dispName || !refPath) continue;
           try {
-            let safeAbs;
-            try {
-              safeAbs = await resolveSafeFilePath(refPath);
-            } catch (err) {
-              if (path.isAbsolute(refPath) || err.code !== 'ENOENT') throw err;
-              safeAbs = await resolveSafeFilePath(path.resolve(path.dirname(abs), refPath));
-            }
+            const safeAbs = await resolveWorkspacePath(refPath);
             restoredMap.set(dispName, safeAbs);
             if (!Object.prototype.hasOwnProperty.call(data.sourceFiles, dispName) || !data.sourceFiles[dispName]) {
               data.sourceFiles[dispName] = await fs.readFile(safeAbs, 'utf8');
             }
-          } catch (_) {
+          } catch {
             if (!Object.prototype.hasOwnProperty.call(data.sourceFiles, dispName) || !data.sourceFiles[dispName]) {
               missingSourceFileRefs.push(refPath);
             }
@@ -1193,9 +1188,9 @@ async function executeTool(name, args = {}) {
         for (const [dispName, refPath] of Object.entries(data.sourceFilePaths)) {
           if (!dispName || !refPath || restoredMap.has(dispName)) continue;
           try {
-            const safeAbs = await resolveSafeFilePath(String(refPath), { forWrite: false });
+            const safeAbs = await resolveWorkspacePath(String(refPath));
             restoredMap.set(dispName, safeAbs);
-          } catch (_) {
+          } catch {
             // Ignore moved/out-of-sandbox paths when embedded sourceFiles already exist
           }
         }
@@ -1214,9 +1209,9 @@ async function executeTool(name, args = {}) {
           for (const rawDir of data.incDirs) {
             if (!rawDir) continue;
             try {
-              const safeDir = await resolveSafeDirPath(String(rawDir));
+              const safeDir = await resolveWorkspacePath(String(rawDir), resolveSafeDirPath);
               loadedIncDirs.add(safeDir);
-            } catch (_) {
+            } catch {
               // Skip non-existent or out-of-sandbox incDirs safely
             }
           }
@@ -1364,7 +1359,7 @@ function openDefaultBrowser(url) {
     } else {
       // [v3.7 4.2] Linux NFS + VNC compatible: prefer Firefox with /tmp profile & software GL to avoid NFS locks
       let hasFirefox = false;
-      try { execFileSync('which', ['firefox'], { stdio: 'ignore' }); hasFirefox = true; } catch (_) {}
+      try { execFileSync('which', ['firefox'], { stdio: 'ignore' }); hasFirefox = true; } catch {}
       if (hasFirefox) {
         const tmpProf = path.join(os.tmpdir(), `mica-ff-profile-${process.pid}`);
         fsSync.mkdirSync(tmpProf, { recursive: true });
@@ -1390,7 +1385,7 @@ async function launchHeadless(url) {
   let pw;
   try {
     pw = await import('@playwright/test');
-  } catch (_) {
+  } catch {
     pw = await import('playwright');
   }
   headlessBrowser = await pw.chromium.launch({
@@ -1414,18 +1409,18 @@ async function shutdown() {
     entry.reject(new Error('MCP server shutting down'));
   }
   pendingRpcs.clear();
-  if (activeSse) { try { activeSse.end(); } catch (_) {} activeSse = null; }
+  if (activeSse) { try { activeSse.end(); } catch {} activeSse = null; }
   if (headlessBrowser) {
-    try { await headlessBrowser.close(); } catch (_) {}
+    try { await headlessBrowser.close(); } catch {}
     headlessBrowser = null;
   }
   if (serverListening) {
     server.closeAllConnections?.();
-    await new Promise(resolve => server.close(() => resolve()));
+    await new Promise(resolve => { server.close(() => resolve()); });
     serverListening = false;
   }
   for (const dir of tempProfileDirs.splice(0)) {
-    try { await fs.rm(dir, { recursive: true, force: true }); } catch (_) {}
+    try { await fs.rm(dir, { recursive: true, force: true }); } catch {}
   }
 }
 

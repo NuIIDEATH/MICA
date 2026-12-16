@@ -20,6 +20,10 @@ function _builtinTypeBits(raw){
   const clean=String(raw).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
   return _SV_BUILTIN_INT_BITS[clean]||null;
 }
+function _hasMultiBitElement(port){
+  return !!port?.type&&(_builtinTypeBits(port.type)>1||
+    (typeof parser!=='undefined'&&parser.getStruct?.(port.type)?.totalBits>1));
+}
 function _normalizePortType(raw){
   const nt=String(raw||'').replace(_SV_NET_TYPE_KW_RE,' ').replace(/\s+/g,' ').trim();
   if(!nt)return '';
@@ -65,7 +69,6 @@ function _drainReloadDiffQueue(){
     if(typeof onFinalize==='function')onFinalize(rmap);
     if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
     if(typeof renderAllInstances==='function')renderAllInstances();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
     if(typeof updateProps==='function')updateProps();
     if(typeof scanErrors==='function')scanErrors();
     if(reboundCnt>0)toast(`Re-bound ${reboundCnt} renamed port(s) on ${modName}`,'success');
@@ -204,20 +207,47 @@ function _isValidSliceExpr(str){
   }
   return s.slice(pos).trim()==='';
 }
-function _micaFileOrder(nm,txt){
+function _micaFileOrder(nm,txt,preStripped=false){
   if(/\.(?:svh|vh|h)$/i.test(nm))return 0;
-  if(/\.json$/i.test(nm))return 4;
+  if(/\.json$/i.test(nm))return 5;
   const raw=String(txt||'');
-  const s=(typeof parser!=='undefined'&&typeof parser._stripCommentsPreserve==='function')
+  const s=preStripped?raw:(typeof parser!=='undefined'&&typeof parser._stripCommentsPreserve==='function')
     ?parser._stripCommentsPreserve(raw)
     :raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>(m[0]==='"'?m:' '));
   // Keep leading whitespace on one line: comment masking can leave megabytes
   // of blank lines, where multiline ^\s* would repeatedly scan the suffix.
   const hasMod=/^[ \t]*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
   const hasIf=/^[ \t]*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
-  if(!hasMod&&!hasIf&&(/^[ \t]*`define\b/m.test(s)||/^[ \t]*package\s+(?:(?:automatic|static)\s+)?\w+/m.test(s)||/^[ \t]*(?:parameter|localparam)\b/m.test(s)))return 1;
-  if(!hasMod&&hasIf)return 2;
-  return 3;
+  if(hasMod)return 4;
+  if(hasIf)return 3;
+  return /^[ \t]*package\s+(?:(?:automatic|static)\s+)?\w+/m.test(s)?2:1;
+}
+// Stable file-kind ordering is a fallback. Explicit dependencies take priority
+// even for mixed package/module files and $unit declarations importing a package.
+function _orderRtlEntries(entries,getName=e=>e[0],getText=e=>e[1]){
+  const packages=new Map(),macros=new Map();
+  const nodes=entries.map(entry=>{
+    const file=getName(entry),text=String(getText(entry)||'');
+    if(/\.json$/i.test(file))return {entry,rank:5,deps:[]};
+    const clean=parser._stripCommentsPreserve(text).replace(/"(?:\\.|[^"\\])*"/g,' ');
+    const rank=_micaFileOrder(file,clean,true);
+    const node={entry,rank,deps:[]};
+    for(const m of clean.matchAll(/\bpackage\s+(?:(?:automatic|static)\s+)?(\w+)\s*;/g))packages.set(m[1],node);
+    if(rank<=2)for(const m of clean.matchAll(/^[ \t]*`define\s+(\w+)/gm))macros.set(m[1],node);
+    for(const m of clean.matchAll(/\b(\w+)::|`(?:(?:ifdef|ifndef|elsif)\s+)?(\w+)/g)){
+      node.deps.push(m[1]?[packages,m[1]]:[macros,m[2]]);
+    }
+    return node;
+  });
+  const seen=new Set(),ordered=[];
+  const visit=node=>{
+    if(!node||seen.has(node))return;
+    seen.add(node);
+    for(const [providers,name] of node.deps)visit(providers.get(name));
+    ordered.push(node.entry);
+  };
+  nodes.sort((a,b)=>a.rank-b.rank).forEach(visit);
+  return ordered;
 }
 function highlightSV(el,code){
   if(!el)return;
@@ -323,7 +353,7 @@ function _deriveLegacyWrapMeta(data,filename){
   for(const d of Object.values(data.instances||{})){
     const md=data.modules?.[d.moduleKey];
     for(const imp of [...(md?.unitImports||[]),...(md?.imports||[])])if(imp)imports.add(imp);
-    for(const p of (d.ports||[])){
+    for(const p of (d.ports||md?.ports||[])){
       const tie=d._ties?.[p.name]||'';
       const exp=d._exposeTop?.[p.name]||'';
       const list=[];
@@ -339,7 +369,7 @@ function _deriveLegacyWrapMeta(data,filename){
         if(!pinMap[tn].includes(ref))pinMap[tn].push(ref);
         if(!portsMap.has(tn)){
           const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(p,slice,{}):p;
-          portsMap.set(tn,{name:tn,direction:dir,width:sh?.width||'',dimensions:[...(sh?.dimensions||[])],type:p.type||'',ifType:p.ifType||'',ifModport:p.ifModport||''});
+          portsMap.set(tn,{name:tn,direction:dir,width:sh?.width||'',dimensions:[...(sh?.dimensions||[])],type:_preservePortTypeForSlice(p,slice),ifType:p.ifType||'',ifModport:p.ifModport||''});
         }
       }
     }
@@ -424,7 +454,7 @@ function loadWrapJsonObject(data,filename){
       for(const [id,inst] of Object.entries(instances)){
         if(inst.moduleKey!==key)continue;
         const dropped=[];
-        for(const c of connections.filter(c=>c.srcInst===id||c.dstInst===id)){
+        for(const c of connections.filter(edge=>edge.srcInst===id||edge.dstInst===id)){
           const ok=(c.srcInst===id?newPorts.has(c.srcPort):true)&&(c.dstInst===id?newPorts.has(c.dstPort):true);
           if(!ok){
             dropped.push(`${c.srcInst}.${c.srcPort} → ${c.dstInst}.${c.dstPort}`);
@@ -461,6 +491,7 @@ function loadWrapJsonObject(data,filename){
         const oldPortNames=new Set((inst.ports||[]).map(p=>p.name));
         if(inst._portOverrides){for(const k of Object.keys(inst._portOverrides))if(!newPorts.has(k))delete inst._portOverrides[k];}
         inst.ports=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])]}));
+        if(typeof _cleanDirectionBindings==='function')for(const p of inst.ports)_cleanDirectionBindings(inst,p.name,p.direction);
         inst.invalidateMeta?.();
         for(const p of inst.ports){
           if(oldPortNames.has(p.name))continue;
@@ -488,28 +519,10 @@ function loadWrapJsonObject(data,filename){
   }
   return mod;
 }
-function loadWrapJsonFile(f){
-  if(!f)return Promise.resolve(null);
-  return new Promise(res=>{
-    const r=new FileReader();
-    r.onload=()=>{
-      try{
-        const mod=loadWrapJsonObject(JSON.parse(r.result),f.name);
-        refreshModuleList();updateBottomSource();
-        if(typeof renderAllInstances==='function')renderAllInstances();
-        toast(`Loaded Wrap "${mod.name}" from ${f.name}`,'success');
-        logMsg(`Loaded Wrap JSON: ${f.name} → ${mod.name}`);
-        res(mod);
-      }catch(err){toast('Wrap JSON failed: '+err.message,'error');res(null);}
-    };
-    r.readAsText(f);
-  });
-}
 function loadFiles(files){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const arr=[...(files||[])];
-  const hasOverwrite=arr.some(f=>parser.sourceFiles&&Object.prototype.hasOwnProperty.call(parser.sourceFiles,f.name));
-  if(hasOverwrite&&typeof saveSnapshot==='function')saveSnapshot({includeParser:true});
+  if(arr.length&&typeof saveSnapshot==='function')saveSnapshot({includeParser:true});
   const readProms=arr.map(f=>new Promise(res=>{
     const r=new FileReader();
     r.onload=()=>res({name:f.name,text:r.result});
@@ -517,7 +530,7 @@ function loadFiles(files){
     r.readAsText(f);
   }));
   Promise.all(readProms).then(items=>{
-    items.sort((a,b)=>_micaFileOrder(a.name,a.text)-_micaFileOrder(b.name,b.text));
+    items=_orderRtlEntries(items,e=>e.name,e=>e.text);
     let okCount=0,failCount=0;
     for(const {name,text} of items){
       if(text==null){failCount++;continue;}
@@ -534,7 +547,6 @@ function loadFiles(files){
     if(typeof parser.finishBatchParse==='function')parser.finishBatchParse();
     refreshModuleList();updateBottomSource();
     if(typeof renderAllInstances==='function')renderAllInstances();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
     if(typeof updateProps==='function')updateProps();
     if(typeof scanErrors==='function')scanErrors();
     const n=Object.keys(parser.modules).length;
@@ -569,7 +581,8 @@ function refreshModuleList(){
   for(const f of files){
     const fm=mods.filter(m=>m.filename===f);
     const isWrapFile=fm.some(m=>m.isWrap)||mods.some(m=>m.wrapFilename===f);
-    const badge=isWrapFile?'<span class="badge-wrap">wrap</span>':`<span style="font-size:10px;color:#666">${fm.length>0?fm.length+'m':'pkg'}</span>`;
+    const hasUnresolved=Object.values(parser.unresolvedModules||{}).some(m=>m.filename===f);
+    const badge=isWrapFile?'<span class="badge-wrap">wrap</span>':`<span style="font-size:10px;color:#8a92a0">${hasUnresolved?'missing':fm.length>0?fm.length+'m':'pkg'}</span>`;
     flHTML+=`<div class="file-item" onclick="showSourceFile('${_escJsAttr(f)}')" data-tip="Click to view source"><span class="file-name">📄 ${escHtml(f)}</span> ${badge}<span class="del-btn" onclick="event.stopPropagation();removeFile('${_escJsAttr(f)}')">&times;</span></div>`;
   }
   fl.innerHTML=flHTML;
@@ -636,7 +649,7 @@ function filterModuleList(){
   const tree=typeof document!=='undefined'?document.getElementById('module-tree'):null;
   if(!tree)return;
   const q=(inp?.value||'').trim();
-  let re=null;if(q)try{re=new RegExp(q,'i')}catch(e){}
+  let re=null;if(q)try{re=new RegExp(q,'i')}catch{}
   tree.querySelectorAll('.mod-item').forEach(el=>{
     const name=el.dataset.modName||'';
     const topOk=!_filterTopOnly||el.dataset.isTop==='1';
@@ -652,35 +665,24 @@ function removeFile(fn){
   for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true,deferRender:true});
   if(affected.length&&typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(affected.length>0&&typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
+  const dependency=_micaFileOrder(fn,parser.sourceFiles[fn])<=2||
+    /^[ \t]*(?:`(?:define|undef)|package|localparam|parameter)\b/m.test(parser.sourceFiles[fn]||'')||
+    Object.values(parser.fileIncludes||{}).some(files=>files.includes(fn));
+  const attached=new Set(ks.map(k=>parser.modules[k]?.wrapFilename).filter(Boolean));
   for(const k of ks){delete parser.unresolvedModules[k];delete parser.modules[k];if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);}delete parser.sourceFiles[fn];
+  for(const json of attached){
+    if(!Object.values(parser.modules).some(m=>m.wrapFilename===json||m.filename===json))delete parser.sourceFiles[json];
+  }
+  for(const [pkg,file] of Object.entries(parser.externalPackageFiles||{}))if(file===fn)delete parser.externalPackageFiles[pkg];
   parser.externalRefs=(parser.externalRefs||[]).filter(f=>f!==fn);
   for(const m of Object.values(parser.modules||{})){
     if(m.wrapFilename===fn){delete m.wrapData;delete m.wrapMeta;delete m.wrapFilename;}
   }
-  parser.defines={};
-  parser.packages={};
-  parser.structs={};
-  parser.fileUnitParams={};
-  parser.fileUnitImports={};
-  parser.unitParams={};
-  parser._unitParamFiles={};
-  parser.fileMissingIncludes={};parser.missingIncludes=[];
-  parser.parseWarnings=[];
-  parser.fileIncludes={};
-  for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
-    if(/\.json$/i.test(fName))continue;
-    parser._curFile=fName;
-    parser.fileIncludes[fName]=[];
-    const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
-    if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
-    let uCtx={};
-    if(typeof parser._parseUnitDecls==='function')uCtx=parser._parseUnitDecls(fName,pre).unitEvalCtx||{};
-    if(typeof parser._parseStructs==='function'){
-      const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
-      parser._parseStructs(noPkg,null,uCtx);
-    }
-  }
+  parser.parseWarnings=(parser.parseWarnings||[]).filter(w=>w.file!==fn);
+  if(dependency&&Object.keys(parser.sourceFiles).length)parser.reparseAllSources();
+  else parser.rebuildGlobalMeta();
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
+  refreshConnectionWarnings();
   refreshModuleList();updateBottomSource();renderAllInstances();
   if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
   if(typeof updateProps==='function')updateProps();
@@ -719,29 +721,8 @@ function clearAllFiles(){
     if(m.wrapFilename&&fileSet.has(m.wrapFilename)){delete m.wrapData;delete m.wrapMeta;delete m.wrapFilename;}
   }
   selModKeys.clear();
-  parser.defines={};
-  parser.packages={};
-  parser.structs={};
-  parser.fileUnitParams={};
-  parser.fileUnitImports={};
-  parser.unitParams={};
-  parser._unitParamFiles={};
-  parser.fileMissingIncludes={};parser.missingIncludes=[];
   parser.parseWarnings=[];
-  parser.fileIncludes={};
-  for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
-    if(/\.json$/i.test(fName))continue;
-    parser._curFile=fName;
-    parser.fileIncludes[fName]=[];
-    const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
-    if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
-    let uCtx={};
-    if(typeof parser._parseUnitDecls==='function')uCtx=parser._parseUnitDecls(fName,pre).unitEvalCtx||{};
-    if(typeof parser._parseStructs==='function'){
-      const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
-      parser._parseStructs(noPkg,null,uCtx);
-    }
-  }
+  parser.rebuildGlobalMeta();
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();
   if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
@@ -784,13 +765,11 @@ function showModuleSource(modDef){
     });
   }
 }
-let _bottomSourceDirty=false;
 let _pendingSourceMod=null;
 function showModuleSourceQuiet(modDef){
   _pendingSourceMod=modDef||null;
   const el=typeof document!=='undefined'?document.getElementById('bottom-source'):null;
-  if(!el||el.style.display==='none'){_bottomSourceDirty=true;return;}
-  _bottomSourceDirty=false;
+  if(!el||el.style.display==='none'){return;}
   const fullSrc=parser.sourceFiles[modDef.filename];
   highlightSV(el.querySelector('code'),fullSrc||'');
   if(fullSrc&&modDef.srcPos!=null){
@@ -809,8 +788,7 @@ function updateBottomSource(){
   if(!code)return;
   const srcTab=document.querySelector('#bottom-tabs .btab[data-tab="source"]');
   const isVisible=(srcTab&&srcTab.classList.contains('active'))||(srcEl&&srcEl.style.display!=='none');
-  if(!isVisible){_bottomSourceDirty=true;_pendingSourceMod=null;return;}
-  _bottomSourceDirty=false;
+  if(!isVisible){_pendingSourceMod=null;return;}
   if(_pendingSourceMod&&parser.sourceFiles[_pendingSourceMod.filename]){
     const m=_pendingSourceMod;_pendingSourceMod=null;
     showModuleSourceQuiet(m);return;
@@ -854,3 +832,16 @@ function updateBottomSource(){
     else toast('Drop .v/.sv/.vh/.svh/.h or .mica.json files','info');
   });
 })();
+
+function _cleanDirectionBindings(inst,pn,dir){
+  const tv=inst._ties?.[pn];
+  const keep=typeof tv==='string'&&tv.startsWith('top:')||
+    (tv==='float'?dir==='output':dir==='input');
+  if(!keep){delete inst._ties?.[pn];delete inst._tiesKind?.[pn];}
+  if(dir!=='output')delete inst._exposeTop?.[pn];
+  if(dir!=='input'){
+    delete inst._constSlices?.[pn];
+    delete inst._dstDefaultFill?.[pn];
+  }
+  if(dir==='interface')delete inst._sliceTopTies?.[pn];
+}

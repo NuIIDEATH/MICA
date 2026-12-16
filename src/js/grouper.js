@@ -384,7 +384,7 @@ class PortGrouper {
   }
 
   // Backward-compatible helper used by instance.js & tests
-  _bareSignalName(portName, _prefix) {
+  _bareSignalName(portName) {
     const meta = buildPortMeta({ name: portName, direction: 'inout' }, {});
     return meta.core;
   }
@@ -583,9 +583,8 @@ class PortGrouper {
     }
 
     // [v3.7 P1-11] Tag parity/check sideband groups so matcher never pairs them with main bus groups
-    const _isPar = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
     for (const g of result.groups) {
-      if (g.portNames?.length && g.portNames.filter(_isPar).length * 2 >= g.portNames.length) {
+      if (g.portNames?.length && g.portNames.filter(_isParityPort).length * 2 >= g.portNames.length) {
         g.isParitySideband = true;
       }
     }
@@ -657,13 +656,12 @@ class PortGrouper {
     const allResidualSignals = new Map(); // residualKey -> Set<sig>
     const protoRawBuckets = new Map();    // protoName -> Map<residualKey, items[]>
 
-    const _isParityPort = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
     const _SINGLE_ENDED_PROTOS = new Set(['UART', 'SPI', 'I2C', 'GPIO', 'MDIO']);
     const _hasCanToken = e => e.meta.tokens.some(t => /^can(?:fd\d*|\d+|h|l|tx|rx)?$/.test(t)) || /^can(?:fd\d*|\d+|h|l|tx|rx)?(?:_|$)/i.test(e.p.name);
     const _hasI3cToken = e => e.meta.tokens.some(t => /^i3c\d*$/.test(t)) || /^i3c\d*(?:_|$)/i.test(e.p.name);
     const _hasIpiToken = e => e.meta.tokens.some(t => /^ipi\d*$/.test(t)) || /^ipi\d*(?:_|$)/i.test(e.p.name);
     const lastTokenIndex = compiled.__lastTokenIndex;
-    const _protoAllowedForEntry = (protoName, e, isParPort) => {
+    const _protoAllowedForEntry = (protoName, e) => {
       const comp = compiled[protoName];
       const isSingleEnded = _SINGLE_ENDED_PROTOS.has(protoName) || _SINGLE_ENDED_PROTOS.has(comp.pdef?.family);
       if (isSingleEnded && e.meta.isDiffPair === true) return false;
@@ -696,8 +694,8 @@ class PortGrouper {
             if (toks[i + k] !== pat.tokens[k]) { ok = false; break; }
           }
           if (!ok) continue;
-          if (!_protoAllowedForEntry(protoName, e, isParPort)) continue;
-          if (isParPort && !/(?:chk\d*|par|parity|ecc|crc)$/i.test(pat.sig)) continue;
+          if (!_protoAllowedForEntry(protoName, e)) continue;
+          if (isParPort && !_isParityPort(pat.sig)) continue;
           const rawResidual = [...toks.slice(0, i), ...toks.slice(i + plen)];
           const residual = rawResidual.filter(t => !_BUSKEY_DIR_STOP.has(t));
           bestByProto.set(protoName, { patRank, pos, sig: pat.sig, residualKey: residual.join('_') });
@@ -1110,14 +1108,16 @@ class PortGrouper {
         // Unpacked array: check first dimension == N (supports non-zero lower bounds like [7:4] or [4:7])
         const d0 = parseOuterDim(p.dimensions[0]);
         if (d0 && d0.count === N) { divPorts.push({ p, w: 1, lo: d0.lo, mode: 'unpacked' }); continue; }
+        leftover.push(pn); continue;
       }
       // Check 2D packed array (e.g. [3:0][31:0] or [7:4][31:0]) where outer packed dim == N
       const packedBrackets = p.width && typeof _extractTopBrackets === 'function'
         ? _extractTopBrackets(p.width).map(b => b.inner.trim())
         : [];
-      if (packedBrackets.length >= 2) {
+      if (packedBrackets.length >= 2 || (packedBrackets.length === 1 && _hasMultiBitElement(p))) {
         const p0 = parseOuterDim(packedBrackets[0]);
         if (p0 && p0.count === N) { divPorts.push({ p, w: 1, lo: p0.lo, mode: 'packed2d' }); continue; }
+        leftover.push(pn); continue;
       }
       if (bits != null && bits >= N && bits % N === 0) {
         let lo = 0, asc = false;
@@ -1199,23 +1199,22 @@ class PortGrouper {
     let nonDiv = 0;
     for (const p of ports) {
       let ok = false;
-      if ((p.dimensions || []).length > 0) {
+      const isUnpacked = (p.dimensions || []).length > 0;
+      const br = p.width && typeof _extractTopBrackets === 'function'
+        ? _extractTopBrackets(p.width).map(b => b.inner.trim()) : [];
+      const isMultiDimPacked = br.length >= 2 || (br.length === 1 && _hasMultiBitElement(p));
+      if (isUnpacked) {
         const d0Str = String(p.dimensions[0] || '');
         const d0 = (typeof _rangeBits === 'function' ? _rangeBits(d0Str, evalParams) : null)
           ?? (typeof _resolveExpr === 'function' ? _resolveExpr(d0Str, evalParams) : null);
-        if (d0 === N) ok = true;
-      }
-      if (!ok && p.width) {
-        const br = typeof _extractTopBrackets === 'function' ? _extractTopBrackets(p.width).map(b => b.inner.trim()) : [];
-        if (br.length >= 2) {
-          const p0 = (typeof _rangeBits === 'function' ? _rangeBits(br[0], evalParams) : null)
-            ?? (typeof _resolveExpr === 'function' ? _resolveExpr(br[0], evalParams) : null);
-          if (p0 === N) ok = true;
-        }
-      }
-      if (!ok) {
+        ok = d0 === N;
+      } else if (isMultiDimPacked) {
+        const p0 = (typeof _rangeBits === 'function' ? _rangeBits(br[0], evalParams) : null)
+          ?? (typeof _resolveExpr === 'function' ? _resolveExpr(br[0], evalParams) : null);
+        ok = p0 === N;
+      } else {
         const bits = typeof portWidthBits === 'function' ? portWidthBits(p, evalParams) : (p._meta?.bits ?? null);
-        if (bits != null && bits >= N && bits % N === 0) ok = true;
+        ok = bits != null && bits >= N && bits % N === 0;
       }
       if (!ok) nonDiv++;
     }

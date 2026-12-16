@@ -245,7 +245,7 @@ class ConnectionMatcher {
 
   _portMeta(inst, port, evalParamsMap) {
     if (!port) return null;
-    return port._meta || ensurePortMeta(port, this._getEvalParams(inst, evalParamsMap));
+    return port._meta || ensurePortMeta(port, this._getEvalParams(inst, evalParamsMap), false, inst._portOverrides?.[port.name] || null);
   }
 
   // [v3.6 1.1 + P1-06] Evaluate effective bit width of a port slice (handling unpacked / 2D packed / 1D slices)
@@ -253,7 +253,8 @@ class ConnectionMatcher {
     if (!sliceStr) return null;
     if (port && typeof _slicePortShape === 'function' && typeof portWidthBits === 'function') {
       const sh = _slicePortShape(port, sliceStr, evalParams || {});
-      const b = portWidthBits({ ...port, width: sh.width, dimensions: sh.dimensions }, evalParams || {});
+      const type = typeof _preservePortTypeForSlice === 'function' ? _preservePortTypeForSlice(port, sliceStr) : port.type;
+      const b = portWidthBits({ ...port, type, width: sh.width, dimensions: sh.dimensions }, evalParams || {});
       if (b != null) return b;
     }
     const m = String(sliceStr).trim().match(/^\[\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?\]$/);
@@ -313,9 +314,11 @@ class ConnectionMatcher {
       }
     }
 
-    // 3. Custom SV type gate (SSOT _normalizePortType — also blocks packed struct <-> plain vector)
-    const _nt = typeof _normalizePortType === 'function' ? _normalizePortType : (r => String(r || '').trim());
-    if (_nt(mA.type) !== _nt(mB.type)) {
+    const sliceA = ctx?.grpA?.slotMeta?.portSlices?.[portA.name] || null;
+    const sliceB = ctx?.grpB?.slotMeta?.portSlices?.[portB.name] || null;
+    const typeOf = (p, slice) => typeof _effectiveSlicedType === 'function'
+      ? _effectiveSlicedType(p, slice) : String(p.type || '').trim();
+    if (typeOf(portA, sliceA) !== typeOf(portB, sliceB)) {
       return { ok: false, reason: 'type_mismatch' };
     }
 
@@ -323,14 +326,11 @@ class ConnectionMatcher {
     if (ctx?.grpA && ctx?.grpB && !!ctx.grpA.isParitySideband !== !!ctx.grpB.isParitySideband) {
       return { ok: false, reason: 'parity_sideband_mismatch' };
     }
-    const _isParName = nm => /(?:^|_)(?:par|parity|chk|check|ecc|crc)(?:$|_|\d)/i.test(String(nm || ''));
-    if (_isParName(portA.name) !== _isParName(portB.name)) {
+    if (_isParityPort(portA.name) !== _isParityPort(portB.name)) {
       return { ok: false, reason: 'parity_sideband_mismatch' };
     }
 
     // 4. Scalar vs Bus isolation (1-bit control vs >1-bit bus; [v3.6 1.1] use per-slot slice width if present)
-    const sliceA = ctx?.grpA?.slotMeta?.portSlices?.[portA.name] || null;
-    const sliceB = ctx?.grpB?.slotMeta?.portSlices?.[portB.name] || null;
     const effBitsA = sliceA ? (this._sliceBits(sliceA, portA, this._getEvalParams(instA, ctx?.evalParamsMap)) ?? mA.bits) : mA.bits;
     const effBitsB = sliceB ? (this._sliceBits(sliceB, portB, this._getEvalParams(instB, ctx?.evalParamsMap)) ?? mB.bits) : mB.bits;
     const effScalarA = sliceA ? (effBitsA === 1) : mA.isScalar;
@@ -511,7 +511,7 @@ class ConnectionMatcher {
     }
     if (visited.size <= 1) return null;
     const sepR = root.indexOf('::');
-    const rid = root.slice(0, sepR), rpn = root.slice(sepR + 2);
+    const rid = root.slice(0, sepR), rpn = root.slice(sepR + 2).replace('::[','[');
     return { net: root, label: customNet || driverLabel || _instLabel(rid, rpn) };
   }
 

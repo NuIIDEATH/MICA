@@ -1640,3 +1640,126 @@ test('MICA30: wrapper parameter edits and drill-down return keep the parent edit
   });
   expect(result).toEqual({entered:true,editable:true,names:['PARAM_2','PARAM_3']});
 });
+
+test('DDD: previewing protocol, interface, struct and wrap operations preserves DOM and waypoints',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    window.MICA.loadFiles([{name:'demo.sv',content:`
+      package types; typedef struct packed { logic [7:0] x; } pkt_t; endpackage
+      interface link_if; logic req; modport master(output req); modport slave(input req); endinterface
+      module leaf(link_if.master bus, output types::pkt_t packet); endmodule
+      module box(input x); endmodule`}]);
+    const setup=window.MICA.apply([{op:'instantiate',module:'leaf',name:'u_leaf'},{op:'instantiate',module:'box',name:'u_box'}]);
+    if(!setup.ok)throw Error(setup.error);
+    const box=Object.values(instances).find(i=>i.instanceName==='u_box');
+    parser.modules[box.moduleKey].wrapData={instances:{i:{id:'i',moduleKey:'demo.sv::leaf',instanceName:'child',x:0,y:0}}};
+    const wp={srcInstId:box.id};
+    waypoints.push(wp);
+    const watch=new MutationObserver(()=>{});
+    watch.observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});
+    const failures=[];
+    for(const op of [
+      {op:'add_custom_protocol',definition:'[MyProto]\nsignals = mp_req mp_ack\nmaster = mp_req\nslave = mp_ack\nminMatch = 0.5\n'},
+      {op:'expand_interface',target:'u_leaf.bus'},
+      {op:'expand_struct',target:'u_leaf.packet'},
+      {op:'unpack_wrap',name:'u_box'}
+    ]){
+      const res=window.MICA.apply([op],{dryRun:true});
+      if(!res.ok)failures.push(res.error);
+      if(watch.takeRecords().length)failures.push(op.op+' changed DOM');
+      if(!waypoints.includes(wp))failures.push('lost waypoint');
+    }
+    watch.disconnect();
+    waypoints.splice(waypoints.indexOf(wp),1);
+    return failures;
+  });
+  expect(result).toEqual([]);
+});
+
+test('DDD: exported subtree zip retains macro headers and the full mixed-slice boundary',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    window.MICA.loadFiles([
+      {name:'word.vh',content:'`define BITS 8'},
+      {name:'drv.sv',content:'module drv(output logic [31:0] data); endmodule'},
+      {name:'rcv.sv',content:'module rcv(input logic [`BITS-1:0] lo, input logic [`BITS-1:0] hi); endmodule'}
+    ]);
+    const r=window.MICA.apply([
+      {op:'instantiate',module:'drv',name:'u_drv'},
+      {op:'instantiate',module:'rcv',name:'u_rcv'},
+      {op:'connect',src:'u_drv.data',dst:'u_rcv.lo',srcSlice:'[7:0]'},
+      {op:'connect',src:'u_drv.data',dst:'u_rcv.hi',srcSlice:'[15:8]'},
+      {op:'wrap',name:'bus_wrap',instances:['u_rcv']}
+    ]);
+    if(!r.ok)throw Error(r.error);
+    let zip;
+    const orig=fflate.zipSync;
+    fflate.zipSync=(files,opts)=>zip=orig(files,opts);
+    try{exportWrapperSubtree(wrappers[0].id);}finally{fflate.zipSync=orig;}
+    const files=fflate.unzipSync(zip);
+    const meta=JSON.parse(new TextDecoder().decode(files['bus_wrap.mica.json']));
+    return {sources:Object.keys(meta.sourceFiles).sort(),width:meta.wrapMeta.ports[0].width,sv:new TextDecoder().decode(files['bus_wrap.sv'])};
+  });
+  expect(result.sources).toEqual(['rcv.sv','word.vh']);
+  expect(result.width).toBe('[31:0]');
+  expect(result.sv).toMatch(/input\s+(?:logic\s+)?\[31:0\]/);
+});
+
+test('MICA305: failed batches and previews cannot persist configuration',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    const before=localStorage.getItem('mica_conf');
+    const config={op:'set_top_config',topName:'updated_top'};
+    const fail=window.MICA.apply([config,{op:'delete_instance',name:'missing'}]);
+    const unchanged=!fail.ok&&localStorage.getItem('mica_conf')===before;
+    const preview=window.MICA.apply([config],{dryRun:true});
+    const preserved=preview.ok&&localStorage.getItem('mica_conf')===before;
+    const commit=window.MICA.apply([config]);
+    return [unchanged,preserved,commit.ok,JSON.parse(localStorage.getItem('mica_conf')).topName];
+  });
+  expect(result).toEqual([true,true,true,'updated_top']);
+});
+
+test('MICA306: sliced reset stubs stack at the destination and use the custom labels', async ({ page }) => {
+  await page.goto('');
+  const result = await page.evaluate(() => {
+    window.MICA.loadFiles([{name:'rst.sv',content:
+      'module crg(output [1:0] rst_o);endmodule module ip(input [1:0] rst_i);endmodule'}]);
+    window.MICA.apply([
+      {op:'instantiate',module:'crg',name:'s'},
+      {op:'instantiate',module:'ip',name:'d'},
+      ...[0,1].map(i=>({op:'connect',src:'s.rst_o',dst:'d.rst_i',srcSlice:'['+i+']',dstSlice:'['+i+']',netName:'reset_'+i})),
+    ]);
+    confClkRstStyle='stub';
+    renderAllInstances();
+    renderAllConnections();
+    return [...document.querySelectorAll('.net-stub-group')].filter(g=>{
+      const line=g.querySelector('line');
+      return Number(line.getAttribute('x2'))<Number(line.getAttribute('x1'));
+    }).map(g=>({y:g.querySelector('rect').getAttribute('y'),label:g.querySelector('text').textContent}));
+  });
+  expect(result).toHaveLength(2);
+  expect(result[0].y).not.toEqual(result[1].y);
+  expect(result.map(row=>row.label.split(' ').pop()).sort()).toEqual(['reset_0','reset_1']);
+});
+
+test('MICA40: a dirty parent workspace requests confirmation while drilling down',async({page})=>{
+  await page.goto('');
+  const flags=await page.evaluate(()=>{
+    const check=()=>{
+      const ev=new Event('beforeunload',{cancelable:true});
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    _isDirty=false;
+    const initial=check();
+    _viewStack.push({isDirty:true});
+    const nested=check();
+    _viewStack.pop();
+    _isDirty=true;
+    const direct=check();
+    _isDirty=false;
+    return [initial,nested,direct];
+  });
+  expect(flags).toEqual([false,true,true]);
+});

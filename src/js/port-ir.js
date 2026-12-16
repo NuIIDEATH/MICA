@@ -133,7 +133,14 @@ function _tokenize(name) {
   return raw.map(t => (t === 'pselx' ? 'psel' : t));
 }
 
-// Extract parameter identifier symbols from width & dimensions expressions
+function _isParityPort(name) {
+  const bare = String(name || '')
+    .replace(/^(?:i|o|in|out|io)_/i, '')
+    .replace(/_(?:i|o|in|out|io)(?:_\d+)?$/i, '');
+  return /(?:^|_)(?:par|parity|chk\d*|check|ecc|crc)(?:$|_|\d)|(?:chk\d*|par)$/i.test(bare);
+}
+
+// Extract parameter identifier symbols from width and dimension expressions.
 function _extractParamSymbols(widthStr, dims) {
   const syms = new Set();
   const skip = new Set(['clog2', 'ceil', 'floor', 'pow', 'sqrt', 'max', 'min', 'abs', 'signed', 'unsigned']);

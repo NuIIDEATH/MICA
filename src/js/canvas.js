@@ -43,7 +43,7 @@ canvasWrap.addEventListener('drop',e=>{
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const raw=e.dataTransfer.getData('text/plain');if(!raw)return;
   let keys;
-  try{keys=raw.startsWith('[')?JSON.parse(raw):[raw];}catch(_){return;}
+  try{keys=raw.startsWith('[')?JSON.parse(raw):[raw];}catch{return;}
   if(!Array.isArray(keys))keys=[keys];
   const validMods=keys.map(k=>parser.getModule(k)).filter(Boolean);
   if(validMods.length===0)return;
@@ -109,10 +109,10 @@ let dragInfo=null, connDrag=null, busDrag=null, waypoints=[];
 document.addEventListener('mouseenter', e => {
   const el = e.target.closest?.('[data-tip]');
   if (!el) return;
-  _showWpTooltip(e, `<span>${escHtml(el.dataset.tip)}</span>`);
+  window._showWpTooltip(e, `<span>${escHtml(el.dataset.tip)}</span>`);
 }, true);
 document.addEventListener('mouseleave', e => {
-  if (e.target.closest?.('[data-tip]')) _hideWpTooltip();
+  if (e.target.closest?.('[data-tip]')) window._hideWpTooltip();
 }, true);
 // ============================================================
 // WAYPOINT SYSTEM
@@ -139,8 +139,8 @@ function placeWaypoint(srcInstId,srcPortName,x,y,srcSlice=null){
   const dirCls=port?.direction==='interface'?'iface':port?.direction||'';
   const tooltipHTML=`<b>${escHtml(inst?.instanceName||'?')}</b>:${escHtml(srcPortName)} <span class="wt-dir ${dirCls}">${dirLabel}${escHtml(w)}</span><span class="wt-hint">Drag to continue · Right-click to delete</span>`;
   dot._tooltip=tooltipHTML;
-  dot.addEventListener('mouseenter',e=>_showWpTooltip(e,tooltipHTML));
-  dot.addEventListener('mouseleave',_hideWpTooltip);
+  dot.addEventListener('mouseenter',e=>window._showWpTooltip(e,tooltipHTML));
+  dot.addEventListener('mouseleave',window._hideWpTooltip);
   // Create persistent dashed line from source to this waypoint
   const line=document.createElementNS('http://www.w3.org/2000/svg','path');
   line.setAttribute('stroke','var(--accent2)');line.style.strokeWidth='2';
@@ -169,7 +169,7 @@ function placeWaypoint(srcInstId,srcPortName,x,y,srcSlice=null){
     if(!bestPt){
       const sInst=instances[wp.srcInstId];
       const pObj=sInst?.getPort(wp.srcPortName);
-      const grp=sInst?.portGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
+      const grp=(wp.srcSlice&&sInst?.portGroups?.find(g=>g.slotMeta?.portSlices?.[wp.srcPortName]===wp.srcSlice))||sInst?.portGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
       const subCg=sInst?.clockGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
       const subRg=sInst?.resetGroups?.find(g=>g.portNames?.includes(wp.srcPortName));
       const sec=pObj?.isClk?'clk':(pObj?.isRst?'rst':null);
@@ -230,7 +230,7 @@ function startDragFromWaypoint(wp,e){
 function deleteWaypoint(wp){
   const idx=waypoints.indexOf(wp);
   if(idx>=0){wp.dotElem.remove();wp.lineElem.remove();waypoints.splice(idx,1);}
-  _hideWpTooltip();
+  window._hideWpTooltip();
 }
 function clearWaypoints(){
   for(const wp of waypoints){if(wp.dotElem)wp.dotElem.remove();if(wp.lineElem)wp.lineElem.remove();}
@@ -252,9 +252,6 @@ function deleteWaypointByInstPort(instId,portName,srcSlice=undefined){
       waypoints.splice(i,1);
     }
   }
-}
-function updateWaypointLines(){
-  for(const wp of waypoints)if(wp.updateLine)wp.updateLine();
 }
 function startInstDrag(inst,e){
   dragInfo={type:'instance',inst,startSX:e.clientX,startSY:e.clientY,origX:inst.x,origY:inst.y};
@@ -417,7 +414,7 @@ document.addEventListener('mouseup',e=>{
       return;
     }
     const selSet=new Set();
-    for(const [id,inst] of Object.entries(instances)){
+    for(const id of Object.keys(instances)){
       const dom=document.getElementById('inst-'+id);
       if(!dom)continue;
       const dr=dom.getBoundingClientRect();
@@ -444,12 +441,18 @@ document.addEventListener('mouseup',e=>{
       liftSelectedInstance(null);renderAllConnectionsRaf();updateProps();
     }
   }
-  if(dragInfo&&dragInfo.type==='instance'){
-    for(const id of new Set([dragInfo.inst.id,...(dragInfo._allIds||[])])){
-      if(instances[id])assignToWrapper(instances[id],{deferRender:true});
+  if(dragInfo&&(dragInfo.type==='instance'||dragInfo.type==='wrapper-resize')){
+    const changedScopes=new Set();
+    const ids=dragInfo.type==='instance'?new Set([dragInfo.inst.id,...(dragInfo._allIds||[])]):Object.keys(instances);
+    for(const id of ids){
+      if(instances[id])assignToWrapper(instances[id],{deferRender:true,changedScopes});
     }
     rebuildWrapperHierarchy();
-    renderWrappers();renderAllConnectionsRaf();updateProps();
+    for(const inst of changedScopes)inst.invalidateMeta?.();
+    refreshConnectionWarnings();
+    if(changedScopes.size)renderAllInstances();
+    else{renderWrappers();renderAllConnectionsRaf();}
+    updateProps();
   }
   if(dragInfo&&dragInfo.type==='wrapper'){
     for(const moved of wrapperSubtree(dragInfo.wrapper)){
@@ -460,11 +463,6 @@ document.addEventListener('mouseup',e=>{
       let cur=parent;
       while(cur){for(const id of moved.instances)cur.instances.delete(id);cur=wrappers.find(w=>w.id===cur.parent);}
     }
-    rebuildWrapperHierarchy();
-    renderWrappers();updateProps();
-  }
-  if(dragInfo&&dragInfo.type==='wrapper-resize'){
-    for(const inst of Object.values(instances))assignToWrapper(inst,{deferRender:true});
     rebuildWrapperHierarchy();
     renderWrappers();updateProps();
   }
@@ -497,7 +495,6 @@ document.addEventListener('mouseup',e=>{
         if(srcPorts.length>0){
           saveSnapshot();
           const srcParams=sInst.getEvalParams();
-          let hadIfUnwrap=false;
           for(const {name:pn,port:sp} of srcPorts){
             const isIf=sp.direction==='interface';
             const newDir=isIf?'interface':(sp.direction==='output'?'input':(sp.direction==='input'?'output':'inout'));
@@ -534,12 +531,11 @@ document.addEventListener('mouseup',e=>{
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
-            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
+            addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,fromAutoConnect:true,srcSlice:slotSlice||null});
             if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
-              if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
+              _unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName);
             }
           }
-          if(!hadIfUnwrap)dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
           refreshConnectionWarnings();
           deleteWaypointByInstPort(connDrag.srcInstId,connDrag.srcPortName,connDrag.srcSlice||null);
@@ -613,9 +609,10 @@ document.addEventListener('mouseup',e=>{
             if(idx>=0)connections.splice(idx,1);
             if(selectedConnId===c.id)selectedConnId=null;
             if(c.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(c.dstInst,c.dstPort);
-            const otherInst=c.srcInst===connDrag.srcInstId?c.dstInst:c.srcInst;
-            const otherPort=c.srcInst===connDrag.srcInstId?c.dstPort:c.srcPort;
-            const otherSlice=c.srcInst===connDrag.srcInstId?c.dstSlice:c.srcSlice;
+            const isSrcEnd=c.srcInst===connDrag.srcInstId&&c.srcPort===connDrag.srcPortName&&(!dragSlice||c.srcSlice===dragSlice);
+            const otherInst=isSrcEnd?c.dstInst:c.srcInst;
+            const otherPort=isSrcEnd?c.dstPort:c.srcPort;
+            const otherSlice=isSrcEnd?c.dstSlice:c.srcSlice;
             placeWaypoint(otherInst,otherPort,wx,wy,otherSlice||null);
             detached=true;
           }
@@ -641,10 +638,10 @@ document.addEventListener('mouseup',e=>{
       if(did&&did!==busDrag.srcInstId&&dInst&&dInst.moduleKey.startsWith('__user__::')){
         const sInst=instances[busDrag.srcInstId];
         const sGrp=sInst?.portGroups.find(g=>g.name===busDrag.srcGroupName);
-        if(sGrp){
+        if(sGrp?.portNames?.length){
           saveSnapshot();
           const srcParams=sInst.getEvalParams();
-          let added=0,hadIfUnwrap=false;
+          let added=0;
           for(const pn of sGrp.portNames){
             const sp=sInst.getPort(pn);if(!sp)continue;
             const isIf=sp.direction==='interface';
@@ -683,13 +680,12 @@ document.addEventListener('mouseup',e=>{
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
-            addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
+            addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true,fromAutoConnect:true,srcSlice:slotSlice||null});
             if(isIf&&ifDef&&targetIfMp&&typeof _unwrapInterfaceIntoUserMod==='function'){
-              if(_unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName))hadIfUnwrap=true;
+              _unwrapInterfaceIntoUserMod(dInst,ifDef,targetIfMp,srcParams,pn,newName);
             }
             added++;
           }
-          if(!hadIfUnwrap)dInst.autoGroupProtocols();
           syncUserModuleInstances(dInst);
           refreshConnectionWarnings();
           renderAllInstances();renderAllConnectionsRaf();updateProps();
@@ -763,8 +759,8 @@ document.addEventListener('mouseup',e=>{
       dot._busSrc=busDrag.srcInstId;dot._busGrp=busDrag.srcGroupName;
       const si2=instances[busDrag.srcInstId];
       dot._tooltip=`<b>${escHtml(si2?.instanceName||'?')}</b>:${escHtml(busDrag.srcGroupName)} <span class="wt-dir iface">bus</span><span class="wt-hint">Drag to continue · Right-click to delete</span>`;
-      dot.addEventListener('mouseenter',e=>_showWpTooltip(e,dot._tooltip));
-      dot.addEventListener('mouseleave',_hideWpTooltip);
+      dot.addEventListener('mouseenter',event=>window._showWpTooltip(event,dot._tooltip));
+      dot.addEventListener('mouseleave',window._hideWpTooltip);
       // Draw dash line from source group header
       const si=instances[busDrag.srcInstId];
       if(si){
@@ -783,8 +779,8 @@ document.addEventListener('mouseup',e=>{
           dot._guideLine=line;
         }
       }
-      dot.addEventListener('click',ev=>{ev.stopPropagation();_hideWpTooltip();if(dot._guideLine)dot._guideLine.remove();dot.remove();});
-      dot.addEventListener('contextmenu',ev=>{ev.preventDefault();_hideWpTooltip();if(dot._guideLine)dot._guideLine.remove();dot.remove();});
+      dot.addEventListener('click',ev=>{ev.stopPropagation();window._hideWpTooltip();if(dot._guideLine)dot._guideLine.remove();dot.remove();});
+      dot.addEventListener('contextmenu',ev=>{ev.preventDefault();window._hideWpTooltip();if(dot._guideLine)dot._guideLine.remove();dot.remove();});
       dot.addEventListener('mousedown',ev=>{
         if(ev.button!==0)return;
         ev.stopPropagation();ev.preventDefault();

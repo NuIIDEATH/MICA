@@ -2633,7 +2633,8 @@ test('V31-04: OS file drag-drop import and same-net fanout highlighting are wire
   const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
   assert.match(utilsSrc, /_initOsFileDrop/);
   assert.match(utilsSrc, /drop-highlight/);
-  assert.match(utilsSrc, /loadWrapJsonFile/);
+  assert.match(utilsSrc, /loadFiles\(accepted\)/);
+  assert.match(utilsSrc, /loadWrapJsonObject\(JSON\.parse\(text\),name\)/);
   assert.match(connSrc, /sameNetConnIds/);
   assert.match(connSrc, /drop-shadow\(0 0 3px var\(--accent\)\)/);
 });
@@ -2649,8 +2650,13 @@ test('V31-05: CSV batch import creates 8 IRQ connections in 1 snapshot and expor
   vm.runInContext(mParse[0] + '\n' + mApply[0] + '\n' + mExp[0], ctx, { filename: 'csv_netlist.js' });
   const res = runEval(ctx, `
     var instances = {}, connections = [], snapshots = 0, cid = 0;
-    function saveSnapshot() { snapshots++; }
+    function captureState() { return { connections: [...connections] }; }
+    function saveSnapshot({before}) {
+      if(before.connections.length!==0)throw Error('expected pre-import state');
+      snapshots++;
+    }
     function addConnection(si, sp, di, dp, opts = {}) {
+      if(!opts.fromAutoConnect)throw Error('CSV import should bypass learning');
       connections.push({ id: 'c' + (cid++), srcInst: si, srcPort: sp, dstInst: di, dstPort: dp, srcSlice: opts.srcSlice || null, dstSlice: opts.dstSlice || null, invert: !!opts.invert, netName: opts.netName || null });
     }
     parser.parseFile('v31_05.sv', \`
@@ -2825,10 +2831,10 @@ test('V31-08: dstSlice fill=1 and constSlice [3:2]=2\'b10 export [1]=1\'b1 with 
 // ============================================================
 
 // V31-09 (#1 & #5): persistence package rebuild uses _stripCommentsPreserve(_preprocess) and package reload resets old params
-test('V31-09: persistence uses _stripCommentsPreserve(_preprocess) and package reload clears removed params', () => {
+test('V31-09: persistence delegates metadata reconstruction to the parser and package reload clears removed params', () => {
   const persSrc = fs.readFileSync(path.join(root, 'src/js/persistence.js'), 'utf8');
   assert.doesNotMatch(persSrc, /_stripComments\(/);
-  assert.match(persSrc, /_stripCommentsPreserve\(parser\._preprocess\(/);
+  assert.match(persSrc, /parser\.rebuildGlobalMeta\(\)/);
   const ctx = createEngineContext();
   const res = runEval(ctx, `
     parser.parseFile('p.sv', 'package my_pkg; localparam A = 8; localparam OLD = 16; endpackage');
@@ -2846,7 +2852,7 @@ test('V31-09: persistence uses _stripCommentsPreserve(_preprocess) and package r
 test('V31-10: addConnection swaps srcSlice and dstSlice when auto-orienting input -> output', () => {
   const ctx = createEngineContext();
   const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
-  const mAdd = connSrc.match(/function addConnection\([\s\S]*?\n\}/);
+  const mAdd = connSrc.match(/function _shouldSwapEndpoints\([\s\S]*?function addConnection\([\s\S]*?\n\}/);
   assert.ok(mAdd);
   vm.runInContext(mAdd[0], ctx, { filename: 'add_conn.js' });
   const res = runEval(ctx, `
@@ -3723,7 +3729,7 @@ test('W-06: exportWrapperSubtree applies portRenames and preserves _exposeTop fo
 test('W-07: unpackWrapToLocal isolates child wrapper parent remapping and deduplicates nested wrapper names', () => {
   const stateSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'js', 'state.js'), 'utf8');
   assert.match(stateSrc, /const addedChildWrappers=\[\];/);
-  assert.match(stateSrc, /for\(const nw of addedChildWrappers\)\{if\(wIdMap\[nw\.parent\]\)nw\.parent=wIdMap\[nw\.parent\];\}/);
+  assert.match(stateSrc, /for\(const nw of addedChildWrappers\)\{\s*if\(wIdMap\[nw\.parent\]\)nw\.parent=wIdMap\[nw\.parent\];/);
   assert.match(stateSrc, /function guardReadOnly\(\)/);
 });
 
@@ -4193,7 +4199,7 @@ test('V33-03: same-instance different-port self-loop works across addConnection,
   loadExportAndValidation(ctx);
   const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
-  const mAdd = connSrc.match(/function addConnection\([\s\S]*?^function netHasOutput/m);
+  const mAdd = connSrc.match(/function _shouldSwapEndpoints\([\s\S]*?function addConnection\([\s\S]*?^function netHasOutput/m);
   const mCsv = uiSrc.match(/function parseNetlistCsv\([\s\S]*?^function applyNetlistCsv/m);
   assert.ok(mAdd && mCsv);
   vm.runInContext(mAdd[0].replace(/\nfunction netHasOutput$/, '') + '\n' + mCsv[0].replace(/\nfunction applyNetlistCsv$/, ''), ctx, { filename: 'v33_self.js' });
@@ -8244,4 +8250,373 @@ test('MICA30: sliced two-state structs use vector nets and user widths retain pe
   assert.match(sv,/wire logic \[15:0\] /);
   assert.match(sv,/module bridge\s+import sizes::\*;\s*#\(\s*parameter W = 4/);
   assert.match(sv,/\[W\+PKG_W-1:0\] d/);
+});
+
+async function auditDddKernel(files){
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const load=k.call('loadFiles',{files});
+  assert.ok(load.ok,JSON.stringify(load));
+  const run=code=>vm.runInContext(code,k.context);
+  const apply=(...ops)=>{
+    const res=k.call('apply',{ops});
+    assert.ok(res.ok,JSON.stringify(res));
+  };
+  return {k,run,apply};
+}
+
+test('DDD: independent macro headers, transitive defines and atomic macro reload',async()=>{
+  const rtl={name:'dut.sv',content:'module dut(input logic [`WIDTH-1:0] data); endmodule'};
+  const {k,run,apply}=await auditDddKernel([
+    {name:'base.sv',content:'`define BASE 8'},
+    {name:'defs.vh',content:'  `define WIDTH `BASE'},
+    {name:'unused.vh',content:'`define OTHER 1'},rtl]);
+  apply({op:'instantiate',module:'dut',name:'u_dut'});
+  assert.equal(run("_genFilelist('top',{filelistMode:'standalone',collectSources:true}).size"),3);
+  assert.match(run("_genFilelist('top',{filelistMode:'standalone'})"),/base\.sv/);
+  run("var parsedDDD=[],originalDDD=parser.parseFile;parser.parseFile=function(name,...args){parsedDDD.push(name);return originalDDD.call(this,name,...args)}");
+  assert.ok(k.call('loadFiles',{files:[rtl],defines:'TEST=1'}).ok);
+  assert.equal(run("parsedDDD.filter(f=>f==='dut.sv').length"),1);
+  run("parser.externalPackageFiles={pkg:'old.sv'}");
+  assert.ok(k.call('workspace',{action:'reset',clearFiles:true}).ok);
+  assert.equal(run('Object.keys(parser.externalPackageFiles).length'),0);
+});
+
+test('DDD: typed packed slots, metadata round trip and custom ties',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'typed.sv',content:
+    'package pkg; typedef struct packed { logic [15:0] d; } pkt_t; endpackage\nmodule typed(input int x); endmodule'}]);
+  apply({op:'instantiate',module:'typed',name:'u_t'});
+  run(`var slotsDDD=grouper.splitGroupIntoSlots({name:'bus',portNames:['a','b']},
+    [{name:'a',width:'[3:0]',type:'int'},{name:'b',width:'[3:0]',type:'pkg::pkt_t'}],{},{slotCount:4})`);
+  assert.equal(run("slotsDDD.slotGroups.map(g=>Object.values(g.slotMeta.portSlices).join('')).join()"),'[0][0],[1][1],[2][2],[3][3]');
+  run("var tDDD=Object.values(instances)[0]; tDDD._sliceTopTies={x:[{slice:'[7:0]',topName:'x_lo'}]};var wdDDD=_buildWorkspacePayload(true)");
+  for(const meta of ['wdDDD.wrapMeta',"_deriveLegacyWrapMeta(wdDDD,'typed.json')"]){
+    assert.equal(run(meta+'.ports[0].type'),'');
+    assert.equal(run('portWidthBits('+meta+'.ports[0],{})'),8);
+  }
+  run('loadWorkspaceFromObject(wdDDD)');
+  assert.equal(run('_collectWrapMeta().portSignature'),run('wdDDD.wrapMeta.portSignature'));
+  for(const dir of ['output','interface']){
+    run(`tDDD._ties.x="8'hFF";tDDD._tiesKind={x:'U'};_cleanDirectionBindings(tDDD,'x','${dir}')`);
+    assert.equal(run('tDDD._ties.x'),undefined);
+  }
+  assert.equal(run('tDDD._sliceTopTies.x'),undefined);
+});
+
+test('DDD: unpack composes typed element and bit indices without learning synthetic edges',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'wrap.sv',content:
+    'module leaf(output int [3:0] arr); endmodule\nmodule box(output int x); endmodule\nmodule sink(input d); endmodule'}]);
+  apply({op:'instantiate',module:'box',name:'u_box'},{op:'instantiate',module:'sink',name:'u_sink'},
+    {op:'connect',src:'u_box.x',srcSlice:'[0]',dst:'u_sink.d'});
+  run(`var boxDDD=parser.modules['wrap.sv::box'];
+    boxDDD.wrapData={instances:{i:{id:'i',moduleKey:'wrap.sv::leaf',instanceName:'u_child',x:0,y:0}}};
+    boxDDD.wrapMeta={pinMap:{x:['u_child.arr[2]']}};
+    matcher.learnConnection=()=>{throw Error('synthetic connection learned')}`);
+  apply({op:'unpack_wrap',name:'u_box'});
+  assert.equal(run("connections[0].srcSlice"),'[2][0]');
+});
+
+test('DDD: interface literals and sliced array lengths',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'if.sv',content:`
+    interface bus_if;
+      initial $display("endinterface");
+      logic d; modport master(output d); modport slave(input d);
+    endinterface
+    module src(bus_if.master a[3:0]); endmodule
+    module dst(bus_if.slave b[3:0]); endmodule`}]);
+  assert.ok(run("parser.modules['if.sv::bus_if'].modports.master"));
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'d'});
+  run("var idsDDD=Object.keys(instances);addConnection(idsDDD[0],'a',idsDDD[1],'b',{srcSlice:'[1:0]'})");
+  assert.ok(run("collectErrors().some(e=>e.msg.includes('Interface array length mismatch'))"));
+  assert.equal(run("connections[0].dstSlice='[3:2]';collectErrors().some(e=>e.msg.includes('Interface array length mismatch'))"),false);
+});
+
+test('MICA305: array slot limits, typed bit slices and partial element fills',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'arrays.sv',content:`
+    package types; typedef struct packed {logic [31:0] v;} pkt_t; endpackage
+    module src(output int x); endmodule
+    module dst(input int [3:0] data_i); endmodule`}]);
+  run(`var slots305=grouper.splitGroupIntoSlots({name:'G',portNames:['a','b','arr','data']},
+    [{name:'a',width:'[3:0]'},{name:'b',width:'[7:0]'},{name:'arr',width:'[3:0]',dimensions:['0:1']},{name:'data',type:'int',width:'[1:0]'}],{},{slotCount:4})`);
+  assert.equal(run('slots305.leftover.join()'),'arr,data');
+  for(const type of ['int','types::pkt_t']){
+    assert.equal(run(`matcher._sliceBits('[0]',{type:'${type}'})`),1);
+    assert.equal(run(`matcher._sliceBits('[7:0]',{type:'${type}'})`),8);
+    assert.equal(run(`matcher._sliceBits('[0]',{type:'${type}',width:'[3:0]'})`),32);
+  }
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'d'},
+    {op:'connect',src:'s.x',dst:'d.data_i',dstSlice:'[0]'});
+  for(const bit of ['0','1']){
+    const sv=run(`instances[connections[0].dstInst]._dstDefaultFill={data_i:'${bit}'};_genExportVerilog('top')`);
+    assert.ok(sv.includes("[3:1] = '"+bit+";"),sv);
+  }
+});
+
+test('MICA305: top-level interface discovery, unknown struct sizes and scope precedence',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'scope.sv',content:`
+    localparam DATA_W=32;
+    module top_m(interface bus); endmodule
+    package p; class cls; virtual interface fake vif; endclass endpackage
+    interface class proto; endclass
+    typedef struct packed { enum { A,B } mode; logic [3:0] data; } opaque_t;
+    interface my_if; logic req; endinterface`}]);
+  assert.equal(run("parser.getModules().filter(m=>m.isInterface).map(m=>m.name).join()"),'my_if');
+  assert.equal(run("parser.getStruct('opaque_t').totalBits"),null);
+  apply({op:'set_top_config',topParams:{DATA_W:64}},{op:'instantiate',module:'top_m',name:'u'});
+  assert.equal(run('Number(Object.values(instances)[0].getEvalParams().DATA_W)'),64);
+});
+
+test('MICA305: reparse retains external stubs and merges a wrap only once',async()=>{
+  const {run,k}=await auditDddKernel([{name:'defs.vh',content:'`define FLAG 1'}]);
+  run(`parser.externalRefs=['ext.sv'];parser.modules['ext.sv::ext']={name:'ext',key:'ext.sv::ext',filename:'ext.sv',ports:[],params:[]};
+    loadWrapJsonObject({wrapMeta:{moduleName:'sub',ports:[]}},'sub.mica.json')`);
+  const res=k.call('loadFiles',{defines:'X=1',files:[{name:'sub.sv',content:'module sub();endmodule'}]});
+  assert.ok(res.ok,JSON.stringify(res));
+  assert.ok(run("parser.modules['ext.sv::ext']"));
+  assert.ok(run("parser.modules['sub.sv::sub'].wrapData"));
+  assert.equal(run("parser.getModules().filter(m=>m.name==='sub').length"),1);
+});
+
+test('MICA305: direction edits swap slices and keep inversion, wrap resolves instance references',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'sender.sv',content:'module sender(output logic [15:0] y); endmodule'}]);
+  apply({op:'create_user_module',name:'client',instanceName:'u',ports:[{name:'x',direction:'output',width:'[15:0]'}]},
+    {op:'instantiate',module:'sender',name:'s'});
+  run("var ids305=Object.keys(instances);addConnection(ids305[0],'x',ids305[1],'y',{srcSlice:'[7:0]',dstSlice:'[15:8]',invert:true})");
+  apply({op:'edit_user_module',name:'client',updatePorts:[{name:'x',direction:'input'}]});
+  assert.equal(run("connections.map(c=>[c.srcPort,c.srcSlice,c.dstPort,c.dstSlice,c.invert,c.warn].join()).join()"),'y,[15:8],x,[7:0],true,false');
+  apply({op:'wrap',name:'nested',instances:['u'],portRenames:{'u.x':'incoming'}});
+  assert.equal(run('computeWrapperBoundaryPorts(wrappers[0])[0].portName'),'incoming');
+});
+
+test('MICA305: standalone keeps implicit macro providers even when an unused module includes them',async()=>{
+  const {run,apply}=await auditDddKernel([
+    {name:'defs.vh',content:'`define NUM 8'},
+    {name:'unused.sv',content:'`include "defs.vh"\nmodule unused;endmodule'},
+    {name:'consumer.sv',content:'module consumer(input logic [`NUM-1:0] x);endmodule'}]);
+  apply({op:'instantiate',module:'consumer',name:'u'});
+  const list=run("_genFilelist('top',{filelistMode:'standalone'})");
+  assert.match(list,/defs\.vh/);
+  assert.doesNotMatch(list,/unused\.sv/);
+});
+
+test('MICA305: protocol parity spelling and sliced struct matching',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'parity.sv',content:`
+    package p; typedef struct packed {logic [15:0] v;} packet_t; endpackage
+    module master(output p::packet_t payload,output logic paddrchk); endmodule
+    module slave(input logic [7:0] payload,input logic paddr_chk); endmodule`}]);
+  apply({op:'instantiate',module:'master',name:'m'},{op:'instantiate',module:'slave',name:'s'});
+  run(`var [m305,s305]=Object.values(instances);
+    var gate305=(a,b,ctx)=>matcher.checkHardGates(m305,m305.getPort(a),s305,s305.getPort(b),ctx)`);
+  assert.ok(run("gate305('paddrchk','paddr_chk').ok"));
+  assert.ok(run("_isParityPort('dfi_parity_in')"));
+  assert.equal(run("gate305('payload','payload').reason"),'type_mismatch');
+  assert.ok(run("gate305('payload','payload',{grpA:{slotMeta:{portSlices:{payload:'[7:0]'}}}}).ok"));
+});
+
+test('MICA306: normalize input/inout with slices, inversion and overlapping drivers',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'io.sv',content:`
+    module sink(input [3:0] d);endmodule
+    module pad(inout wire io);endmodule
+    module source(output y);endmodule`}]);
+  apply({op:'instantiate',module:'sink',name:'u'},{op:'instantiate',module:'pad',name:'p'},
+    {op:'instantiate',module:'source',name:'s'},
+    {op:'connect',src:'u.d',srcSlice:'[2]',dst:'p.io',invert:true});
+  run("var [u306,p306]=Object.values(instances);addConnection(p306.id,'io',u306.id,'d',{dstSlice:'[2]'})");
+  assert.equal(run('connections.map(c=>[c.srcPort,c.dstPort,c.dstSlice,c.invert].join()).join()'),'io,d,[2],true');
+  assert.match(run("_genExportVerilog('top')"),/\[2\]\s*=\s*~/);
+  apply({op:'connect',src:'s.y',dst:'u.d',dstSlice:'[2]'});
+  assert.ok(run("collectErrors().some(e=>e.type==='multidrv')"));
+});
+
+test('MICA306: parity suffixes pass parity gates and reload removes stale bindings',async()=>{
+  const name='bus.sv',content=`module src(output paddrchk,reqpar,paddr);endmodule
+    module dst(input paddrchk_i,reqpar_o);endmodule`;
+  const {run,apply,k}=await auditDddKernel([{name,content}]);
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'d'});
+  run(`var [s306,d306]=Object.values(instances);
+    var gate306=(a,b)=>matcher.checkHardGates(s306,s306.getPort(a),d306,d306.getPort(b));
+    d306._ties={paddrchk_i:'0'};d306._constSlices={reqpar_o:[{slice:'[0]',value:'1'}]}`);
+  assert.ok(run("gate306('paddrchk','paddrchk_i').ok&&gate306('reqpar','reqpar_o').ok"));
+  assert.equal(run("gate306('paddr','paddrchk_i').reason"),'parity_sideband_mismatch');
+  assert.ok(k.call('loadFiles',{files:[{name,content:content.replace('dst(input','dst(output')}]}).ok);
+  assert.ok(run("d306.getPort('paddrchk_i').direction==='output'&&!d306._ties.paddrchk_i&&!d306._constSlices.reqpar_o"));
+});
+
+test('MICA306: slice suggestions honor vector orientation, constants and top ties',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'sl.sv',content:
+    'module sl(output [3:0] y,input [0:11] d);endmodule'}]);
+  apply({op:'instantiate',module:'sl',name:'u'},{op:'connect',src:'u.y',dst:'u.d'});
+  assert.equal(run("_formatLowSlice({width:'[15:8]'},4,{})"),'[11:8]');
+  assert.equal(run("_formatLowSlice({width:'[0:7]'},4,{})"),'[0:3]');
+  assert.equal(run(`var sl306=Object.values(instances)[0];
+    sl306._constSlices={d:[{slice:'[0:3]',value:'0'}]};
+    sl306._sliceTopTies={d:[{slice:'[4:7]',topName:'u'}]};
+    _suggestNextDstSlice(connections[0])`),'[8:11]');
+  assert.equal(run("connections[0].netName='bad-name';collectErrors().filter(e=>e.type==='topname').length"),2);
+});
+
+test('MICA306: ignore fake module declarations and refuse partial struct expansion',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'nested.sv',content:`
+    package foo; localparam string LABEL="module fake(); endmodule";endpackage
+    typedef struct packed {struct packed {logic a; logic b;} sub; logic c;} nested_t;
+    module actual(input nested_t data);endmodule`}]);
+  assert.equal(run('Object.values(parser.modules).map(m=>m.name).join()'),'actual');
+  assert.equal(run("parser.getStruct('nested_t').fields.map(f=>f.name).join()"),'c');
+  apply({op:'instantiate',module:'actual',name:'u'});
+  const res=k.call('apply',{ops:[{op:'expand_struct',target:'u.data'}]});
+  assert.equal(res.ok,false);
+  assert.match(JSON.stringify(res),/unsupported fields/);
+});
+
+test('MICA306: guard split slots and warn for missing rename keys even on empty boundaries',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'slot.sv',content:'module slot(input [7:0] a,b);endmodule'}]);
+  const group={op:'group_op',instance:'u',group:'DATA'};
+  apply({op:'instantiate',module:'slot',name:'u'},{...group,action:'create',ports:['a','b']},
+    {...group,action:'split_slots',slotCount:2});
+  const slot=run('Object.values(instances)[0].portGroups[0].name');
+  const repeat=k.call('apply',{ops:[{...group,action:'split_slots',slotCount:2,group:slot}]});
+  assert.equal(repeat.ok,false);
+  assert.match(repeat.error,/merge_slots/);
+  for(const op of [{op:'wrap',instances:['u']},{op:'edit_wrapper'}]){
+    const res=k.call('apply',{ops:[{...op,name:'box',portRenames:{missing:'renamed'}}]});
+    assert.ok(res.ok,JSON.stringify(res));
+    assert.match(res.opResults[0].warnings[0],/missing/);
+  }
+});
+
+test('MICA306: unresolved external typedef elements use SV context-sized fill',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'extern.sv',content:
+    'module src(output ext_pkg::cfg_t y);endmodule module dst(input ext_pkg::cfg_t [3:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'u'},
+    {op:'connect',src:'s.y',dst:'u.d',dstSlice:'[0]'});
+  assert.match(run("_genExportVerilog('top')"),/\[3:1\] = '0;/);
+});
+
+test('MICA40: cascaded taps preserve driver width, direction, slices and wrapper parameter forwarding',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'chain.sv',content:
+    'module producer(output [31:0] bus);endmodule module sink #(parameter DW=4)(input [7:0] d);endmodule'}]);
+  apply(...['z','a','b','x'].map(name=>({op:'instantiate',module:name==='z'?'producer':'sink',name})),
+    {op:'connect',src:'z.bus',dst:'a.d',srcSlice:'[15:8]'},{op:'connect',src:'a.d',dst:'b.d'});
+  const flat=run("_genExportVerilog('top')");
+  assert.match(flat,/wire \[31:0\] w_z_bus;/);
+  assert.equal(flat.match(/\.d\(w_z_bus\[15:8\]\)/g).length,2);
+  apply({op:'wrap',name:'inner_w',instances:['z','a'],params:{DW:16}},
+    {op:'wrap',name:'outer_w',instances:['z','a','x'],params:{DW:32}});
+  run("var tap40=Object.values(instances)[1];tap40.params.DW='DW'");
+  assert.equal(Number(run('tap40.getEvalParams().DW')),32);
+  apply({op:'set_top_config',topParams:{DW:64}});
+  assert.equal(Number(run('tap40.getEvalParams().DW')),64);
+  const nested=run("_genExportVerilog('top')");
+  assert.equal(nested.match(/output \[31:0\] w_z_bus/g).length,2);
+  assert.equal(run("computeWrapperBoundaryPorts(wrappers[1]).map(p=>[p.autoName,p.direction,p.width].join()).join()"),'w_z_bus,output,[31:0]');
+});
+
+test('MICA40: explicit interface placement is identical in wrapper JSON and SV',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'bus.sv',content:
+    'interface bus_if; logic d; modport master(output d); modport slave(input d); endinterface\nmodule a(bus_if.master m);endmodule module b(bus_if.slave s);endmodule'}]);
+  apply(...['bus_if','a','b'].map(module=>({op:'instantiate',module,name:'u_'+module})),
+    {op:'connect',src:'u_bus_if.master',dst:'u_a.m'},{op:'connect',src:'u_bus_if.slave',dst:'u_b.s'},
+    {op:'wrap',name:'box',instances:['u_bus_if','u_b']});
+  const files=run('_buildWrapperSubtree(wrappers[0]).files');
+  const data=JSON.parse(new TextDecoder().decode(files['box.mica.json']));
+  const sv=new TextDecoder().decode(files['box.sv']);
+  assert.deepEqual(Object.values(data.instances).map(i=>i.instanceName),['u_b']);
+  assert.equal(data.wrapMeta.ports.length,1);
+  assert.equal(data.wrapMeta.ports[0].direction,'interface');
+  assert.ok(sv.includes('bus_if.slave '+data.wrapMeta.ports[0].name),sv);
+  assert.equal(run('wrappers[0].instances.size'),2);
+});
+
+test('MICA40: large non-ANSI declarations, body macros, strings and default arguments',async()=>{
+  const prefix='localparam string MSG="module fake();";\n`define W(N=(4+4), K=1) (N-K)\n';
+  const body='module big(a,b);\n`define NEXT 12\n'+('/* padding */\n'.repeat(151000))+
+    'localparam SIZE=8;\ninput\n [`W(,1):0] a;\noutput [SIZE-1:0] b;\nendmodule\nmodule after_m(input [`NEXT-1:0] d);endmodule';
+  const {run}=await auditDddKernel([{name:'big.v',content:prefix+body}]);
+  assert.equal(run("parser.modules['big.v::big'].isHeaderOnly"),true);
+  assert.equal(run("parser.modules['big.v::big'].ports.map(p=>p.direction+p.width).join()"),'input[((4+4)-1):0],output[SIZE-1:0]');
+  assert.equal(run("parser.modules['big.v::big'].params[0].name"),'SIZE');
+  assert.equal(run("parser.modules['big.v::after_m'].ports[0].width"),'[12-1:0]');
+  assert.ok(run("parser.parseFile('bad.v','module bad(a,b);input a;endmodule',{headerOnly:true});parser.parseWarnings.some(w=>w.module==='bad'&&w.msg.includes('b'))"));
+});
+
+test('MICA40: standalone retains package types in headers and package macro providers',async()=>{
+  const {run,apply}=await auditDddKernel([
+    {name:'a_pkg.sv',content:'package a_pkg; typedef logic [`BITS-1:0] mode_t;endpackage'},
+    {name:'dut.sv',content:'module dut #(parameter a_pkg::mode_t MODE=0)(input [`COUNT-1:0] d);endmodule'},
+    {name:'z_macros.sv',content:'`define BITS 8'},
+    {name:'p.sv',content:'`define COUNT 8\npackage p;endpackage'}]);
+  apply({op:'instantiate',module:'dut',name:'u'});
+  const list=run("_genFilelist('top',{filelistMode:'standalone'})");
+  assert.match(list,/z_macros\.sv[\s\S]*a_pkg\.sv[\s\S]*dut\.sv/);
+  assert.match(list,/p\.sv[\s\S]*dut\.sv/);
+});
+
+test('MICA40: legacy metadata, selective regroup and deleted lightweight modules',async()=>{
+  const {k,run,apply}=await auditDddKernel([
+    {name:'old.sv',content:'localparam SIZE=`BITS; typedef struct packed { logic [SIZE-1:0] data; } packet_t; module old(input a,b);endmodule'},
+    {name:'defs.vh',content:'`define BITS 8'}]);
+  apply({op:'instantiate',module:'old',name:'u'});
+  run("var ws40=_buildWorkspacePayload(true); delete ws40.parserUnitParams; delete ws40.parserStructs; loadWorkspaceFromObject(ws40)");
+  assert.equal(run("parser.getStruct('packet_t').totalBits"),8);
+  run("Object.values(instances)[0].portGroups=[{name:'heuristic',portNames:['a','b']}]");
+  assert.ok(k.call('loadFiles',{files:[{name:'extra.sv',content:'module extra();endmodule'}],defines:'EXTRA=1'}).ok);
+  assert.equal(run("Object.values(instances)[0].portGroups[0].name"),'heuristic');
+  run("var light40=_buildWorkspacePayload(false);light40.sourceFiles={'old.sv':'module other();endmodule'};loadWorkspaceFromObject(light40)");
+  assert.ok(run("!parser.modules['old.sv::old']&&parser.unresolvedModules['old.sv::old']&&parser.parseWarnings.some(w=>w.module==='old')"));
+});
+
+test('MICA40: mixed slices and inversion survive subtree export and reattachment',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'s.sv',content:
+    'module src(output [15:0] y);endmodule module dst(input [7:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},...['a','b'].map(name=>({op:'instantiate',module:'dst',name})),
+    {op:'connect',src:'s.y',dst:'a.d',srcSlice:'[7:0]',invert:true},
+    {op:'connect',src:'s.y',dst:'b.d',srcSlice:'[15:8]'},
+    {op:'wrap',name:'inner_box',instances:['a'],portRenames:{w_s_y:'low'}},
+    {op:'wrap',name:'outer_box',instances:['a','b'],portRenames:{w_s_y:'bus'}});
+  const json=run("new TextDecoder().decode(_buildWrapperSubtree(wrappers[1]).files['outer_box.mica.json'])");
+  const payload=JSON.parse(json);
+  assert.deepEqual(payload.wrappers[0].portRenames,{bus:'low'});
+  assert.equal(payload.wrapMeta.ports[0].width,'[15:0]');
+  const next=await auditDddKernel([{name:'outer_box.mica.json',content:json},
+    {name:'source.sv',content:'module drive(output [15:0] y);endmodule'}]);
+  next.apply({op:'instantiate',module:'drive',name:'u'},{op:'instantiate',module:'outer_box',name:'box'},
+    {op:'connect',src:'u.y',dst:'box.bus'},{op:'wrap',name:'container',instances:['box']});
+  next.run('Object.assign(wrappers[0],{w:100,h:60});');
+  next.apply({op:'unpack_wrap',name:'box'});
+  assert.equal(next.run("connections.map(c=>instances[c.dstInst].instanceName+c.srcSlice+c.invert).sort().join()"),'a[7:0]true,b[15:8]false');
+  assert.ok(next.run('!wrappers[0].parent&&wrappers[1].parent===wrappers[0].id&&wrappers[2].parent===wrappers[1].id'));
+});
+
+test('MICA40: multidimensional unpack, wired float cleanup and enclosing bounds',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'wrap.sv',content:
+    'module leaf(output logic [7:0] arr[1:0],output y);endmodule module box(output [7:0] x,output y);endmodule module sink(input [3:0] d,input en);endmodule'}]);
+  apply({op:'instantiate',module:'box',name:'u_box'},{op:'instantiate',module:'sink',name:'u_sink'},
+    {op:'connect',src:'u_box.x',srcSlice:'[3:0]',dst:'u_sink.d'});
+  run(`var box40=parser.modules['wrap.sv::box'];
+    Object.values(instances)[0]._ties.y='float';
+    box40.wrapData={instances:{i:{id:'i',moduleKey:'wrap.sv::leaf',instanceName:'u_child',x:0,y:0},
+      j:{id:'j',moduleKey:'wrap.sv::sink',instanceName:'u_other',x:400,y:0}},
+      connections:[{srcInst:'i',srcPort:'y',dstInst:'j',dstPort:'en'}],
+      wrappers:[{id:'nested',name:'child_box',instances:['i','j'],x:-100,y:-100,w:1200,h:800}]};
+    box40.wrapMeta={pinMap:{x:['u_child.arr[0][7:0]'],y:['u_child.y']}}`);
+  apply({op:'unpack_wrap',name:'u_box'});
+  assert.equal(run("connections.find(c=>c.srcPort==='arr').srcSlice"),'[0][3:0]');
+  assert.ok(run("!Object.values(instances).find(i=>i.instanceName==='u_child')._ties.y"));
+  assert.ok(run("wrappers[0].w>1200&&wrappers[0].h>800&&wrappers[1].parent===wrappers[0].id"));
+});
+
+test('MICA40: virtual slot edits require merging, removal of a header reparses conditional ports',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'defs.vh',content:'`define DEBUG 1'},
+    {name:'dut.sv',content:'module dut(input [7:0] a,b\n`ifdef DEBUG\n,input dbg\n`endif\n);endmodule'}]);
+  apply({op:'instantiate',module:'dut',name:'u'},
+    {op:'group_op',instance:'u',action:'create',group:'DATA',ports:['a','b']},
+    {op:'group_op',instance:'u',action:'split_slots',group:'DATA',slotCount:2});
+  const group=run("Object.values(instances)[0].portGroups[0].name");
+  for(const action of ['rename','add_ports','delete']){
+    const res=k.call('apply',{ops:[{op:'group_op',instance:'u',action,group,newName:'new',ports:['dbg']}]});
+    assert.match(res.error,/merge_slots/);
+  }
+  assert.ok(run("Object.values(instances)[0].getPort('dbg')"));
+  run("removeFile('defs.vh')");
+  assert.ok(run("!Object.values(instances)[0].getPort('dbg')"));
 });

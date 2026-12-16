@@ -39,13 +39,16 @@ function duplicateInstance(id){
   const ids=getSelectedIds();
   if(ids.size>1){
     // Multi-instance duplicate
+    if(![...ids].some(sid=>instances[sid]&&parser.getModule(instances[sid].moduleKey))){
+      toast('Module def not found','error');return;
+    }
     saveSnapshot();
     const oldToNew={};const newIds=[];
     const selSet=new Set(ids);
     for(const sid of ids){
       const src=instances[sid];if(!src)continue;
       const md=parser.getModule(src.moduleKey);if(!md)continue;
-      const inst=new Instance(md,src.x+30,src.y+30);inst.instanceName=inst._autoName(md.name);
+      const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
       inst.params={...src.params};
       inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
       inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
@@ -65,9 +68,10 @@ function duplicateInstance(id){
       inst.clockGroups=src.clockGroups?JSON.parse(JSON.stringify(src.clockGroups)):null;
       inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
       instances[inst.id]=inst;
-      if(typeof assignToWrapper==='function')assignToWrapper(inst);
+      if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
       oldToNew[sid]=inst.id;newIds.push(inst.id);
     }
+    if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
     // Duplicate connections
     let copied=0;
     for(const c of [...connections]){
@@ -79,6 +83,9 @@ function duplicateInstance(id){
           connections.push({id:'c'+(connIdCounter++),srcInst:nid,srcPort:c.srcPort,dstInst:ndid,dstPort:c.dstPort,warn:c.warn,srcSlice:c.srcSlice??null,dstSlice:c.dstSlice??null,netName:null,invert:!!c.invert});
           copied++;
         }
+      }else if(srcInSel&&oldToNew[c.srcInst]&&instances[c.srcInst]?.getPort(c.srcPort)?.direction==='inout'&&instances[c.dstInst]?.getPort(c.dstPort)?.direction==='inout'){
+        connections.push({...c,id:'c'+(connIdCounter++),srcInst:oldToNew[c.srcInst],netName:null});
+        copied++;
       }else if(dstInSel){
         // Destination in selected set → copy incoming connection to new copy (skip scalar interface ports)
         const ndid=oldToNew[c.dstInst];
@@ -95,15 +102,15 @@ function duplicateInstance(id){
     renderAllInstances();
     liftSelectedInstance(selectedId);
     updateProps();
-    toast(`Duplicated ${ids.size} instance(s), ${copied} connection(s)`,'success');
-    logMsg(`Multi-duplicated ${ids.size} instances → ${copied} connections`);
+    toast(`Duplicated ${newIds.length} instance(s), ${copied} connection(s)`,'success');
+    logMsg(`Multi-duplicated ${newIds.length} instances → ${copied} connections`);
     return;
   }
   // Single instance duplicate (original behavior)
   const src=instances[id];if(!src)return;
-  saveSnapshot();
   const md=parser.getModule(src.moduleKey);if(!md){toast('Module def not found','error');return;}
-  const inst=new Instance(md,src.x+30,src.y+30);inst.instanceName=inst._autoName(md.name);
+  saveSnapshot();
+  const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
   inst.params={...src.params};
   inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
   inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
@@ -126,7 +133,10 @@ function duplicateInstance(id){
   // Duplicate incoming connections (other modules' outputs → src's inputs → also connect to new instance)
   let copied=0;
   for(const c of [...connections]){
-    if(c.dstInst===id){
+    if(c.srcInst===id&&c.dstInst!==id&&inst.getPort(c.srcPort)?.direction==='inout'&&instances[c.dstInst]?.getPort(c.dstPort)?.direction==='inout'){
+      connections.push({...c,id:'c'+(connIdCounter++),srcInst:inst.id,netName:null});
+      copied++;
+    }else if(c.dstInst===id){
       const dpObj=inst.getPort(c.dstPort);
       if(dpObj?.direction==='interface'&&!/monitor/i.test(dpObj.ifModport||''))continue;
       // Direct push to avoid double snapshot; remap self-loop srcInst to new copy

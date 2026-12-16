@@ -19,7 +19,7 @@ function addWrapperBox(){
     // Find the highest-level (most ancestral) among them
     let topW=null;
     if(exactWrappers.length>0){
-      const depth=w=>{let d=0,p=w.parent;while(p){d++;const pw=wrappers.find(x=>x.id===p);if(!pw)break;p=pw.parent;}return d;};
+      const depth=wrapper=>{let d=0,p=wrapper.parent;while(p){d++;const pw=wrappers.find(parent=>parent.id===p);if(!pw)break;p=pw.parent;}return d;};
       exactWrappers.sort((a,b)=>depth(a)-depth(b)); // shallow first
       topW=exactWrappers[0];
     }
@@ -150,7 +150,8 @@ function renderWrappers(){
     });
     div.querySelector('.wrapper-type').addEventListener('blur',()=>{
       const nt=div.querySelector('.wrapper-type').textContent.trim();
-      if(nt&&nt!==w.name){
+      if(!nt){div.querySelector('.wrapper-type').textContent=w.name;return;}
+      if(nt!==w.name){
         if(typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(nt)){
           div.querySelector('.wrapper-type').textContent=w.name;
           if(typeof toast==='function')toast(`Invalid SV identifier: "${nt}"`,'error');
@@ -227,8 +228,6 @@ function deleteWrapper(w){
   if(selectedWrapper&&selectedWrapper.id===w.id)selectedWrapper=null;
   const hadParams=Array.isArray(w.params)&&w.params.length>0;
   const affectedIds=[...(w.instances||[])];
-  // Move instances out to top level
-  for(const id of w.instances){} // instances stay
   // Reassign children to parent or top level
   for(const cw of wrappers){
     if(cw.parent===w.id)cw.parent=w.parent||null;
@@ -241,13 +240,6 @@ function deleteWrapper(w){
   }
   renderWrappers();renderAllInstances();updateProps();
   toast(`Wrapper deleted`,'info');
-}
-function updateWrapperModuleType(newName){
-  if(!selectedWrapper)return;
-  selectedWrapper.name=newName;
-  selectedWrapper.instanceName='u_'+newName.toLowerCase().replace(/[^a-z0-9_]/g,'_');
-  renderWrappers();
-  updateProps();
 }
 // Recount instances + nested wrapper counts
 function wrapperTotalInsts(w){
@@ -266,10 +258,8 @@ function rebuildWrapperHierarchy(){
       const owSet=new Set([...ow.instances]);
       if(![...wSet].every(id=>owSet.has(id)))continue;
       if(owSet.size===wSet.size&&ow.w*ow.h<=w.w*w.h)continue; // equal set: must be larger
-      const better=!best
-        ||owSet.size<bestSize
-        ||(owSet.size===bestSize&&owSet.size===wSet.size&&ow.w*ow.h<best.w*best.h) // equal sets: tighter fit
-        ||(owSet.size===bestSize&&owSet.size>wSet.size&&ow.w*ow.h>best.w*best.h); // superset: larger wins
+      // For equal candidate sets, the smaller enclosing wrapper is the direct parent.
+      const better=!best||owSet.size<bestSize||(owSet.size===bestSize&&ow.w*ow.h<best.w*best.h);
       if(better){best=ow;bestSize=owSet.size;}
     }
     w.parent=best?best.id:null;
@@ -285,16 +275,6 @@ function rebuildWrapperHierarchy(){
   }
 }
 
-// Find the innermost wrapper containing a point
-function getWrapperAt(x,y){
-  let best=null;
-  for(const w of wrappers){
-    if(x>=w.x&&x<=w.x+w.w&&y>=w.y&&y<=w.y+w.h){
-      if(!best||(w.w*w.h<best.w*best.h))best=w; // pick innermost (smallest area)
-    }
-  }
-  return best;
-}
 // Assign instance to all wrappers containing its center
 function assignToWrapper(inst,opts={}){
   if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(inst.id))return;
@@ -302,6 +282,7 @@ function assignToWrapper(inst,opts={}){
   const iw=dom?dom.getBoundingClientRect().width/zoom:220;
   const ih=dom?dom.getBoundingClientRect().height/zoom:60;
   const cx=inst.x+iw/2,cy=inst.y+ih/2;
+  const previousScopes=new Set(wrappers.filter(w=>w.params?.length&&w.instances.has(inst.id)));
   // Clear from all non-collapsed wrappers
   for(const w2 of wrappers){if(!w2.collapsed)w2.instances.delete(inst.id);}
   // Add to all wrappers containing this point (not just innermost)
@@ -311,8 +292,17 @@ function assignToWrapper(inst,opts={}){
       w.instances.add(inst.id);
     }
   }
+  const changed=wrappers.some(w=>w.params?.length&&previousScopes.has(w)!==w.instances.has(inst.id));
+  if(opts.deferRender&&opts.changedScopes){
+    if(changed)opts.changedScopes.add(inst);
+    return;
+  }
   if(!opts.deferRender)rebuildWrapperHierarchy();
-  if(!opts.deferRender)renderWrappers();
+  if(changed)inst.invalidateMeta?.();
+  if(!opts.deferRender){
+    if(changed){refreshConnectionWarnings();renderAllInstances();}
+    else renderWrappers();
+  }
 }
 function wrapperSubtree(w){
   const ids=new Set([w.id]);
@@ -673,14 +663,19 @@ function unpackWrapToLocal(instId,opts={}){
     }
   }
   for(const [fn,code] of Object.entries(wd.sourceFiles||{})){if(!parser.sourceFiles[fn])parser.sourceFiles[fn]=code;}
-  if(wd.parserDefines)Object.assign(parser.defines,wd.parserDefines);
-  if(wd.parserPackages)Object.assign(parser.packages||{},wd.parserPackages);
-  if(wd.parserStructs)Object.assign(parser.structs||{},wd.parserStructs);
-  if(wd.unitParams)Object.assign(parser.unitParams||={},wd.unitParams);
-  if(wd.parserUnitParams)Object.assign(parser.unitParams||={},wd.parserUnitParams);
+  const fillMissing=(dst,src)=>{
+    for(const [key,value] of Object.entries(src||{})){
+      if(!Object.hasOwn(dst,key))Object.defineProperty(dst,key,{value,writable:true,enumerable:true,configurable:true});
+    }
+  };
+  fillMissing(parser.defines,wd.parserDefines);
+  fillMissing(parser.packages||={},wd.parserPackages);
+  fillMissing(parser.structs||={},wd.parserStructs);
+  fillMissing(parser.unitParams||={},wd.parserUnitParams);
+  fillMissing(parser.unitParams,wd.unitParams);
   if(wd.parserFileUnitParams)for(const [fn,up] of Object.entries(wd.parserFileUnitParams))if(!parser.fileUnitParams[fn])parser.fileUnitParams[fn]={...up};
   if(wd.parserFileUnitImports)for(const [fn,imps] of Object.entries(wd.parserFileUnitImports))if(!parser.fileUnitImports[fn])parser.fileUnitImports[fn]=[...imps];
-  if(wd.parserUnitParamFiles)Object.assign(parser._unitParamFiles||={},wd.parserUnitParamFiles);
+  fillMissing(parser._unitParamFiles||={},wd.parserUnitParamFiles);
   // 2. Instantiate child instances with remapped unique IDs and offset positions
   const idMap={};
   const newInstIds=[];
@@ -735,7 +730,7 @@ function unpackWrapToLocal(instId,opts={}){
   // 3. Recreate internal connections
   for(const c of (wd.connections||[])){
     const sId=idMap[c.srcInst],dId=idMap[c.dstInst];
-    if(sId&&dId)addConnection(sId,c.srcPort,dId,c.dstPort,{skipSnapshot:true,srcSlice:c.srcSlice,dstSlice:c.dstSlice,invert:c.invert,netName:c.netName});
+    if(sId&&dId)addConnection(sId,c.srcPort,dId,c.dstPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:c.srcSlice,dstSlice:c.dstSlice,invert:c.invert,netName:c.netName});
   }
   // 4. Reconnect external connections & migrate parent _ties via wrapMeta.pinMap
   const extConns=connections.filter(c=>c.srcInst===instId||c.dstInst===instId);
@@ -746,19 +741,33 @@ function unpackWrapToLocal(instId,opts={}){
     return m?{cName:m[1],cPort:m[2],cSlice:m[3]||null}:null;
   };
   const _foldSlice1D=(baseSl,subSl,targetPort)=>{
+    const base=_extractTopBrackets(baseSl),sub=_extractTopBrackets(subSl);
+    if(base.length>1||sub.length>1){
+      const leading=base.slice(0,-1);
+      if(!base.length||!sub.length||leading.some(b=>b.inner.includes(':')))return null;
+      const dims=targetPort?.dimensions||[];
+      const packed=_extractTopBrackets(targetPort?.width);
+      const remaining={...targetPort,dimensions:dims.slice(leading.length),
+        width:packed.slice(Math.max(0,leading.length-dims.length)).map(b=>b.raw).join('')};
+      const folded=_foldSlice1D(base.at(-1).raw,sub[0].raw,remaining);
+      return folded?leading.map(b=>b.raw).join('')+folded+sub.slice(1).map(b=>b.raw).join(''):null;
+    }
     const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
     const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
     if(!bm||!sm)return null;
     const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
     // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
     const packedCnt=targetPort?.width?_extractTopBrackets(targetPort.width).length:0;
-    if(bm[2]==null&&(hasUnpacked||packedCnt>=2))return `${baseSl.trim()}${subSl.trim()}`;
-    if(hasUnpacked)return null;
+    if(bm[2]==null&&(hasUnpacked||packedCnt>=2||(packedCnt===1&&_hasMultiBitElement(targetPort))))return `${baseSl.trim()}${subSl.trim()}`;
     const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
     const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
     const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
     const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
     if(nHi>hi)return null;
+    if(bHi<bLo){
+      const start=hi-Math.max(sHi,sLo),end=hi-Math.min(sHi,sLo);
+      return start===end?'['+start+']':'['+start+':'+end+']';
+    }
     return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
   };
 
@@ -776,7 +785,7 @@ function unpackWrapToLocal(instId,opts={}){
         for(const dRef of (pinMap[ec.dstPort]||[])){
           const dpr=_parsePinRef(dRef);if(!dpr)continue;
           const dTarget=oldInstNameMap.get(dpr.cName);if(!dTarget||!dpr.cPort)continue;
-          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,srcSlice:composeSlice(spr,ec.srcSlice,sTarget),dstSlice:composeSlice(dpr,ec.dstSlice,dTarget),invert:ec.invert,netName:ec.netName});
+          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:composeSlice(spr,ec.srcSlice,sTarget),dstSlice:composeSlice(dpr,ec.dstSlice,dTarget),invert:ec.invert,netName:ec.netName});
         }
       }
       continue;
@@ -788,8 +797,12 @@ function unpackWrapToLocal(instId,opts={}){
       if(!pr)continue;
       const targetId=oldInstNameMap.get(pr.cName);
       if(!targetId||!pr.cPort)continue;
-      if(isSrc)addConnection(targetId,pr.cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,srcSlice:composeSlice(pr,ec.srcSlice,targetId),dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
-      else addConnection(ec.srcInst,ec.srcPort,targetId,pr.cPort,{skipSnapshot:true,srcSlice:ec.srcSlice,dstSlice:composeSlice(pr,ec.dstSlice,targetId),invert:ec.invert,netName:ec.netName});
+      if(isSrc)addConnection(targetId,pr.cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:composeSlice(pr,ec.srcSlice,targetId),dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
+      else{
+        const transform=mod.wrapMeta?.pinTransforms?.[topPort]?.[ref];
+        const srcSlice=composeSlice({cSlice:ec.srcSlice,cPort:ec.srcPort},transform?.srcSlice,ec.srcInst);
+        addConnection(ec.srcInst,ec.srcPort,targetId,pr.cPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice,dstSlice:composeSlice(pr,ec.dstSlice,targetId),invert:!!ec.invert!==!!transform?.invert,netName:ec.netName});
+      }
     }
   }
   for(const [topPort,tv] of Object.entries(inst._ties||{})){
@@ -806,7 +819,7 @@ function unpackWrapToLocal(instId,opts={}){
           if(!tInst._sliceTopTies)tInst._sliceTopTies={};
           if(!Array.isArray(tInst._sliceTopTies[pr.cPort]))tInst._sliceTopTies[pr.cPort]=[];
           tInst._sliceTopTies[pr.cPort].push({slice:pr.cSlice,topName:tv.slice(4)});
-        }else if(tv==='0'||tv==='1'||/^\d*'[bdho]/i.test(String(tv))||/^'[01]$/.test(String(tv))||/^\{.+\}$/.test(String(tv).trim())){
+        }else if(tv==='0'||tv==='1'||/^\d*'[bdho]/i.test(String(tv))||/^'[01]$/.test(String(tv))||/^'?\{.+\}$/.test(String(tv).trim())){
           if(!tInst._constSlices)tInst._constSlices={};
           if(!Array.isArray(tInst._constSlices[pr.cPort]))tInst._constSlices[pr.cPort]=[];
           tInst._constSlices[pr.cPort].push({slice:pr.cSlice,value:tv==='1'?"'1":(tv==='0'?"'0":String(tv))});
@@ -814,6 +827,7 @@ function unpackWrapToLocal(instId,opts={}){
         continue;
       }
       const isWiredOut=tPort?.direction==='output'&&connections.some(c=>(c.srcInst===targetId&&c.srcPort===pr.cPort)||(c.dstInst===targetId&&c.dstPort===pr.cPort));
+      if(tv==='float'&&isWiredOut)continue;
       if(typeof tv==='string'&&tv.startsWith('top:')&&isWiredOut){
         if(!tInst._exposeTop)tInst._exposeTop={};
         tInst._exposeTop[pr.cPort]=tv.slice(4);
@@ -909,7 +923,12 @@ function unpackWrapToLocal(instId,opts={}){
       for(const nid of newInstIds)ow.instances.add(nid);
     }
   }
-  if(typeof waypoints!=='undefined'){for(let i=waypoints.length-1;i>=0;i--)if(waypoints[i].srcInstId===instId&&typeof deleteWaypoint==='function')deleteWaypoint(waypoints[i]);}
+  if((typeof _micaPreview==='undefined'||!_micaPreview)&&typeof waypoints!=='undefined'){for(let i=waypoints.length-1;i>=0;i--)if(waypoints[i].srcInstId===instId&&typeof deleteWaypoint==='function')deleteWaypoint(waypoints[i]);}
+  if((typeof _micaPreview==='undefined'||!_micaPreview)&&typeof document!=='undefined'){
+    for(const d of document.querySelectorAll('.waypoint-dot')){
+      if(d._busSrc===instId){d._guideLine?.remove();d.remove();}
+    }
+  }
   if(selectedConnId&&extConns.some(ec=>ec.id===selectedConnId))selectedConnId=null;
   connections=connections.filter(c=>c.srcInst!==instId&&c.dstInst!==instId);
   delete instances[instId];
@@ -939,7 +958,7 @@ function unpackWrapToLocal(instId,opts={}){
     if(usedInstNames.has(cwInstName)){let k=1;while(usedInstNames.has(cwInstName+'_'+k))k++;cwInstName=cwInstName+'_'+k;}
     usedInstNames.add(cwInstName);
     const nw={
-      id:nwid,name:cwName,instanceName:cwInstName,parent:cw.parent||wid,
+      id:nwid,name:cwName,instanceName:cwInstName,parent:cw.parent||null,
       x:(cw.x||0)+ox,y:(cw.y||0)+oy,w:cw.w||240,h:cw.h||160,
       instances:new Set((cw.instances||[]).map(oid=>idMap[oid]).filter(Boolean)),
       collapsed:!!cw.collapsed,portRenames:{...(cw.portRenames||{})},params:JSON.parse(JSON.stringify(cw.params||[]))
@@ -947,7 +966,24 @@ function unpackWrapToLocal(instId,opts={}){
     wrappers.push(nw);
     addedChildWrappers.push(nw);
   }
-  for(const nw of addedChildWrappers){if(wIdMap[nw.parent])nw.parent=wIdMap[nw.parent];}
+  const enclose=(parent,child)=>{
+    const right=Math.max(parent.x+parent.w,child.x+child.w+30);
+    const bottom=Math.max(parent.y+parent.h,child.y+child.h+30);
+    parent.x=Math.min(parent.x,child.x-30);
+    parent.y=Math.min(parent.y,child.y-40);
+    parent.w=right-parent.x;parent.h=bottom-parent.y;
+  };
+  for(const id of newInstIds){
+    const child=instances[id];
+    enclose(w,{x:child.x,y:child.y,w:child.w||220,h:child.h||Math.max(100,60+24*child.ports.length)});
+  }
+  for(const nw of addedChildWrappers){
+    if(wIdMap[nw.parent])nw.parent=wIdMap[nw.parent];
+    else nw.parent=wid;
+    enclose(w,nw);
+  }
+  let enclosed=w;
+  for(const outer of containingWrappers){enclose(outer,enclosed);enclosed=outer;}
   rebuildWrapperHierarchy();
   for(const nid of newInstIds)instances[nid]?.invalidateMeta?.();
   if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);

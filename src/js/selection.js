@@ -59,13 +59,13 @@ function flashPort(instId,portName,slice=null){
   document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
   const dom=document.getElementById('inst-'+instId);if(!dom||!portName)return;
   const selector=`.port-dot[data-port="${CSS.escape(portName)}"]`;
-  const el=(slice&&dom.querySelector(`${selector}[data-slice="${CSS.escape(slice)}"]`))||dom.querySelector(selector);
+  const el=slice?(dom.querySelector(`${selector}[data-slice="${CSS.escape(slice)}"]`)||dom.querySelector(`${selector}:not([data-slice])`)):dom.querySelector(selector);
   if(el){
     const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');
     return;
   }
   const inst=instances[instId];if(!inst)return;
-  const grp=(inst.portGroups||[]).find(g=>(g.portNames||[]).includes(portName));
+  const grp=(inst.portGroups||[]).find(g=>slice&&g.slotMeta?.portSlices?.[portName]===slice)||(inst.portGroups||[]).find(g=>(g.portNames||[]).includes(portName));
   let hdr=grp?dom.querySelector(`.group-header[data-group="${CSS.escape(grp.name)}"]`):null;
   if(!hdr){
     const pObj=inst.getPort(portName);

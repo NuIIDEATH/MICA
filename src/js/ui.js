@@ -48,7 +48,6 @@ document.addEventListener('keydown',e=>{
         refreshConnectionWarnings();
         selectedConnId=null;
         renderAllInstances();
-        renderAllConnectionsRaf();
         updateProps();
       }
       logMsg('Connection deleted via Delete key');
@@ -60,7 +59,6 @@ document.addEventListener('keydown',e=>{
       refreshConnectionWarnings();
       if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
       if(typeof renderAllInstances==='function')renderAllInstances();
-      if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
       if(typeof updateProps==='function')updateProps();
     }
     else if(selectedWrapper){
@@ -81,7 +79,7 @@ document.addEventListener('keydown',e=>{
     const hiddenByCollapsed=new Set(wrappers.filter(w=>w.collapsed).flatMap(w=>[...w.instances]));
     const all=Object.keys(instances).filter(id=>!hiddenByCollapsed.has(id));
     if(all.length>0){selectedId=all[0];multiSelected=new Set(all.slice(1));}
-    renderAllInstances();renderWrappers();updateProps();
+    renderAllInstances();updateProps();
   }
   if(mod&&k==='f'&&!_isTypingTarget()){e.preventDefault();openQuickFind();}
 });
@@ -442,7 +440,7 @@ try{
   if(typeof s.rightWidth==='number')confRightWidth=Math.max(180,Math.min(480,s.rightWidth));
   if(typeof s.leftCollapsed==='boolean')confLeftCollapsed=s.leftCollapsed;
   if(typeof s.rightCollapsed==='boolean')confRightCollapsed=s.rightCollapsed;
-}catch(_){}
+}catch{}
 function _applySidebarLayout(){
   const lp=document.getElementById('left-panel'),rp=document.getElementById('right-panel');
   if(lp){lp.style.width=confLeftWidth+'px';lp.classList.toggle('collapsed',confLeftCollapsed);}
@@ -604,21 +602,18 @@ function applyNetlistCsv(text){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const {valid,invalid}=parseNetlistCsv(text);
   if(valid.length===0)return {applied:0,skipped:invalid.length};
-  saveSnapshot();
+  const before=captureState();
   const beforeLen=connections.length;
   for(const r of valid){
     addConnection(r.srcInstId,r.srcPort,r.dstInstId,r.dstPort,{
-      skipSnapshot:true,srcSlice:r.srcSlice,dstSlice:r.dstSlice,invert:r.invert,netName:r.netName,
+      skipSnapshot:true,fromAutoConnect:true,srcSlice:r.srcSlice,dstSlice:r.dstSlice,invert:r.invert,netName:r.netName,
     });
   }
   const applied=Math.max(0,connections.length-beforeLen);
-  if(applied===0){
-    if(typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
-    return {applied:0,skipped:invalid.length};
-  }
+  if(!applied)return {applied:0,skipped:invalid.length};
+  saveSnapshot({before});
   if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(typeof renderAllInstances==='function')renderAllInstances();
-  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
   if(typeof updateProps==='function')updateProps();
   if(typeof scanErrors==='function')scanErrors();
   return {applied,skipped:invalid.length};
@@ -730,7 +725,7 @@ function openQuickFind(){
     }
     for(const [pn,list] of Object.entries(inst._sliceTopTies||{})){
       for(const st of (list||[])){
-        if(st?.topName)allItems.push({kind:'Top',label:st.topName,sub:`${inst.instanceName}.${pn}${st.slice||''}`,instId:id,portName:pn});
+        if(st?.topName)allItems.push({kind:'Top',label:st.topName,sub:`${inst.instanceName}.${pn}${st.slice||''}`,instId:id,slice:st.slice||'',portName:pn});
       }
     }
   }
@@ -766,7 +761,7 @@ function openQuickFind(){
     }else if(item.instId){
       selectInstanceQuiet(item.instId);
       centerOnInstance(item.instId);
-      if(item.portName)flashPort(item.instId,item.portName);
+      if(item.portName)flashPort(item.instId,item.portName,item.slice||null);
       updateProps();
     }
   };
@@ -821,12 +816,12 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
   if('unconnInput' in s)confUnconnInput=s.unconnInput;
   if('exportPortOrder' in s)confExportPortOrder=s.exportPortOrder;
   if('theme' in s)applyTheme(s.theme); // last — applyTheme triggers _saveConf, must run after all values set
-}catch(e){}
+}catch{}
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
   const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
-  try{localStorage.setItem('mica_conf',JSON.stringify(o));}catch(_){}
+  try{localStorage.setItem('mica_conf',JSON.stringify(o));}catch{}
 }
 function toggleConfGrid(v){
   confShowGrid=v;
@@ -921,9 +916,10 @@ function _commitConfDialog(btn){
   const definesChanged=before.confDefines!==nextDefines&&Object.keys(parser.sourceFiles).length>0;
   const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
   const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines:nextDefines,confUnconnInput,confExportPortOrder};
+  const topParamsChanged=JSON.stringify(before.confTopParams||[])!==JSON.stringify(nextTopParams||[]);
   const undoWorthy=definesChanged||before.confTopName!==nextTopName||before.confCustomProto!==nextProto
     ||before.confUnconnInput!==confUnconnInput||before.confExportPortOrder!==confExportPortOrder
-    ||JSON.stringify(before.confTopParams||[])!==JSON.stringify(nextTopParams||[])
+    ||topParamsChanged
     ||groupingKeys.some(k=>before[k]!==nextConfVals[k]);
   if(undoWorthy&&typeof saveSnapshot==='function'){
     const prevTop=confTopName,prevProto=confCustomProto,prevDef=confDefines,prevTopP=confTopParams,prevUnc=confUnconnInput,prevOrd=confExportPortOrder;
@@ -944,14 +940,18 @@ function _commitConfDialog(btn){
   parser.setDefines(confDefines);
   if(definesChanged){
     parser.reparseAllSources(confDefines);
-    refreshModuleList();updateBottomSource();renderAllInstances();renderAllConnectionsRaf();
+    refreshModuleList();updateBottomSource();
   }
   const current={confCustomProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines};
-  if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto||JSON.stringify(before.confTopParams||[])!==JSON.stringify(confTopParams||[])){
+  if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto||topParamsChanged){
     for(const inst of Object.values(instances))inst.invalidateMeta?.();
   }
   if(groupingKeys.some(key=>before[key]!==current[key])){
     autoGroupAll(true);
+  }else if(topParamsChanged){
+    refreshConnectionWarnings();
+    renderAllInstances();
+    if(typeof scanErrors==='function')scanErrors();
   }
   _saveConf();ov.remove();updateProps();renderOutline();
   toast('Saved','success');

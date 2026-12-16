@@ -22,7 +22,7 @@ const server = http.createServer(async (request, response) => {
     let pathname;
     try {
       pathname = decodeURIComponent(url.pathname);
-    } catch (_) {
+    } catch {
       response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad Request');
       return;
     }

@@ -113,7 +113,7 @@ export async function createMicaKernel(opts = {}) {
   try {
     await fs.access(path.join(rootDir, 'src', 'js', 'api.js'));
     loadedFromSrc = true;
-  } catch (_) {}
+  } catch {}
 
   if (loadedFromSrc) {
     for (const rel of KERNEL_SCRIPTS) {
@@ -130,7 +130,7 @@ export async function createMicaKernel(opts = {}) {
     ];
     let html = null;
     for (const c of cands) {
-      try { html = await fs.readFile(c, 'utf8'); break; } catch (_) {}
+      try { html = await fs.readFile(c, 'utf8'); break; } catch {}
     }
     if (!html) throw new Error('Cannot locate MICA source scripts or bundled MICA.html');
     // Skip browser-only interactive scripts by signature when running standalone HTML

@@ -43,29 +43,14 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
     }
   }
   const total = Math.max(0, connections.length - beforeLen);
-  if(total)saveSnapshot({before});
+  if(!total){toast('No new signals connected','info');return;}
+  saveSnapshot({before});
   refreshConnectionWarnings();
   renderAllInstances();
-  renderAllConnectionsRaf();
   updateProps();
   toast(`Auto-connected ${total} signal(s)`, 'success');
   logMsg(`Auto-connect result: ${total} wire(s)`);
 });
-
-function autoConnectPair(sa, da) {
-  if (!sa || !da) return 0;
-  const res = matcher.matchInstances([sa, da], { existingConns: connections });
-  const beforeLen = connections.length;
-  for (const e of res.high) {
-    const prevN = connections.length;
-    addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
-    if (connections.length > prevN) {
-      const tags = [...e.reasons, ...e.warnings].join(', ');
-      logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
-    }
-  }
-  return Math.max(0, connections.length - beforeLen);
-}
 
 // [D5] Dry-Run Preview & Medium-Confidence Confirmation Modal
 // Groups by (srcInst ↔ dstInst); high (>=80) checked by default, medium (50-79) unchecked by default
@@ -208,7 +193,6 @@ function _applyAutoConnectCandidates(btn) {
   }
   refreshConnectionWarnings();
   renderAllInstances();
-  renderAllConnectionsRaf();
   updateProps();
   toast(`Connected ${applied} signal(s)`, 'success');
 }

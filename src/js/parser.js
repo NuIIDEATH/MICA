@@ -2,7 +2,7 @@
 // ============================================================
 const _PREPROC_DIRS=new Set(['define','undef','ifdef','ifndef','elsif','else','endif','include','timescale','default_nettype','celldefine','endcelldefine','resetall','pragma','line','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
 class VerilogParser{
-  constructor(){this.unresolvedModules={};this.externalRefs=[];this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.fileUnitParams={};this.fileUnitImports={};this.unitParams={};this._unitParamFiles={};this.fileMissingIncludes={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};this._lastLineMap=null;this._curFile='';}
+  constructor(){this.unresolvedModules={};this.externalRefs=[];this.externalPackageFiles={};this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.fileUnitParams={};this.fileUnitImports={};this.unitParams={};this._unitParamFiles={};this.fileMissingIncludes={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};this._lastLineMap=null;this._curFile='';}
   setDefines(text){
     this.userDefines={};
     for(const raw of String(text||'').split(/[\n,;]+/)){
@@ -58,12 +58,12 @@ class VerilogParser{
                 if(exp[p]==='('){
                   const end=this._findBalanced(exp,p,'(',')');
                   if(end>=0){
-                    const rawArgs=this._splitComma(exp.substring(p+1,end));
+                    const rawArgs=this._splitComma(exp.substring(p+1,end),true);
                     let body=String(def.body||'').replace(/\r?\n/g,' ');
                     if(def.params.length>0){
                       const pMap=Object.create(null);
                       for(let ai=0;ai<def.params.length;ai++){
-                        pMap[def.params[ai]]=rawArgs[ai]!==undefined?rawArgs[ai]:'';
+                        pMap[def.params[ai]]=rawArgs[ai]||def.defaults?.[ai]||'';
                       }
                       const pRe=new RegExp(`(?<![\\w$])(${def.params.map(pn=>pn.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')})(?![\\w$])`,'g');
                       body=body.replace(pRe,(_,k)=>pMap[k]);
@@ -99,9 +99,12 @@ class VerilogParser{
     const stack=[];
     const active=()=>stack.every(s=>s.active);
     let hasDefs=Object.keys(this.userDefines).length>0||Object.keys(this.defines).length>0;
-    let inModHeader=false,headerParenDepth=0,inBody=false,headerBuf='',headerInStr=false,headerEsc=false;
+    let inModHeader=false,headerParenDepth=0,inBody=false,inNonAnsiDecl=false,headerBuf='',headerInStr=false,headerEsc=false;
+    const maskStrings=str=>str.replace(/"(?:\\.|[^"\\])*"/g,m=>this._blankPreserve(m));
+    const unfinishedDecl=code=>/\b(?:input|output|inout|parameter|localparam)\b[^;]*$/.test(code);
     const _advanceHeaderState=str=>{
       if(!headerOnly)return;
+      str=maskStrings(str);
       if(inBody){
         if(/\bendmodule\b/.test(str))inBody=false;
         return;
@@ -130,7 +133,9 @@ class VerilogParser{
           headerBuf='';
           if(!/^import\b/.test(seg)){
             inModHeader=false;inBody=true;
-            if(/\bendmodule\b/.test(str.slice(i+1)))inBody=false;
+            const tail=str.slice(i+1);
+            inBody=!/\bendmodule\b/.test(tail);
+            inNonAnsiDecl=inBody&&unfinishedDecl(tail);
             return;
           }
           continue;
@@ -173,18 +178,18 @@ class VerilogParser{
         continue;
       }
       // [v3.7.1 P0 + P1-11] headerOnly skips body `include / macro expansion except non-ANSI port/param decls
-      if(headerOnly&&inBody){
-        if(/\bendmodule\b/.test(line)){
-          inBody=false;
-        }else if(hasTick&&hasDefs&&/^\s*(?:input|output|inout|parameter|localparam)\b/.test(line)){
-          const exp=this._expandMacrosInLine(line);
-          out.push(exp);
+      if(headerOnly&&inBody&&!/^\s*`(?:define|undef)\b/.test(line)){
+        const code=maskStrings(line);
+        const decl=inNonAnsiDecl||/\b(?:input|output|inout|parameter|localparam)\b/.test(code);
+        const ending=/\bendmodule\b/.test(code);
+        inNonAnsiDecl=!ending&&decl&&(!code.includes(';')||unfinishedDecl(code));
+        if(ending)inBody=false;
+        if(!hasTick||!hasDefs||(!decl&&!ending)||/^\s*`include\b/.test(line)){
+          out.push(line);
           lineMap.push(origLn);
           continue;
         }
-        out.push(line);
-        lineMap.push(origLn);
-        continue;
+        // Fall through to the normal expander for multiline macro invocations.
       }
       if(!hasTick){
         out.push(line);
@@ -194,10 +199,12 @@ class VerilogParser{
       }
       // [v3.6 P1-09 + P2-06] Handle `define (including multiline \ continuations) and `undef dynamically, blanking them from RTL output
       const rawLine=line.replace(/\r?\n$/,'');
-      const defFnM=rawLine.match(/^\s*`define\s+(\w+)\(([^)]*)\)(?:\s*(.*))?$/);
+      const fnHead=rawLine.match(/^\s*`define\s+(\w+)\(/);
+      const fnEnd=fnHead?this._findBalanced(rawLine,fnHead[0].length-1,'(',')'):-1;
+      const defFnM=fnEnd>=0;
       const defObjM=!defFnM?rawLine.match(/^\s*`define\s+(\w+)(?:\s+(.*))?$/):null;
       if(defFnM||defObjM){
-        let body=defFnM?(defFnM[3]||'').trim():((defObjM[2]||'1').trim()||'1');
+        let body=defFnM?rawLine.slice(fnEnd+1).trim():((defObjM[2]||'1').trim()||'1');
         out.push(this._blankPreserve(line));
         lineMap.push(origLn);
         while(body.endsWith('\\')&&li+1<lines.length){
@@ -209,8 +216,10 @@ class VerilogParser{
           lineMap.push(nextOrig);
         }
         if(defFnM){
-          const mParams=defFnM[2].split(',').map(s=>s.trim().replace(/=.*$/,'').trim()).filter(Boolean);
-          this.defines[defFnM[1]]={params:mParams,body};
+          const args=this._splitComma(rawLine.slice(fnHead[0].length,fnEnd));
+          const params=args.map(a=>a.split('=',1)[0].trim());
+          const defaults=args.map(a=>a.includes('=')?a.slice(a.indexOf('=')+1).trim():'');
+          this.defines[fnHead[1]]={params,defaults,body};
         }else{
           this.defines[defObjM[1]]=body||'1';
         }
@@ -316,7 +325,7 @@ class VerilogParser{
     this.parseWarnings=(this.parseWarnings||[]).filter(w=>w.file!==filename);
     this.fileIncludes[filename]=[];
     const isHeaderOnly=!!opts.headerOnly||(typeof content==='string'&&content.length>2*1024*1024);
-    const hasPreprocDirectives=/^\s*`(?:define|undef|ifdef|ifndef|elsif|else|endif|include)\b/m.test(content)||/`[A-Za-z_]\w*/.test(content);
+    const hasPreprocDirectives=/`[A-Za-z_]\w*/.test(content);
     let prepared;
     if(hasPreprocDirectives){
       prepared=this._preprocess(content,new Set(),null,{headerOnly:isHeaderOnly});
@@ -435,8 +444,28 @@ class VerilogParser{
     }
     if(!opts.skipRefresh&&typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   }
-  // [v3.7.1 P1-2] Single-source-of-truth reparse on define changes
-  reparseAllSources(definesStr){
+  rebuildGlobalMeta(){
+    this.defines={};
+    this.packages={};
+    this.structs={};
+    this.fileUnitParams={};
+    this.fileUnitImports={};
+    this.unitParams={};
+    this._unitParamFiles={};
+    this.fileMissingIncludes={};this.missingIncludes=[];
+    this.fileIncludes={};
+    for(const [fName,code] of _orderRtlEntries(Object.entries(this.sourceFiles||{}))){
+      if(/\.json$/i.test(fName))continue;
+      this._curFile=fName;
+      this.fileIncludes[fName]=[];
+      const pre=this._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
+      this._parsePackages(pre);
+      const {unitEvalCtx}=this._parseUnitDecls(fName,pre);
+      const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>this._blankPreserve(s));
+      this._parseStructs(noPkg,null,unitEvalCtx);
+    }
+  }
+  reparseAllSources(definesStr,batch=null){
     if(definesStr!==undefined)this.setDefines(definesStr);
     const sources={...(this.sourceFiles||{})};
     if(!Object.keys(sources).length)return {reparsedFiles:0,disappearedModules:[]};
@@ -456,14 +485,13 @@ class VerilogParser{
     this.defines={};this.packages={};this.structs={};this.fileUnitParams={};this.fileUnitImports={};this.unitParams={};this._unitParamFiles={};this.fileMissingIncludes={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};
     // Pre-populate sourceFiles so sibling .sv cross-`include` resolves cleanly on the first pass
     this.sourceFiles={...sources};
-    const orderedEntries=Object.entries(sources);
-    if(typeof _micaFileOrder==='function')orderedEntries.sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]));
+    const orderedEntries=typeof _orderRtlEntries==='function'?_orderRtlEntries(Object.entries(sources)):Object.entries(sources);
     const prevReloadOpts=this._reloadOpts;
-    this._reloadOpts={silent:true};
+    this._reloadOpts=batch?prevReloadOpts:{silent:true};
     try{
       for(const [name,text] of orderedEntries){
         if(/\.json$/i.test(name))continue;
-        this.parseFile(name,text,{deferBackfill:true,deferRefresh:true});
+        this.parseFile(name,text,{deferBackfill:true,deferRefresh:true,headerOnly:!!batch?.headerOnly&&batch.names.has(name)});
       }
       this.finishBatchParse({skipRefresh:true});
     }finally{
@@ -471,9 +499,10 @@ class VerilogParser{
       this._reloadOpts=prevReloadOpts||null;
     }
     for(const [k,oldRef] of Object.entries(prevNonUserMods)){
-      if(this.modules[k]===oldRef)delete this.modules[k];
+      if(this.modules[k]===oldRef&&Object.hasOwn(sources,oldRef.filename)&&!/\.json$/i.test(oldRef.filename))delete this.modules[k];
     }
-    for(const [k,m] of Object.entries(savedWraps))this.modules[k]=m;
+    const liveNames=new Set(Object.values(this.modules).filter(m=>!m.isWrap&&!m.key?.startsWith('__user__::')).map(m=>m.name));
+    for(const [k,m] of Object.entries(savedWraps))if(!liveNames.has(m.name))this.modules[k]=m;
     for(const [k,m] of Object.entries(this.modules)){
       if(!m)continue;
       const att=savedWrapAttach.get(m.name);
@@ -526,13 +555,24 @@ class VerilogParser{
       const typeName=nmM[1];
       const body=clean.substring(openIdx+1,closeIdx);
       const fields=[];
-      const stmts=body.split(';').map(s=>s.trim()).filter(Boolean);
+      let hasUnsupportedFields=false,depth=0,start=0;
+      const stmts=[];
+      for(let i=0;i<=body.length;i++){
+        if(body[i]==='{')depth++;
+        if(body[i]==='}')depth--;
+        if(i<body.length&&(body[i]!==';'||depth))continue;
+        const stmt=body.slice(start,i).trim();
+        start=i+1;
+        if(/[{}]/.test(stmt))hasUnsupportedFields=true;
+        else if(stmt)stmts.push(stmt);
+      }
+      let allKnown=!hasUnsupportedFields;
       const paramsCtx={...(pkgName&&this.packages[pkgName]?this.packages[pkgName]:{}),...(evalParams||{})};
       for(const stmt of stmts){
         const fm=stmt.match(/^((?:(?:wire|reg)\s+)?(?:logic|bit|int|integer|byte|shortint|longint|[\w:]+)(?:\s+(?:signed|unsigned))?(?:\s+|(?=\[)))([\s\S]+)$/);
-        if(!fm)continue;
+        if(!fm){hasUnsupportedFields=true;allKnown=false;continue;}
         const peeled=this._peelLeadingBrackets(fm[2]);
-        if(!peeled.rest)continue;
+        if(!peeled.rest){hasUnsupportedFields=true;allKnown=false;continue;}
         // Extract explicit custom type if first token is not a builtin keyword
         const headTok=stmt.match(/^([\w:]+)/)?.[1]||'logic';
         const isBuiltin=/^(?:logic|bit|reg|wire|signed|unsigned|int|integer|byte|shortint|longint)$/.test(headTok);
@@ -542,7 +582,7 @@ class VerilogParser{
         for(const rawNm of this._splitComma(namesPart)){
           const sp=typeof _splitTrailingBrackets==='function'?_splitTrailingBrackets(rawNm):null;
           const nmMatch=(sp?sp.head:rawNm).match(/^(\w+)$/);
-          if(!nmMatch)continue;
+          if(!nmMatch){hasUnsupportedFields=true;allKnown=false;continue;}
           const fName=nmMatch[1];
           const dims=sp?sp.dims:[];
           let fBits=1;
@@ -576,13 +616,14 @@ class VerilogParser{
         }
       }
       // Compute LSB-up packed offsets (SV packed struct: last field is LSB 0)
-      let acc=0,allKnown=true;
+      let acc=0;
       for(let i=fields.length-1;i>=0;i--){
         fields[i].offset=acc;
         if(typeof fields[i].bits==='number')acc+=fields[i].bits;
         else allKnown=false;
       }
       const def={name:typeName,pkgName,fields,totalBits:allKnown?acc:null};
+      if(hasUnsupportedFields||fields.some(f=>f.type&&this.getStruct(f.type)?.hasUnsupportedFields))def.hasUnsupportedFields=true;
       if(stmts.some(stmt=>/^(?:bit|byte|shortint|int|longint)\b/.test(stmt))||
          fields.some(f=>f.type&&this.getStruct(f.type)?.hasTwoState))def.hasTwoState=true;
       this.structs[typeName]=def;
@@ -666,7 +707,7 @@ class VerilogParser{
     }
     return -1;
   }
-  _maskTopLevelBlocks(clean){
+  _maskTopLevelBlocks(clean,interfaceStarts,moduleStarts){
     const s=String(clean||'');
     let out='',i=0,n=s.length;
     const isIdStart=c=>(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c==='_'||c==='$';
@@ -693,7 +734,10 @@ class VerilogParser{
           const prefix=s.slice(Math.max(0,ws-256),ws);
           const stmtPrefix=prefix.slice(Math.max(prefix.lastIndexOf(';'),prefix.lastIndexOf('}'))+1);
           const isForwardOrDpi=/\b(?:extern|typedef|pure\s+virtual)\b|\b(?:import|export)\s+"DPI(?:-C)?"/i.test(stmtPrefix);
-          if(!isForwardOrDpi){
+          const pseudoIf=word==='interface'&&(/\bvirtual\s*$/.test(stmtPrefix)||/^\s+class\b/.test(s.slice(i,i+64)));
+          if(!isForwardOrDpi&&!pseudoIf){
+            if(word==='interface')interfaceStarts?.add(ws);
+            if(word==='module'||word==='macromodule')moduleStarts?.add(ws);
             const endRe=new RegExp(`"|\\b${endKw}\\b`,'g');
             endRe.lastIndex=i;
             let em,endPos=n;
@@ -719,7 +763,8 @@ class VerilogParser{
     return out;
   }
   _parseUnitDecls(filename,clean){
-    const masked=this._maskTopLevelBlocks(clean);
+    const interfaceStarts=new Set(),moduleStarts=new Set();
+    const masked=this._maskTopLevelBlocks(clean,interfaceStarts,moduleStarts);
     const uImports=[];
     const impRe=/\bimport\s+([\w:.*,\s]+?)\s*;/g;
     let im;
@@ -756,12 +801,12 @@ class VerilogParser{
       const pkgNm=String(imp).split('::')[0];
       if(this.packages?.[pkgNm])Object.assign(unitEvalCtx,this.packages[pkgNm]);
     }
-    return {unitImports:uImports,unitParams:uParams,unitEvalCtx};
+    return {unitImports:uImports,unitParams:uParams,unitEvalCtx,interfaceStarts,moduleStarts};
   }
   _parseModules(filename,content,originalContent=content,opts={}){
     const headerOnly=!!opts.headerOnly;
     const clean=opts.preStripped?content:this._stripCommentsPreserve(content);
-    const {unitImports,unitEvalCtx}=this._parseUnitDecls(filename,clean);
+    const {unitImports,unitEvalCtx,interfaceStarts,moduleStarts}=this._parseUnitDecls(filename,clean);
     // [v3.6 P1-08] Mask package...endpackage blocks so global _parseStructs never clobbers package-scoped structs
     const cleanNoPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>this._blankPreserve(s));
     if(/\btypedef\s+struct\s+packed\b/.test(cleanNoPkg))this._parseStructs(cleanNoPkg,null,unitEvalCtx);
@@ -784,17 +829,18 @@ class VerilogParser{
     const knownInterfaces=new Set(Object.values(this.modules).filter(m=>m.isInterface).map(m=>m.name));
     {
       const ire=/\binterface\s+(?:(?:automatic|static)\s+)?(\w+)/g;let im;
-      while((im=ire.exec(clean))!==null)knownInterfaces.add(im[1]);
+      while((im=ire.exec(clean))!==null)if(interfaceStarts.has(im.index))knownInterfaces.add(im[1]);
     }
     let knownModNames=null;
     if(headerOnly){
       knownModNames=new Set(Object.values(this.modules).filter(m=>m&&!m.isInterface&&!m.key?.startsWith('__user__::')).map(m=>m.name));
       const mrePre=/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)/g;let mm;
-      while((mm=mrePre.exec(clean))!==null){if(mm[1]!=='endmodule'&&mm[1]!=='macromodule')knownModNames.add(mm[1]);}
+      while((mm=mrePre.exec(clean))!==null){if(moduleStarts.has(mm.index)&&mm[1]!=='endmodule'&&mm[1]!=='macromodule')knownModNames.add(mm[1]);}
     }
     const modRe=/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
     let m;
     while((m=modRe.exec(clean))!==null){
+      if(!moduleStarts.has(m.index))continue;
       const modName=m[1];
       // Skip common keywords that contain 'module' or forward `extern module` declarations
       if(modName==='endmodule'||modName==='macromodule')continue;
@@ -842,12 +888,12 @@ class VerilogParser{
       const key=filename+'::'+modName;
       if(this._batchBodyMap&&headerOnly)this._batchBodyMap.set(key,bodyStr);
       const isOverwrite=!!(this.modules[key]||this.unresolvedModules[key]);
-      const params=this._parseParams(paramStr,headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,65536)):bodyStr);
+      const params=this._parseParams(paramStr,bodyStr);
       let ports=this._parsePortsANSI(portStr,params,portStart,knownInterfaces,modName);
       const needsBodyPorts=ports.length>0&&!ports.some(p=>p._ansiExplicit);
-      const bodyPorts=needsBodyPorts
-        ?this._parseBodyPortDecls(headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,131072)):bodyStr,pos,knownInterfaces,modName)
-        :[];
+      const pending=needsBodyPorts&&headerOnly?new Set(ports.map(p=>p.name)):null;
+      const bodyPorts=needsBodyPorts?this._parseBodyPortDecls(bodyStr,pos,knownInterfaces,modName,pending):[];
+      if(pending?.size)this.parseWarnings.push({file:filename,module:modName,msg:'Unresolved non-ANSI ports: '+[...pending].join(', ')});
       for(const p of ports)delete p._ansiExplicit;
       if(bodyPorts.length>0){
         const pm={};for(const p of ports)pm[p.name]=p;
@@ -857,9 +903,9 @@ class VerilogParser{
           else ports.push(bp);
         }
       }
-      // [mica4 A6 + v3.7 P1-04] Scan top-level body imports (outside function/task); in headerOnly mode scan first 64KB
+      // [mica4 A6 + v3.7 P1-04] Scan top-level body imports (outside function/task); including late declarations
       {
-        let maskedImp=headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,65536)):bodyStr;
+        let maskedImp=bodyStr;
         for(const [sr,er] of [[/\bfunction\b/g,/\bendfunction\b/g],[/\btask\b/g,/\bendtask\b/g]]){
           let sm;
           while((sm=sr.exec(maskedImp))!==null){
@@ -892,7 +938,7 @@ class VerilogParser{
       const prevWrap=Object.values(this.modules).find(x=>x.isWrap&&x.name===modName);
       const modSrc=headerOnly?{sPos:0,text:`// [Header-Only] ${filename}::${modName} (${ports.length} ports)`}:_origRange(m.index,endMod+8);
       this.modules[key]={name:modName,filename,params,ports,imports,unitImports:[...unitImports],key,sourceGroups,layoutStyle,
-        packageRefs:this.packageRefs(bodyStr,{preStripped:true}),subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
+        packageRefs:this.packageRefs(paramStr+'\n'+portStr+'\n'+bodyStr,{preStripped:true}),subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
       if(prevMod?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevMod._savedGroupTemplate;
       if(prevMod?._savedGroupTemplates)this.modules[key]._savedGroupTemplates=prevMod._savedGroupTemplates;
       const wrapSrc=prevWrap||(prevMod?.wrapData?prevMod:null);
@@ -964,7 +1010,7 @@ class VerilogParser{
             // Migrate port groups
             inst.portGroups=inst.portGroups.filter(g=>{
               g.portNames=g.portNames.filter(n=>newPorts.has(n));
-              return g.portNames.length>=2||(g.portNames.length>0&&g._userCreated);
+              return g.portNames.length>=2||(g.portNames.length>0&&(g._userCreated||g.locked||g.origin==='wrap'));
             });
             // Migrate clocks/resets
             inst.clocks=inst.clocks.filter(n=>newPorts.has(n));
@@ -986,7 +1032,7 @@ class VerilogParser{
             // Migrate connections ([mica4 3.4] collect dropped connections for reload summary)
             const dropped=[];
             if(typeof connections!=='undefined'){
-              for(const c of connections.filter(c=>c.srcInst===id||c.dstInst===id)){
+              for(const c of connections.filter(edge=>edge.srcInst===id||edge.dstInst===id)){
                 const srcInst=instances[c.srcInst],dstInst=instances[c.dstInst];
                 const srcOk=srcInst?(c.srcInst===id?newPorts.has(c.srcPort):srcInst.ports.some(p=>p.name===c.srcPort)):false;
                 const dstOk=dstInst?(c.dstInst===id?newPorts.has(c.dstPort):dstInst.ports.some(p=>p.name===c.dstPort)):false;
@@ -1020,6 +1066,7 @@ class VerilogParser{
             // Update ports with clk/rst detection and [D8] invalidateMeta + [v3 #12] sync layoutStyle
             inst.layoutStyle=layoutStyle;
             inst.ports=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])],cooccurInsts:[...(p.cooccurInsts||[])],isClk:typeof grouper!=='undefined'?grouper._isClock(p.name):false,isRst:typeof grouper!=='undefined'?grouper._isReset(p.name):false}));
+            if(typeof _cleanDirectionBindings==='function')for(const p of inst.ports)_cleanDirectionBindings(inst,p.name,p.direction);
             inst.invalidateMeta?.();
             for(const p of inst.ports){
               if(oldPorts.has(p.name))continue;
@@ -1052,6 +1099,7 @@ class VerilogParser{
     // Parse interfaces
     const ifRe=/\binterface\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
     while((m=ifRe.exec(clean))!==null){
+      if(!interfaceStarts.has(m.index))continue;
       const ifName=m[1];
       let pos=m.index+m[0].length;
       const ifImports=[];
@@ -1100,7 +1148,7 @@ class VerilogParser{
       const prevIf=this.modules[key]||this.unresolvedModules[key];
       delete this.unresolvedModules[key];
       const ifSrc=_origRange(m.index,endIf+12);
-      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,unitImports:[...unitImports],ifSignals,key,packageRefs:this.packageRefs(bodyStr,{preStripped:true}),isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
+      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,unitImports:[...unitImports],ifSignals,key,packageRefs:this.packageRefs(paramStr+'\n'+portStr+'\n'+bodyStr,{preStripped:true}),isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
       if(prevIf?._savedGroupTemplates)this.modules[key]._savedGroupTemplates=prevIf._savedGroupTemplates;
       if(prevIf?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevIf._savedGroupTemplate;
       if(typeof corpus!=='undefined'&&corpus&&typeof corpus.updateModule==='function')corpus.updateModule(key,this.modules[key]);
@@ -1128,6 +1176,7 @@ class VerilogParser{
           }
           inst.params=nextParams;
           inst.ports=JSON.parse(JSON.stringify(effectiveIfPorts));
+          if(typeof _cleanDirectionBindings==='function')for(const p of inst.ports)_cleanDirectionBindings(inst,p.name,p.direction);
           inst.portGroups=(inst.portGroups||[]).filter(g=>{
             g.portNames=(g.portNames||[]).filter(n=>newPorts.has(n));
             return g.portNames.length>=2||g._userCreated;
@@ -1264,7 +1313,10 @@ class VerilogParser{
     if(Array.isArray(inst.resetGroups))for(const g of inst.resetGroups)g.portNames=(g.portNames||[]).map(pn=>map.get(pn)||pn);
   }
   _findEndmodule(str,start){
-    const re=/"|\bendmodule\b/g;re.lastIndex=start;
+    return this._findBlockEnd(str,start,/"|\bendmodule\b/g);
+  }
+  _findBlockEnd(str,start,re){
+    re.lastIndex=start;
     let m;
     while((m=re.exec(str))!==null){
       if(m[0]==='"'){
@@ -1282,8 +1334,7 @@ class VerilogParser{
     return -1;
   }
   _findEndinterface(str,start){
-    const re=/\bendinterface\b/g;re.lastIndex=start;
-    const m=re.exec(str);return m?m.index:-1;
+    return this._findBlockEnd(str,start,/"|\bendinterface\b/g);
   }
   _parseModports(bodyStr){
     const modports={};
@@ -1469,7 +1520,7 @@ class VerilogParser{
     }
     return {brackets,rest:s};
   }
-  _splitComma(str){
+  _splitComma(str,keepEmpty=false){
     const parts=[];let d=0,start=0,inStr=false,esc=false;
     for(let i=0;i<str.length;i++){
       const c=str[i];
@@ -1484,7 +1535,7 @@ class VerilogParser{
       else if(c===')'||c===']'||c==='}'){if(d>0)d--;}
       else if(c===','&&d===0){parts.push(str.substring(start,i));start=i+1;}
     }
-    parts.push(str.substring(start));return parts.map(s=>s.trim()).filter(Boolean);
+    parts.push(str.substring(start));return parts.map(s=>s.trim()).filter(s=>keepEmpty||s);
   }
   // [v3.7 P0-01] Strip top-level default assignment (= expr) only at depth 0, after port name, and never on comparison ops (<=, >=, ==, !=, ===, !==)
   _stripPortDefaultAssign(str){
@@ -1587,7 +1638,7 @@ class VerilogParser{
     }
     return ports;
   }
-  _parseBodyPortDecls(bodyStr,baseIndex=0,knownInterfaces=new Set(),modName=''){
+  _parseBodyPortDecls(bodyStr,baseIndex=0,knownInterfaces=new Set(),modName='',pending=null){
     const ports=[];
     let masked=bodyStr;
     for(const [startRe,endRe] of [
@@ -1615,7 +1666,8 @@ class VerilogParser{
     while((m=re.exec(masked))!==null){
       const stmt=m[0].replace(/;\s*$/,'');
       const parsed=this._parsePortsANSI(stmt,{},baseIndex+m.index,knownInterfaces,modName);
-      for(const p of parsed)ports.push(p);
+      for(const p of parsed){ports.push(p);pending?.delete(p.name);}
+      if(pending&&!pending.size)break;
     }
     return ports;
   }
