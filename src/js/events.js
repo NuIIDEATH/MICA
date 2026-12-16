@@ -26,7 +26,10 @@ document.getElementById('btn-toggle-all-groups').addEventListener('click',()=>{
   }
   const btn=document.getElementById('btn-toggle-all-groups');
   const label=anyExpanded?'📖 Expand':'📘 Collapse';
-  btn.textContent=label;btn.dataset.full=label;
+  btn.dataset.full=label;
+  const split=label.indexOf(' ');
+  btn.firstChild.nodeValue=label.slice(0,split);
+  btn.querySelector('.tb-label').textContent=label.slice(split);
   renderAllInstances();updateProps();
   toast(`All groups ${anyExpanded?'collapsed':'expanded'}`,'info');
 });

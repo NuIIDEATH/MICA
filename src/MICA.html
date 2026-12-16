@@ -38,7 +38,7 @@ THE SOFTWARE.
 <button id="btn-auto-group" data-tip="Auto-group ports — prefix/suffix heuristic (Ctrl+G)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🔀 Auto Group</button>
   <button id="btn-auto-connect" data-tip="Auto-connect selected instances by name inference (Ctrl+Shift+C)" class="accent" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">🧲 Auto Connect</button>
   <button id="btn-csv-netlist" data-tip="Batch import/export connections via CSV/TSV" onclick="openCsvNetlistModal()">📊 CSV</button>
-  <button id="btn-toggle-all-groups" data-tip="Toggle all groups" style="min-width:84px;text-align:center">📘 Collapse</button>
+  <button id="btn-toggle-all-groups" data-tip="Toggle all groups" style="text-align:center">📘<span class="tb-label"> Collapse</span></button>
   <span class="sep"></span>
   <button id="btn-add-wrapper" data-tip="Wrap selected instances into a new module">📦 Add Wrap</button>
   <button id="btn-user-module" data-tip="Add a custom user-defined module">🎨 Add User</button>
@@ -63,7 +63,7 @@ THE SOFTWARE.
   <button id="btn-preview-rtl" data-tip="Preview generated SystemVerilog in Output RTL tab without downloading" onclick="previewExportRtl()">🔄 Preview</button>
   <button id="btn-export" data-tip="Export SystemVerilog (.sv) + .mica.json package" class="success" onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">⏬ Export</button>
   <span class="sep"></span>
-  <span class="tb-brand" id="status-info" style="cursor:pointer" onclick="showAbout()" data-tip="About MICA"><span class="mica-logo">🪨</span><span>MICA</span> <span style="font-size:10px;color:#555;font-weight:400">Module Instantiate &amp; Connect Assistant</span> <span style="font-size:10px;color:#666">© Null</span></span>
+  <span class="tb-brand" id="status-info" style="cursor:pointer" onclick="showAbout()" data-tip="About MICA"><span class="mica-logo">🪨</span><span>MICA</span> <span style="font-size:10px;color:#8a92a0;font-weight:400">Module Instantiate &amp; Connect Assistant</span> <span style="font-size:10px;color:#8a92a0">© Null</span></span>
 </div>
 <div id="main" style="height:calc(100% - 42px)">
   <div id="left-panel">
@@ -71,7 +71,7 @@ THE SOFTWARE.
     <div id="file-list"></div>
     <div class="panel-header" style="border-top:1px solid var(--border);display:flex;align-items:center;gap:4px"><span>💠 Modules</span><button id="btn-filter-top" onclick="toggleTopModuleFilter()" data-tip="Toggle Top-Only filter (hide instantiated sub-modules)">👑 Top</button></div>
     <div style="position:relative;margin:4px 6px">
-  <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:11px;color:#555;pointer-events:none;z-index:1">🔭</span>
+  <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:11px;color:#8a92a0;pointer-events:none;z-index:1">🔭</span>
   <input type="text" id="module-search" placeholder="Modules filter..." style="width:100%;padding:5px 10px 5px 28px;font-size:11px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:12px;outline:none;box-sizing:border-box;transition:border-color .15s,background .15s" oninput="filterModuleList()" onfocus="this.style.borderColor='var(--accent)';this.style.background='rgba(255,255,255,.1)'" onblur="this.style.borderColor='var(--border)';this.style.background='rgba(255,255,255,.06)'">
 </div>
     <div id="module-tree"></div>
@@ -117,7 +117,7 @@ THE SOFTWARE.
   <div id="right-panel">
     <div class="panel-header" id="props-header"><span id="props-header-title">⚙ Instance Properties</span><button id="btn-collapse-right" class="mica-btn sm ghost" onclick="if(typeof toggleSidebar==='function')toggleSidebar('right')" data-tip="Collapse right sidebar">▶</button></div>
     <div class="panel-body" id="props-body">
-      <div style="color:#666;text-align:center;padding:40px 0">Select an instance<br>to view properties</div>
+      <div style="color:#8a92a0;text-align:center;padding:40px 0">Select an instance<br>to view properties</div>
     </div>
   </div>
 </div>

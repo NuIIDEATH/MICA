@@ -1585,3 +1585,58 @@ test('v3.7.2 audit: queued autosaves cannot replace parent drafts or revive a sa
   expect(await page.evaluate(()=>[confTopName,_isDirty,localStorage.getItem(_AUTOSAVE_KEY)])).toEqual(['parent_design',false,null]);
   expect(errors).toEqual([]);
 });
+
+test('MICA30: preview preserves live cards and view, module rename keeps custom names',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    window.MICA.loadFiles([{name:'rtl.sv',content:'module rtl(input a); endmodule'}]);
+    const r=window.MICA.apply([
+      {op:'create_user_module',name:'bridge',instanceName:'custom',params:{W:8},ports:[{name:'y',direction:'output'}]},
+      {op:'instantiate',module:'bridge',name:'peer'}
+    ]);
+    if(!r.ok)throw new Error(r.error);
+    const a=Object.values(instances)[0];
+    selectedId=a.id;
+    updateProps();
+    const params=document.querySelector('.param-row input')?.value;
+    const dom=document.querySelector('.instance');
+    const watch=new MutationObserver(()=>{});
+    watch.observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});
+    const state=()=>[zoom,panX,panY,undoStack.length,selectedId,confDefines].join('|');
+    const before=state();
+    const trial=window.MICA.apply([{op:'layout'},{op:'delete_instance',name:'peer'},{op:'set_top_config',defines:'TRY=1'}],{dryRun:true});
+    const mutations=watch.takeRecords().map(m=>m.target.id||m.target.nodeName);
+    watch.disconnect();
+    const unchanged=before===state()&&dom?.isConnected&&instances[a.id]===a;
+    document.getElementById('prop-mod-type').value='new_bridge';
+    renameUserModule();
+    return {params,mutations,unchanged,ok:trial.ok,renamed:!!parser.modules['__user__::new_bridge']&&!parser.modules['__user__::bridge'],
+      names:Object.values(instances).map(i=>i.instanceName),top:_parseTopParamsText('A$1=4\nA$1=8')};
+  });
+  expect(result).toEqual({params:'8',mutations:[],unchanged:true,ok:true,renamed:true,names:['custom','peer'],top:[{name:'A$1',default:'8'}]});
+});
+
+test('MICA30: wrapper parameter edits and drill-down return keep the parent editable',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    const init=window.MICA.apply([
+      {op:'create_user_module',name:'leaf',instanceName:'u_leaf',ports:[{name:'d',direction:'input'}]},
+      {op:'wrap',name:'container_m',instances:['u_leaf']}
+    ]);
+    if(!init.ok)throw new Error(init.error);
+    const w=wrappers[0],i=Object.values(instances)[0];
+    _addWrapperParam(w.id);
+    _addWrapperParam(w.id);
+    _delWrapperParam(w.id,0);
+    _addWrapperParam(w.id);
+    _editWrapperParam(w.id,1,'name','PARAM_2');
+    _editWrapperParam(w.id,1,'name','1invalid');
+    const child=_buildWorkspacePayload(true);
+    parser.modules[i.moduleKey].wrapData=child;
+    enterWrapDrillDown(i.id);
+    const entered=isReadOnlyView();
+    exitWrapDrillDown();
+    return {entered,editable:!isReadOnlyView(),names:wrappers[0].params.map(p=>p.name)};
+  });
+  expect(result).toEqual({entered:true,editable:true,names:['PARAM_2','PARAM_3']});
+});

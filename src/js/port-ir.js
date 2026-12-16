@@ -523,7 +523,10 @@ function buildPortMeta(port, evalParams, override = null) {
 // [D1] Module-level differential pair prescan
 function annotateDiffPairs(ports, evalParams, portOverrides = null) {
   if (!ports || !ports.length) return;
-  for (const p of ports) delete p._diffPair;
+  for (const p of ports) {
+    delete p._diffPair;
+    if (p._meta) { p._meta.isDiffPair = false; p._meta.diffPol = null; }
+  }
 
   const stripDir = name => {
     let s = String(name || '').toLowerCase();

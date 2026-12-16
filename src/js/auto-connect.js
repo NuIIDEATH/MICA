@@ -32,7 +32,7 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
   }
 
   // Fast path: K=2 (or simple broadcast) with all high-confidence matches
-  saveSnapshot();
+  const before=captureState();
   const beforeLen = connections.length;
   for (const e of res.high) {
     const prevN = connections.length;
@@ -43,6 +43,7 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
     }
   }
   const total = Math.max(0, connections.length - beforeLen);
+  if(total)saveSnapshot({before});
   refreshConnectionWarnings();
   renderAllInstances();
   renderAllConnectionsRaf();
@@ -174,7 +175,7 @@ function _applyAutoConnectCandidates(btn) {
   window._pendingAcCandidates = null;
   if (!checked.length) return;
 
-  saveSnapshot(); // Single snapshot for the entire batch
+  const before=captureState();
   const beforeLen = connections.length;
   const appliedDstInputs = new Set();
   const appliedDstSlicedBase = new Set();
@@ -200,11 +201,8 @@ function _applyAutoConnectCandidates(btn) {
     }
   }
   const applied = Math.max(0, connections.length - beforeLen);
+  if(applied)saveSnapshot({before});
   if (applied === 0) {
-    if (typeof undoStack !== 'undefined' && undoStack.length > 0) {
-      undoStack.pop();
-      if (typeof updateUndoButtons === 'function') updateUndoButtons();
-    }
     toast('No new signals connected', 'info');
     return;
   }

@@ -47,10 +47,19 @@ function focusSourceQuiet(instId){
   const inst=instances[instId];if(!inst)return;
   const mod=parser.getModule(inst.moduleKey);if(mod)showModuleSourceQuiet(mod);
 }
-function flashPort(instId,portName){
+function centerOnWrapper(w){
+  if(!w||typeof canvasWrap==='undefined'||!canvasWrap)return;
+  const width=w.collapsed?Math.min(w.w||260,260):(w.w||260);
+  const height=w.collapsed?(document.getElementById(w.id)?.offsetHeight||120):(w.h||160);
+  panX=canvasWrap.clientWidth/2-(w.x+width/2)*zoom;
+  panY=canvasWrap.clientHeight/2-(w.y+height/2)*zoom;
+  applyTransform();renderMinimap();
+}
+function flashPort(instId,portName,slice=null){
   document.querySelectorAll('.port-flash').forEach(el=>el.classList.remove('port-flash'));
   const dom=document.getElementById('inst-'+instId);if(!dom||!portName)return;
-  const el=dom.querySelector(`.port-dot[data-port="${CSS.escape(portName)}"]`);
+  const selector=`.port-dot[data-port="${CSS.escape(portName)}"]`;
+  const el=(slice&&dom.querySelector(`${selector}[data-slice="${CSS.escape(slice)}"]`))||dom.querySelector(selector);
   if(el){
     const slot=el.closest('.port-slot');if(slot)slot.querySelector('.port-name')?.classList.add('port-flash');
     return;

@@ -7,9 +7,11 @@ function _fitView(){
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   for(const id of ids){
     if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(id))continue;
-    const inst=instances[id];const dom=document.getElementById('inst-'+id);
-    if(dom){const r=dom.getBoundingClientRect();minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);maxX=Math.max(maxX,inst.x+r.width/zoom);maxY=Math.max(maxY,inst.y+r.height/zoom);}
-    else{minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);maxX=Math.max(maxX,inst.x+200);maxY=Math.max(maxY,inst.y+60);}
+    const inst=instances[id],cache=inst._portOffsets;
+    const rect=cache?.w&&cache?.h?null:document.getElementById('inst-'+id)?.getBoundingClientRect();
+    minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
+    maxX=Math.max(maxX,inst.x+(cache?.w||(rect?rect.width/zoom:200)));
+    maxY=Math.max(maxY,inst.y+(cache?.h||(rect?rect.height/zoom:60)));
   }
   const _hasCollapsedAnc=w=>{let p=w.parent;const seen=new Set();while(p&&!seen.has(p)){seen.add(p);const pw=wrappers.find(x=>x.id===p);if(!pw)break;if(pw.collapsed)return true;p=pw.parent;}return false;};
   for(const w of wrappers){
@@ -288,10 +290,11 @@ function _layoutGraphLevel(nodes,edges,opts={}){
       if(flowNodes.length>0)mainOffX=_snap20Ceil(maxInfraW+60);
     }
   }
+  const flowById=new Map(flowNodes.map(n=>[n.id,n]));
   for(const [id,pt] of flowPos.entries()){
     const x=pt.x+mainOffX,y=pt.y+mainOffY;
     pos.set(id,{x,y});
-    const n=flowNodes.find(k=>k.id===id);
+    const n=flowById.get(id);
     totalW=Math.max(totalW,x+(n?n.w:0));
     totalH=Math.max(totalH,y+(n?n.h:0));
   }
@@ -417,7 +420,7 @@ function autoLayoutCanvas(opts={}){
     }
     const portRelY=(inst,pName)=>{
       if(!inst||!inst.ports||inst.ports.length<=1)return 0.5;
-      const idx=inst.ports.findIndex(p=>p.name===pName);
+      const idx=inst.getPort?.(pName)?.declIndex??inst.ports.findIndex(p=>p.name===pName);
       return idx>=0?idx/(inst.ports.length-1):0.5;
     };
     for(const c of connections){
@@ -593,11 +596,9 @@ function autoLayoutCanvas(opts={}){
         }
       }
     }
-    if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
-    if(typeof renderAllInstances==='function')renderAllInstances();
-    if(typeof renderWrappers==='function')renderWrappers();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
-    if(typeof toast==='function')toast(`Re-laid out wrapper ${selWrap.instanceName}`,'success');
+    if(!opts.deferRender&&typeof resizeCanvasExtent==='function')resizeCanvasExtent();
+    if(!opts.deferRender&&typeof renderAllInstances==='function')renderAllInstances();
+    if(!opts.silent&&typeof toast==='function')toast(`Re-laid out wrapper ${selWrap.instanceName}`,'success');
     return;
   }
 
@@ -662,10 +663,9 @@ function autoLayoutCanvas(opts={}){
         }
       }
     }
-    if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
-    if(typeof renderAllInstances==='function')renderAllInstances();
-    if(typeof renderWrappers==='function')renderWrappers();
-    if(typeof toast==='function')toast(`Re-laid out ${selVisible.length} selected instance(s)`,'success');
+    if(!opts.deferRender&&typeof resizeCanvasExtent==='function')resizeCanvasExtent();
+    if(!opts.deferRender&&typeof renderAllInstances==='function')renderAllInstances();
+    if(!opts.silent&&typeof toast==='function')toast(`Re-laid out ${selVisible.length} selected instance(s)`,'success');
     return;
   }
 
@@ -703,11 +703,10 @@ function autoLayoutCanvas(opts={}){
       if(w)_applyWrapperAt(w,baseX+pt.x,baseY+pt.y);
     }
   }
-  if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
-  if(typeof renderAllInstances==='function')renderAllInstances();
-  if(typeof renderWrappers==='function')renderWrappers();
-  if(typeof _fitView==='function'&&typeof canvasWrap!=='undefined')_fitView();
-  if(typeof toast==='function')toast('Layout complete','success');
+  if(!opts.deferRender&&typeof resizeCanvasExtent==='function')resizeCanvasExtent();
+  if(!opts.deferRender&&typeof renderAllInstances==='function')renderAllInstances();
+  if(!opts.deferRender&&typeof _fitView==='function'&&typeof canvasWrap!=='undefined')_fitView();
+  if(!opts.silent&&typeof toast==='function')toast('Layout complete','success');
 }
 
 if(typeof document!=='undefined'){

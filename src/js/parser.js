@@ -108,7 +108,7 @@ class VerilogParser{
       }
       let idx=0;
       if(!inModHeader){
-        const mm=str.match(/\bmodule\s+(?:(?:automatic|static)\s+)?(\w+)/);
+        const mm=str.match(/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)/);
         if(!mm||mm[1]==='endmodule'||mm[1]==='macromodule')return;
         if(/\bextern\s+$/.test(str.slice(Math.max(0,mm.index-16),mm.index)))return;
         inModHeader=true;headerParenDepth=0;headerBuf='';headerInStr=false;headerEsc=false;
@@ -310,6 +310,7 @@ class VerilogParser{
       delete this.fileMissingIncludes[filename];
       this.missingIncludes=[...new Set(Object.values(this.fileMissingIncludes).flat())];
     }
+    if(this.externalRefs.length)this.externalRefs=this.externalRefs.filter(f=>f!==filename);
     this.sourceFiles[filename]=content;
     this._curFile=filename;
     this.parseWarnings=(this.parseWarnings||[]).filter(w=>w.file!==filename);
@@ -359,9 +360,9 @@ class VerilogParser{
       if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
     }
   }
-  packageRefs(text){
+  packageRefs(text,{preStripped=false}={}){
     if(!text?.includes('::'))return [];
-    const code=this._stripCommentsPreserve(text).replace(/"(?:\\.|[^"\\])*"/g,' ');
+    const code=(preStripped?text:this._stripCommentsPreserve(text)).replace(/"(?:\\.|[^"\\])*"/g,' ');
     return [...new Set(Array.from(code.matchAll(/\b([A-Za-z_]\w*)\s*::/g),m=>m[1]))];
   }
   _sliceHeaderOnlyModules(cleanSrc){
@@ -491,7 +492,8 @@ class VerilogParser{
         if(!this.modules[inst.moduleKey]){
           const msg=`Instantiated module "${inst.moduleName}" (${inst.instanceName}) disappeared under updated defines`;
           disappearedModules.push(inst.moduleName);
-          this.parseWarnings.push({file:inst.moduleKey.split('::')[0]||'',module:inst.moduleName,msg});
+          const file=inst.moduleKey.split('::')[0];
+          if(!this.parseWarnings.some(w=>w.file===file&&w.module===inst.moduleName&&/removed|disappeared/.test(w.msg)))this.parseWarnings.push({file,module:inst.moduleName,msg});
           if(typeof logMsg==='function')logMsg(`[Defines] ${msg}`);
         }
         inst.invalidateMeta?.();
@@ -581,6 +583,8 @@ class VerilogParser{
         else allKnown=false;
       }
       const def={name:typeName,pkgName,fields,totalBits:allKnown?acc:null};
+      if(stmts.some(stmt=>/^(?:bit|byte|shortint|int|longint)\b/.test(stmt))||
+         fields.some(f=>f.type&&this.getStruct(f.type)?.hasTwoState))def.hasTwoState=true;
       this.structs[typeName]=def;
       if(pkgName)this.structs[`${pkgName}::${typeName}`]=def;
       re.lastIndex=closeIdx+1+nmM[0].length;
@@ -686,8 +690,8 @@ class VerilogParser{
         const word=s.slice(ws,i);
         const endKw=endMap[word];
         if(endKw){
-          const stmtStart=Math.max(s.lastIndexOf(';',ws-1),s.lastIndexOf('}',ws-1),s.lastIndexOf('\n',ws-1))+1;
-          const stmtPrefix=s.slice(stmtStart,ws);
+          const prefix=s.slice(Math.max(0,ws-256),ws);
+          const stmtPrefix=prefix.slice(Math.max(prefix.lastIndexOf(';'),prefix.lastIndexOf('}'))+1);
           const isForwardOrDpi=/\b(?:extern|typedef|pure\s+virtual)\b|\b(?:import|export)\s+"DPI(?:-C)?"/i.test(stmtPrefix);
           if(!isForwardOrDpi){
             const endRe=new RegExp(`"|\\b${endKw}\\b`,'g');
@@ -785,7 +789,7 @@ class VerilogParser{
     let knownModNames=null;
     if(headerOnly){
       knownModNames=new Set(Object.values(this.modules).filter(m=>m&&!m.isInterface&&!m.key?.startsWith('__user__::')).map(m=>m.name));
-      const mrePre=/\bmodule\s+(?:(?:automatic|static)\s+)?(\w+)/g;let mm;
+      const mrePre=/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)/g;let mm;
       while((mm=mrePre.exec(clean))!==null){if(mm[1]!=='endmodule'&&mm[1]!=='macromodule')knownModNames.add(mm[1]);}
     }
     const modRe=/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
@@ -888,7 +892,7 @@ class VerilogParser{
       const prevWrap=Object.values(this.modules).find(x=>x.isWrap&&x.name===modName);
       const modSrc=headerOnly?{sPos:0,text:`// [Header-Only] ${filename}::${modName} (${ports.length} ports)`}:_origRange(m.index,endMod+8);
       this.modules[key]={name:modName,filename,params,ports,imports,unitImports:[...unitImports],key,sourceGroups,layoutStyle,
-        packageRefs:this.packageRefs(bodyStr),subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
+        packageRefs:this.packageRefs(bodyStr,{preStripped:true}),subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
       if(prevMod?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevMod._savedGroupTemplate;
       if(prevMod?._savedGroupTemplates)this.modules[key]._savedGroupTemplates=prevMod._savedGroupTemplates;
       const wrapSrc=prevWrap||(prevMod?.wrapData?prevMod:null);
@@ -1096,7 +1100,8 @@ class VerilogParser{
       const prevIf=this.modules[key]||this.unresolvedModules[key];
       delete this.unresolvedModules[key];
       const ifSrc=_origRange(m.index,endIf+12);
-      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,unitImports:[...unitImports],ifSignals,key,packageRefs:this.packageRefs(bodyStr),isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
+      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,unitImports:[...unitImports],ifSignals,key,packageRefs:this.packageRefs(bodyStr,{preStripped:true}),isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
+      if(prevIf?._savedGroupTemplates)this.modules[key]._savedGroupTemplates=prevIf._savedGroupTemplates;
       if(prevIf?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevIf._savedGroupTemplate;
       if(typeof corpus!=='undefined'&&corpus&&typeof corpus.updateModule==='function')corpus.updateModule(key,this.modules[key]);
       // [v3.7.1 P0-1] Migrate instantiated interface cards on reload / define reparse (preserving modport ports & wires)
@@ -1870,7 +1875,8 @@ class VerilogParser{
   }
   _scanModuleBody(bodyStr,ports){
     const subModules=new Set();
-    if(!bodyStr||!ports||!ports.length)return [];
+    if(!bodyStr)return [];
+    if(!ports?.length)return this._scanSubModulesOnly(bodyStr);
     const portMap=new Map();
     let nonInfraTotal=0;
     const _isInfraName=nm=>/(?:^|_)(?:clk|clock|aclk|pclk|hclk|rst|reset|arst|srst|aresetn|presetn|hresetn)(?:$|_|\d)/i.test(nm);

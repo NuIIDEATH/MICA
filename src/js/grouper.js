@@ -462,7 +462,7 @@ class PortGrouper {
     const splitChannels = opts.splitChannels !== false;
 
     // [D1] Module-level differential pair prescan before building PortMeta
-    if (typeof annotateDiffPairs === 'function') annotateDiffPairs(ports, evalParams);
+    if (typeof annotateDiffPairs === 'function') annotateDiffPairs(ports, evalParams, opts.portOverrides || null);
 
     // Ensure PortMeta IR for every port
     const entries = ports.map((p, idx) => {

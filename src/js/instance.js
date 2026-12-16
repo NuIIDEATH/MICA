@@ -2,7 +2,7 @@
 // INSTANCE CLASS
 // ============================================================
 class Instance{
-  constructor(modDef,x,y){
+  constructor(modDef,x,y,{skipInitMeta=false}={}){
     this.id='inst_'+ (nextId++);
     this.moduleKey=modDef.key; this.moduleName=modDef.name;
     this.instanceName=this._autoName(modDef.name);
@@ -26,10 +26,12 @@ class Instance{
       }
     }
     this.portGroups=[]; this._portOverrides={};
-    this.invalidateMeta();
+    if(!skipInitMeta)this.invalidateMeta();
     // For interface modules, add modports as interface ports
     if(modDef.isInterface&&modDef.modports){
+      const existing=new Set(this.ports.map(p=>p.name));
       for(const [mpName,sigs] of Object.entries(modDef.modports)){
+        if(existing.has(mpName))continue;
         this.ports.push({name:mpName,direction:'interface',width:'',dimensions:[],isClk:false,isRst:false,ifType:modDef.name,ifModport:mpName,ifSigs:sigs});
       }
     }
@@ -55,7 +57,7 @@ class Instance{
     delete this._evalCache;
     delete this._portMap;
     const ep=this.getEvalParams();
-    if(typeof annotateDiffPairs==='function')annotateDiffPairs(this.ports,ep);
+    if(typeof annotateDiffPairs==='function')annotateDiffPairs(this.ports,ep,this._portOverrides||null);
     for(const p of this.ports){
       delete p._meta;
       const ov=this._portOverrides?.[p.name]||null;

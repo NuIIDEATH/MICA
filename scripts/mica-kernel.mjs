@@ -102,16 +102,6 @@ export async function createMicaKernel(opts = {}) {
     resizeCanvasExtent: () => {},
     liftSelectedInstance: () => {},
     _saveConf: () => {},
-    _parseTopParamsText: text => {
-      const out = [];
-      for (const raw of String(text || '').split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line || line.startsWith('//')) continue;
-        const m = line.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
-        if (m) out.push({ name: m[1], default: m[2].trim() });
-      }
-      return out;
-    },
   };
   sandbox.globalThis = sandbox;
   sandbox.self = sandbox;
@@ -169,7 +159,7 @@ export async function createMicaKernel(opts = {}) {
     call(method, args = {}) {
       const m = ctx.MICA;
       if (method === 'status') return m.status();
-      if (method === 'loadFiles') return m.loadFiles(args.files || [], { autoRebind: !!args.autoRebind, topOnly: !!args.topOnly, headerOnly: !!args.headerOnly });
+      if (method === 'loadFiles') return m.loadFiles(args.files || [], { defines: args.defines, autoRebind: !!args.autoRebind, topOnly: !!args.topOnly, headerOnly: !!args.headerOnly });
       if (method === 'inspect') return m.inspect({ summaryOnly: !!args.summaryOnly, topOnly: !!args.topOnly, limit: args.limit, offset: args.offset });
       if (method === 'getInstance') return m.getInstance(args.names, { unconnectedOnly: !!args.unconnectedOnly, portFilter: args.portFilter, summaryOnly: !!args.summaryOnly, limit: args.limit, offset: args.offset });
       if (method === 'matchPreview') return m.matchPreview(args || {});

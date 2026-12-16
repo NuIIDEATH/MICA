@@ -6,6 +6,15 @@ function _escJsAttr(s){return escHtml(String(s).replace(/\\/g,'\\\\').replace(/'
 const _SV_ID_RE=/^[A-Za-z_][A-Za-z0-9_$]*$/;
 const _SV_NET_TYPE_KW_RE=/\b(?:wire|reg|logic|bit|byte|shortint|int|integer|longint|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi;
 const _SV_BUILTIN_INT_BITS={byte:8,shortint:16,int:32,integer:32,longint:64};
+function _parseTopParamsText(text){
+  const map=new Map();
+  for(const raw of String(text||'').split(/\r?\n/)){
+    const line=raw.trim();if(!line||line.startsWith('//'))continue;
+    const m=line.match(/^([A-Za-z_][A-Za-z0-9_$]*)\s*=\s*(.+)$/);
+    if(m)map.set(m[1],{name:m[1],default:m[2].trim()});
+  }
+  return [...map.values()];
+}
 function _builtinTypeBits(raw){
   if(!raw)return null;
   const clean=String(raw).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
@@ -16,6 +25,19 @@ function _normalizePortType(raw){
   if(!nt)return '';
   const st=typeof parser!=='undefined'&&typeof parser.getStruct==='function'?parser.getStruct(nt):null;
   return st?(st.pkgName?`${st.pkgName}::${st.name}`:st.name):nt;
+}
+function _preservePortTypeForSlice(port, sliceStr){
+  if(!port||!port.type)return '';
+  const intB=typeof _builtinTypeBits==='function'?_builtinTypeBits(port.type):null;
+  if(intB){
+    // 未切片保留内置整型（如 int/byte）；若做了位切片则退化为无类型向量
+    if(!sliceStr)return String(port.type).replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|var)\b/gi,' ').replace(/\s+/g,' ').trim();
+    const segs=typeof _extractTopBrackets==='function'?_extractTopBrackets(String(sliceStr)).length:0;
+    const wBrs=port.width&&typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width).length:0;
+    const dimCnt=(port.dimensions?.length||0)+wBrs;
+    return segs>dimCnt?'':String(port.type).replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|var)\b/gi,' ').replace(/\s+/g,' ').trim();
+  }
+  return typeof _effectiveSlicedType==='function'?_effectiveSlicedType(port,sliceStr):(sliceStr?'':(port.type||''));
 }
 function _effectiveSlicedType(port,sliceStr){
   const nt=_normalizePortType(port?.type);
@@ -215,7 +237,9 @@ function highlightSV(el,code){
     });
   });
 }
+let _micaPreview=false;
 function toast(msg,type='info',duration=2500){
+  if(_micaPreview)return;
   if(typeof document==='undefined')return;
   const t=document.getElementById('toast');
   if(!t)return;
@@ -281,6 +305,7 @@ function nextTip(){
 }
 let _logScrollRaf=null;
 function logMsg(msg){
+  if(_micaPreview)return;
   if(typeof document==='undefined')return;
   const el=document.getElementById('bottom-log');
   if(!el)return;
@@ -427,7 +452,11 @@ function loadWrapJsonObject(data,filename){
           if(inst.resetGroups.length===0)inst.resetGroups=null;
         }
         const nextParams={};
-        for(const pr of params)nextParams[pr.name]=(inst.params&&Object.prototype.hasOwnProperty.call(inst.params,pr.name))?inst.params[pr.name]:(pr.default??pr.value??'1');
+        const oldDefs=new Map((prevMod?.params||[]).map(p=>[p.name,p.default??p.value]));
+        for(const pr of params){
+          const cur=inst.params?.[pr.name];
+          nextParams[pr.name]=cur===undefined||cur===oldDefs.get(pr.name)?(pr.default??pr.value??'1'):cur;
+        }
         inst.params=nextParams;
         const oldPortNames=new Set((inst.ports||[]).map(p=>p.name));
         if(inst._portOverrides){for(const k of Object.keys(inst._portOverrides))if(!newPorts.has(k))delete inst._portOverrides[k];}
@@ -532,6 +561,7 @@ function refreshModuleList(){
   const mods=parser.getModules();
   const files=new Set([
     ...Object.keys(parser.sourceFiles||{}).filter(f=>f!=='__user__'),
+    ...Object.entries(parser.unresolvedModules||{}).map(([k,m])=>m.filename||k.split('::')[0]).filter(Boolean),
     ...mods.map(m=>m.filename).filter(f=>f&&f!=='__user__'),
   ]);
   fl.innerHTML='';
@@ -620,6 +650,7 @@ function removeFile(fn){
   if(affected.length>0&&!confirm(`Remove ${fn} and delete ${affected.length} instance(s) that reference it from the canvas?`))return;
   saveSnapshot({includeParser:true});
   for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true,deferRender:true});
+  if(affected.length&&typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(affected.length>0&&typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
   for(const k of ks){delete parser.unresolvedModules[k];delete parser.modules[k];if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);}delete parser.sourceFiles[fn];
   parser.externalRefs=(parser.externalRefs||[]).filter(f=>f!==fn);
@@ -662,24 +693,27 @@ function clearAllFiles(){
   const mods=parser.getModules();
   const files=[...new Set([
     ...Object.keys(parser.sourceFiles||{}).filter(f=>f!=='__user__'),
+    ...Object.entries(parser.unresolvedModules||{}).map(([k,m])=>m.filename||k.split('::')[0]).filter(Boolean),
     ...mods.map(m=>m.filename).filter(f=>f&&f!=='__user__'),
   ])];
   if(!files.length){toast('No imported files to clear','info');return;}
   const fileSet=new Set(files);
-  const ks=[...Object.keys(parser.modules||{}),...Object.keys(parser.unresolvedModules||{})].filter(k=>!k.startsWith('__user__::')&&(fileSet.has(parser.modules[k]?.filename)||files.some(f=>k.startsWith(f+'::'))));
-  const affected=Object.values(instances).filter(inst=>ks.includes(inst.moduleKey));
+  const ks=new Set([...Object.keys(parser.modules||{}),...Object.keys(parser.unresolvedModules||{})]
+    .filter(k=>!k.startsWith('__user__::')));
+  const affected=Object.values(instances).filter(inst=>ks.has(inst.moduleKey));
   const msg=affected.length>0
     ?`Clear all ${files.length} imported file(s) and delete ${affected.length} instance(s) that reference them from the canvas?`
     :`Clear all ${files.length} imported file(s)?`;
   if(!confirm(msg))return;
   saveSnapshot({includeParser:true});
   for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true,deferRender:true});
+  if(affected.length&&typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(affected.length>0&&typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
   for(const k of ks){
     delete parser.modules[k];
     if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);
   }
-  parser.externalRefs=[];parser.unresolvedModules={};
+  parser.externalRefs=[];parser.externalPackageFiles={};parser.unresolvedModules={};
   for(const f of files)delete parser.sourceFiles[f];
   for(const m of Object.values(parser.modules||{})){
     if(m.wrapFilename&&fileSet.has(m.wrapFilename)){delete m.wrapData;delete m.wrapMeta;delete m.wrapFilename;}

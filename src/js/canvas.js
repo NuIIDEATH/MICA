@@ -52,12 +52,12 @@ canvasWrap.addEventListener('drop',e=>{
   for(let i=0;i<validMods.length;i++){
     const md=validMods[i];
     const inst=new Instance(md,sc.x-100+i*30,sc.y-20+i*30);inst.autoGroupProtocols();instances[inst.id]=inst;
-    if(typeof assignToWrapper==='function')assignToWrapper(inst);
+    if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
     if(i===0){selectedId=inst.id;multiSelected.clear();}
     else multiSelected.add(inst.id);
     logMsg(`Instantiated: ${md.name} → ${inst.instanceName}`);
   }
-  if(typeof renderWrappers==='function')renderWrappers();
+  if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
   selModKeys.clear();refreshModuleList();
   renderAllInstances();updateProps();renderOutline();
   toast(`Instantiated ${validMods.length} module(s)`,'success');
@@ -292,7 +292,7 @@ function startConnDrag(instId,portName,e,slice=null){
   const line=document.createElementNS('http://www.w3.org/2000/svg','path');
   line.setAttribute('stroke','var(--accent2)');
   line.setAttribute('fill','none');line.setAttribute('stroke-dasharray','5 3');
-  line.classList.add('temp-line');selConnSvg.appendChild(line);connDrag.tempLine=line;
+  line.style.pointerEvents='none';line.classList.add('temp-line');selConnSvg.appendChild(line);connDrag.tempLine=line;
 }
 function startBusDrag(instId,groupName,e){
   busDrag={srcInstId:instId,srcGroupName:groupName,startSX:e.clientX,startSY:e.clientY,hasMoved:false};
@@ -300,7 +300,7 @@ function startBusDrag(instId,groupName,e){
   const line=document.createElementNS('http://www.w3.org/2000/svg','path');
   line.setAttribute('stroke','var(--success)');line.style.strokeWidth='3';
   line.setAttribute('fill','none');line.setAttribute('stroke-dasharray','8 4');
-  line.classList.add('temp-line');selConnSvg.appendChild(line);busDrag.tempLine=line;
+  line.style.pointerEvents='none';line.classList.add('temp-line');selConnSvg.appendChild(line);busDrag.tempLine=line;
   toast('Dragging bus: '+(instances[instId]?.portGroups.find(g=>g.name===groupName)?.portNames.length||'?')+' signals','info',1500);
 }document.addEventListener('mousemove',e=>{
   // Update selection rectangle
@@ -445,8 +445,10 @@ document.addEventListener('mouseup',e=>{
     }
   }
   if(dragInfo&&dragInfo.type==='instance'){
-    assignToWrapper(dragInfo.inst);
-    for(const id of dragInfo._allIds||[])if(instances[id])assignToWrapper(instances[id]);
+    for(const id of new Set([dragInfo.inst.id,...(dragInfo._allIds||[])])){
+      if(instances[id])assignToWrapper(instances[id],{deferRender:true});
+    }
+    rebuildWrapperHierarchy();
     renderWrappers();renderAllConnectionsRaf();updateProps();
   }
   if(dragInfo&&dragInfo.type==='wrapper'){
@@ -462,7 +464,7 @@ document.addEventListener('mouseup',e=>{
     renderWrappers();updateProps();
   }
   if(dragInfo&&dragInfo.type==='wrapper-resize'){
-    for(const id of Object.keys(instances))assignToWrapper(instances[id]);
+    for(const inst of Object.values(instances))assignToWrapper(inst,{deferRender:true});
     rebuildWrapperHierarchy();
     renderWrappers();updateProps();
   }
@@ -528,7 +530,7 @@ document.addEventListener('mouseup',e=>{
                 if(comp)targetIfMp=comp;
               }
             }
-            const effType=typeof _effectiveSlicedType==='function'?_effectiveSlicedType(sp,slotSlice):(slotSlice?'':(sp.type||''));
+            const effType=typeof _preservePortTypeForSlice==='function'?_preservePortTypeForSlice(sp,slotSlice):(slotSlice?'':(sp.type||''));
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
@@ -677,7 +679,7 @@ document.addEventListener('mouseup',e=>{
                 if(comp)targetIfMp=comp;
               }
             }
-            const effType=typeof _effectiveSlicedType==='function'?_effectiveSlicedType(sp,slotSlice):(slotSlice?'':(sp.type||''));
+            const effType=typeof _preservePortTypeForSlice==='function'?_preservePortTypeForSlice(sp,slotSlice):(slotSlice?'':(sp.type||''));
             const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});

@@ -183,6 +183,14 @@
     const prevMissingSet=new Set(parser.missingIncludes||[]);
     parser._reloadOpts={silent:true,autoRebind:!!opts?.autoRebind};
     try{
+      if(opts.defines!==undefined&&String(opts.defines)!==confDefines){
+        confDefines=String(opts.defines);
+        parser.setDefines(confDefines);
+        if(Object.keys(parser.sourceFiles).length){
+          parser.reparseAllSources(confDefines);
+          autoGroupAll(true,{deferRender:true});
+        }
+      }
       for(const f of orderedFiles){
         const name=String(f?.name||'').trim();
         const content=typeof f?.content==='string'?f.content:'';
@@ -204,7 +212,6 @@
       if(typeof refreshModuleList==='function')refreshModuleList();
       if(typeof updateBottomSource==='function')updateBottomSource();
       if(typeof renderAllInstances==='function')renderAllInstances();
-      if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
       if(typeof updateProps==='function')updateProps();
       if(typeof scanErrors==='function')scanErrors();
       // [v3.7 P2-01 + micas #1 + mica3 1.3] Return only modules from this load batch with global & file-level top detection
@@ -502,9 +509,9 @@
       :(params&&typeof params==='object'?Object.entries(params).map(([k,v])=>({name:k,default:String(v),value:String(v),isLocal:false})):[]);
     const seen=new Set();
     for(const prm of modParams){
+      if(!prm.name||(typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(prm.name)))throw new Error(`Invalid SV parameter name: "${prm.name}"`);
       if(seen.has(prm.name))throw new Error('Duplicate parameter: '+prm.name);
       seen.add(prm.name);
-      if(!prm.name||(typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(prm.name)))throw new Error(`Invalid SV parameter name: "${prm.name}"`);
     }
     return modParams;
   }
@@ -539,8 +546,8 @@
         confCustomProto=savedConf.customProto;
         grouper.addCustomProtocols(confCustomProto);
       }
-      _restoreSnapshot(rollback);
-      if(typeof zoom==='number'){zoom=savedConf.zoom;panX=savedConf.panX;panY=savedConf.panY;if(typeof applyTransform==='function')applyTransform();}
+      _restoreSnapshot(rollback,{deferRender:dryRun});
+      if(typeof zoom==='number'){zoom=savedConf.zoom;panX=savedConf.panX;panY=savedConf.panY;if(!dryRun&&typeof applyTransform==='function')applyTransform();}
     };
 
     const logs=[];
@@ -562,7 +569,13 @@
     };
     const _wasSyncedOp=(instId,ak)=>syncedOpsInBatch.has(`${instId}::${ak}`);
     let applied=0;
+    const original=dryRun?{instances,connections,wrappers,multiSelected,selectedWrapper}:null;
     try{
+      if(dryRun){
+        _micaPreview=true;
+        _restoreSnapshot(rollback,{deferRender:true});
+        multiSelected=new Set(original.multiSelected);
+      }
       for(let i=0;i<ops.length;i++){
         const op=ops[i];
         if(!op||typeof op!=='object'||!op.op)throw new Error(`Op[${i}] missing "op" field`);
@@ -577,24 +590,22 @@
               inst.instanceName=_assertUniqueInstName(op.name,inst.id);
             }
             if(op.params&&typeof op.params==='object'){
-              if(!mod.key.startsWith('__user__::')){
-                const validParamNames=new Set((mod.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
-                for(const k of Object.keys(op.params)){
-                  if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${mod.name}"`);
-                }
+              const validParamNames=new Set((mod.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
+              for(const k of Object.keys(op.params)){
+                if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${mod.name}"`);
               }
               for(const [k,v] of Object.entries(op.params))inst.params[k]=String(v);
               inst.invalidateMeta?.();
             }
             inst.autoGroupProtocols();
             instances[inst.id]=inst;
-            if(typeof assignToWrapper==='function')assignToWrapper(inst);
+            if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
             logs.push(`Instantiated ${mod.name} as ${inst.instanceName}`);
             break;
           }
           case 'delete_instance':{
             const inst=_findInstanceByName(op.name);
-            deleteInstance(inst.id,{skipSnapshot:true});
+            deleteInstance(inst.id,{skipSnapshot:true,deferRender:true,preview:dryRun});
             logs.push(`Deleted instance ${op.name}`);
             break;
           }
@@ -612,12 +623,10 @@
               ?op.params
               :(typeof op.param==='string'&&op.param.trim()&&op.value!==undefined?{[op.param.trim()]:op.value}:null);
             if(!pMap)throw new Error('set_params requires params object (or param + value)');
-            if(!inst.moduleKey.startsWith('__user__::')){
-              const md=parser.getModule?.(inst.moduleKey);
-              const validParamNames=new Set((md?.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
-              for(const k of Object.keys(pMap)){
-                if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${inst.moduleName}"`);
-              }
+            const md=parser.getModule?.(inst.moduleKey);
+            const validParamNames=new Set((md?.params||[]).filter(p=>!p.isLocal).map(p=>p.name));
+            for(const k of Object.keys(pMap)){
+              if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${inst.moduleName}"`);
             }
             for(const [k,v] of Object.entries(pMap))inst.params[k]=String(v);
             inst.invalidateMeta?.();
@@ -1483,11 +1492,7 @@
                 if(wired.has(pn)||hasSlice||inst._exposeTop?.[pn])continue;
                 const p=inst.getPort(pn);if(!p)continue;
                 let topNm=pfx?(pfx+pn):(typeof _allocUniqueTopName==='function'?_allocUniqueTopName(inst,p,usedTop):(typeof _topName==='function'?_topName(inst,p):`${inst.instanceName}_${pn}`));
-                if(pfx&&(p.direction==='output'||p.direction==='interface')){
-                  let cand=topNm,k=1;
-                  while(usedTop.has(cand)){cand=`${topNm}_${k++}`;}
-                  topNm=cand;usedTop.add(topNm);
-                }
+                if(pfx)topNm=_allocUniqueTopName(inst,p,usedTop,topNm);
                 inst._ties[pn]='top:'+topNm;
                 inst._tiesKind[pn]='T';
                 cnt++;
@@ -1501,7 +1506,7 @@
             if(!pat)throw new Error('tie_ports requires regex pattern');
             const re=new RegExp(pat,'i');
             const val=op.value===null||op.value===undefined?'':String(op.value).trim();
-            const isSharedTop=/^top:[A-Za-z_]\w*$/.test(val);
+            const isSharedTop=/^top:[A-Za-z_][A-Za-z0-9_$]*$/.test(val);
             if(!['0','1','float','top',''].includes(val)&&!isSharedTop)throw new Error(`Invalid tie_ports value "${val}" (expected "0", "1", "float", "top", "top:<name>", or "")`);
             const targetList=Array.isArray(op.instances)&&op.instances.length>0
               ?op.instances.map(nm=>_findInstanceByName(nm))
@@ -1640,6 +1645,8 @@
                 if(!cleanV||cleanV===mappedKey)delete w.portRenames[mappedKey];
                 else w.portRenames[mappedKey]=cleanV;
               }
+              const boundaryError=_boundaryNameError(w);
+              if(boundaryError)throw new Error(boundaryError);
               if(unmatched.length>0){
                 opResults.push({index:i,op:'edit_wrapper',wrapper:w.instanceName,warnings:[`portRenames key(s) did not match current boundary ports: ${unmatched.join(', ')}`]});
               }
@@ -1650,7 +1657,7 @@
           case 'unpack_wrap':{
             const inst=_findInstanceByName(op.name);
             if(typeof unpackWrapToLocal!=='function')throw new Error('unpackWrapToLocal not available');
-            const ok=unpackWrapToLocal(inst.id,{skipSnapshot:true});
+            const ok=unpackWrapToLocal(inst.id,{skipSnapshot:true,deferRender:true});
             if(!ok)throw new Error(`Failed to unpack wrap instance: ${op.name}`);
             logs.push(`Unpacked wrap instance ${op.name} into local wrapper`);
             break;
@@ -1765,7 +1772,7 @@
             if(typeof op.content==='string')setUserModuleBody(inst,op.content);
             inst.autoGroupProtocols();
             instances[inst.id]=inst;
-            if(typeof assignToWrapper==='function')assignToWrapper(inst);
+            if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
             logs.push(`Created user module ${modName} as ${inst.instanceName}`);
             break;
           }
@@ -1785,9 +1792,13 @@
               mod.imports=Array.isArray(op.imports)?op.imports.map(s=>String(s).trim()).filter(Boolean):[];
             }
             if(op.params!==undefined){
+              const oldDefs=new Map(mod.params.map(p=>[p.name,p.default??p.value]));
               mod.params=_userModuleParams(op.params);
               for(const inst of affectedInsts){
-                inst.params=Object.fromEntries(mod.params.map(p=>[p.name,inst.params?.[p.name]??p.default]));
+                inst.params=Object.fromEntries(mod.params.map(p=>{
+                  const cur=inst.params?.[p.name];
+                  return [p.name,cur===undefined||cur===oldDefs.get(p.name)?p.default:cur];
+                }));
               }
             }
             if(Array.isArray(op.removePorts)&&op.removePorts.length>0){
@@ -1861,6 +1872,7 @@
                 if(up.direction!==undefined){
                   const dir=String(up.direction).trim();
                   if(!_VALID_PORT_DIRS.has(dir))throw new Error(`Invalid port direction "${dir}" on "${pn}"`);
+                  if(dir!==mp.direction)for(const inst of affectedInsts)_cleanDirectionBindings(inst,pn,dir);
                   mp.direction=dir;
                 }
                 if(up.width!==undefined)mp.width=up.width||'';
@@ -1928,6 +1940,8 @@
               portRenames:cleanRenames,
               params:wParams,
             };
+            const boundaryError=_boundaryNameError(w);
+            if(boundaryError)throw new Error(boundaryError);
             wrappers.push(w);
             if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
             if(wParams.length>0){for(const o of instObjs)o.invalidateMeta?.();}
@@ -1972,7 +1986,7 @@
               parser.setDefines?.(confDefines);
               if(prevDefines!==confDefines&&Object.keys(parser.sourceFiles||{}).length>0){
                 if(typeof parser.reparseAllSources==='function')parser.reparseAllSources(confDefines);
-                if(typeof autoGroupAll==='function')autoGroupAll(true);
+                if(typeof autoGroupAll==='function')autoGroupAll(true,{deferRender:true});
               }else{
                 for(const inst of Object.values(instances))inst.invalidateMeta?.();
               }
@@ -1991,7 +2005,6 @@
             }
             if(!dryRun){
               if(typeof renderAllInstances==='function')renderAllInstances();
-              if(typeof renderWrappers==='function')renderWrappers();
             }
             const prevSelId=selectedId,prevMulti=new Set(multiSelected),prevSelWrap=selectedWrapper;
             if(Array.isArray(op.scope)&&op.scope.length>=2){
@@ -2001,7 +2014,7 @@
             }else{
               selectedId=null;selectedWrapper=null;multiSelected=new Set();
             }
-            if(typeof autoLayoutCanvas==='function')autoLayoutCanvas({skipSnapshot:true});
+            if(typeof autoLayoutCanvas==='function')autoLayoutCanvas({skipSnapshot:true,deferRender:dryRun,silent:dryRun});
             selectedId=prevSelId;multiSelected=prevMulti;selectedWrapper=prevSelWrap;
             logs.push(`Ran layered layout (${confLayoutDir}, ${confLayoutDensity})`);
             break;
@@ -2012,6 +2025,7 @@
         applied++;
       }
 
+      if(wrappers.length&&ops.some(o=>['instantiate','create_user_module','delete_instance'].includes(o.op)))rebuildWrapperHierarchy();
       if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
       const afterErrs=_collectStructuredErrors();
       const afterKeySet=new Set(afterErrs.all.map(e=>`${e.type}|${e.msg}`));
@@ -2050,7 +2064,6 @@
       if(typeof updateUndoButtons==='function')updateUndoButtons();
       if(typeof refreshModuleList==='function')refreshModuleList();
       if(typeof renderAllInstances==='function')renderAllInstances();
-      if(typeof renderWrappers==='function')renderWrappers();
       if(typeof updateProps==='function')updateProps();
       if(typeof renderOutline==='function')renderOutline();
       if(typeof scanErrors==='function')scanErrors();
@@ -2079,6 +2092,11 @@
         error:err.message||String(err),
         logs,
       };
+    }finally{
+      if(dryRun){
+        ({instances,connections,wrappers,multiSelected,selectedWrapper}=original);
+        _micaPreview=false;
+      }
     }
   }
 
@@ -2299,7 +2317,7 @@
       const p=params||{};
       let result;
       if(method==='status')result=MICA_API.status();
-      else if(method==='loadFiles')result=MICA_API.loadFiles(p.files,{autoRebind:!!p.autoRebind,topOnly:!!p.topOnly,headerOnly:!!p.headerOnly});
+      else if(method==='loadFiles')result=MICA_API.loadFiles(p.files,{defines:p.defines,autoRebind:!!p.autoRebind,topOnly:!!p.topOnly,headerOnly:!!p.headerOnly});
       else if(method==='inspect')result=MICA_API.inspect(p);
       else if(method==='getInstance')result=MICA_API.getInstance(p.names,p);
       else if(method==='matchPreview')result=MICA_API.matchPreview(p);

@@ -106,7 +106,7 @@ function autoConnectGroup(si,sg,di,dg){
   const res=matcher.matchGroupPair(sa,sgp,da,dgp,{existingConns:connections});
   let c=0;
   if(res.high.length>0){
-    saveSnapshot();
+    const before=captureState();
     const beforeLen=connections.length;
     for(const e of res.high){
       addConnection(e.srcInstId,e.srcPort,e.dstInstId,e.dstPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:e.srcSlice||null,dstSlice:e.dstSlice||null});
@@ -114,6 +114,7 @@ function autoConnectGroup(si,sg,di,dg){
       logMsg(`  ${e.srcInstName}.${e.srcPort}${e.srcSlice||''} → ${e.dstInstName}.${e.dstPort}${e.dstSlice||''} [${tags}] (${e.score})`);
     }
     c=connections.length-beforeLen;
+    if(c)saveSnapshot({before});
     refreshConnectionWarnings();
     toast(`Bus: ${c} signal(s) connected`,'success');
     logMsg(`Bus connected: ${sg} ↔ ${dg} (${c} wires)`);
@@ -773,21 +774,23 @@ function _gpApply(){
     const paDels=ctx._pendingDelAdds||new Set();
     const activeAdds=adds.filter(a=>!paDels.has(a.id));
     if(dels.size===0&&activeAdds.length===0){toast('No pending changes','info');return}
-    saveSnapshot();
+    const before=captureState();
     for(const cid of dels){
       const delC=connections.find(c=>c.id===cid);
       connections=connections.filter(c=>c.id!==cid);
       if(delC?.dstSlice&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(delC.dstInst,delC.dstPort);
     }
-    let na=0;
+    const beforeLen=connections.length;
     for(const a of adds){
       if(paDels.has(a.id))continue;
       addConnection(a.srcInst,a.srcPort,a.dstInst,a.dstPort,{skipSnapshot:true,srcSlice:a.srcSlice||null,dstSlice:a.dstSlice||null});
-      na++;
     }
+    const na=connections.length-beforeLen;
+    const nd=before.connections.length-beforeLen;
+    if(na||nd)saveSnapshot({before});
     refreshConnectionWarnings();
     renderAllInstances();renderAllConnectionsRaf();updateProps();
-    toast(`Applied: -${dels.size} +${na}`, 'success');
+    toast(`Applied: -${nd} +${na}`, 'success');
     const sGrpObj=instances[ctx.si]?.portGroups.find(g=>g.name===ctx.sg);
     const dGrpObj=instances[ctx.di]?.portGroups.find(g=>g.name===ctx.dg);
     const sPorts=new Set(sGrpObj?.portNames||[]);
@@ -1620,7 +1623,6 @@ function renderAllConnections(){
     const wrapObj=_getOuterCollapsedWrapper(instId);
     const dom=wrapObj?document.getElementById(wrapObj.id):document.getElementById('inst-'+instId);
     if(!dom)return;
-    const card=dom.getBoundingClientRect();
     const pObj=instances[instId]?.getPort(portName);
     const dirSign=isSrcEnd?(pObj?.direction==='input'?-1:1):(pObj?.direction==='output'?1:-1);
     const side=dirSign>0?'.side-right':'.side-left';
@@ -1648,7 +1650,7 @@ function renderAllConnections(){
         else{
           const hdr=dom.querySelector(`.group-header[data-group="${CSS.escape(grpObj.name)}"]`);
           if(!hdr)return;
-          const hr=hdr.getBoundingClientRect();
+          const hr=hdr.getBoundingClientRect(),card=dom.getBoundingClientRect();
           ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
           ay=_toCvY(hr.top+hr.height/2);
         }
@@ -1676,7 +1678,7 @@ function renderAllConnections(){
                 :(subClkGrp?dom.querySelector(`.group-header[data-clk-group="${CSS.escape(subClkGrp.name)}"]`)
                   :(subRstGrp?dom.querySelector(`.group-header[data-rst-group="${CSS.escape(subRstGrp.name)}"]`):null));
               if(!hdr)return;
-              const hr=hdr.getBoundingClientRect();
+              const hr=hdr.getBoundingClientRect(),card=dom.getBoundingClientRect();
               ax=dirSign>0?(_toCvX(card.right)-4):(_toCvX(card.left)+4);
               ay=_toCvY(hr.top+hr.height/2)+slotIdx*19;
             }
@@ -1820,7 +1822,7 @@ function renderAllConnections(){
   }
   for(const dp of deferredPaths)selConnSvg.appendChild(dp);
   updateAllWaypoints();
-  _notifyCanvasDirty({minimap:true,errors:true});
+  _notifyCanvasDirty({minimap:true,errors:!isDragPreview});
 }
 let _lastDblClickConnId=null,_lastDblClickSide=0;
 function _onConnDblClick(cid){

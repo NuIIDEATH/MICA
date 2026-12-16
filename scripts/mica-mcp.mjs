@@ -346,7 +346,7 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
       continue;
     }
     if (tok.startsWith('+define+')) {
-      for (const defPart of tok.slice('+define+'.length).split('+').filter(Boolean)) {
+      for (const defPart of tok.slice('+define+'.length).split(/\+(?=[A-Za-z_]\w*(?:=|\+|$))/).filter(Boolean)) {
         acc.defines.push(defPart);
       }
       continue;
@@ -871,30 +871,12 @@ async function executeTool(name, args = {}) {
       _restoreIncDirs();
       return { ok: false, error: 'No RTL files found in paths / filelist' };
     }
-    // Apply deduplicated +define+ flags from .f before parsing RTL files (with rollback on loadFiles failure)
-    let definesChanged = false;
-    let prevDefinesVal = '';
-    let hadPriorRtlForDefs = false;
-    const _applyDefines = async (val, useApply) => {
-      if (useApply) {
-        const r = await callEngine('apply', { ops: [{ op: 'set_top_config', defines: val }] });
-        if (r && r.ok === false) throw new Error(r.error || 'Failed to apply +define+ flags');
-      } else if (!flagBrowserBridge) {
-        const kernel = await ensureNodeKernel();
-        kernel.setDefinesSilent(val);
-      } else {
-        await callEngine('setDefines', { defines: val });
-      }
-    };
-    if (flDefines.length > 0) {
+    // Parse filelist defines and sources in one undoable engine transaction.
+    let defines;
+    if (flDefines.length) {
       const cur = await callEngine('inspect', { summaryOnly: true });
-      hadPriorRtlForDefs = loadedPathMap.size > 0 || (Array.isArray(cur?.modules) && cur.modules.length > 0);
-      prevDefinesVal = String(cur?.defines || '').trim();
-      const merged = mergeDefinesByKey(prevDefinesVal, flDefines);
-      if (merged !== prevDefinesVal) {
-        await _applyDefines(merged, hadPriorRtlForDefs);
-        definesChanged = true;
-      }
+      if (!cur?.ok) throw new Error(cur?.error || 'Failed to inspect current defines');
+      defines = mergeDefinesByKey(cur.defines, flDefines);
     }
     // Disambiguate colliding basenames across both current batch and previously loaded files
     const batchBaseCounts = new Map();
@@ -931,20 +913,18 @@ async function executeTool(name, args = {}) {
     let res;
     try {
       res = await callEngine('loadFiles', {
-        files,
+        files, defines,
         autoRebind: !!args.autoRebind,
         topOnly: !!args.topOnly,
         headerOnly: !!args.headerOnly,
       });
     } catch (err) {
       for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
-      if (definesChanged) { try { await _applyDefines(prevDefinesVal, hadPriorRtlForDefs); } catch (_) {} }
       _restoreIncDirs();
       throw err;
     }
     if (!res?.ok) {
       for (const [abs, disp] of newlyMapped) { loadedPathMap.delete(abs); loadedDisplayToAbs.delete(disp); }
-      if (definesChanged) { try { await _applyDefines(prevDefinesVal, hadPriorRtlForDefs); } catch (_) {} }
       _restoreIncDirs();
       return res;
     }
@@ -1191,7 +1171,13 @@ async function executeTool(name, args = {}) {
           const refPath = typeof ref === 'string' ? ref : String(ref?.path || ref?.name || '').trim();
           if (!dispName || !refPath) continue;
           try {
-            const safeAbs = await resolveSafeFilePath(refPath, { forWrite: false });
+            let safeAbs;
+            try {
+              safeAbs = await resolveSafeFilePath(refPath);
+            } catch (err) {
+              if (path.isAbsolute(refPath) || err.code !== 'ENOENT') throw err;
+              safeAbs = await resolveSafeFilePath(path.resolve(path.dirname(abs), refPath));
+            }
             restoredMap.set(dispName, safeAbs);
             if (!Object.prototype.hasOwnProperty.call(data.sourceFiles, dispName) || !data.sourceFiles[dispName]) {
               data.sourceFiles[dispName] = await fs.readFile(safeAbs, 'utf8');

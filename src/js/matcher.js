@@ -137,8 +137,8 @@ class ConnectionMatcher {
     if (!instA || !instB || !portNameA || !portNameB) return;
     const pA = instA.getPort(portNameA), pB = instB.getPort(portNameB);
     if (!pA || !pB) return;
-    const mA = ensurePortMeta(pA, instA.getEvalParams?.() || {});
-    const mB = ensurePortMeta(pB, instB.getEvalParams?.() || {});
+    const mA = ensurePortMeta(pA, instA.getEvalParams?.() || {}, false, instA._portOverrides?.[portNameA] || null);
+    const mB = ensurePortMeta(pB, instB.getEvalParams?.() || {}, false, instB._portOverrides?.[portNameB] || null);
 
     const learnDir = (sInst, sMeta, dInst, dMeta) => {
       const sToks = sMeta.tokens;
@@ -475,6 +475,7 @@ class ConnectionMatcher {
     if (!existingConnsOrAdj) return null;
     const isMap = existingConnsOrAdj instanceof Map;
     if (!isMap && !existingConnsOrAdj.length) return null;
+    const endpoint = (id, pn, sl) => id+'::'+pn+(sl ? '::'+sl.replace(/\s+/g,'') : '');
     const visited = new Set();
     const queue = [`${instId}::${portName}`];
     let root = null;
@@ -491,19 +492,20 @@ class ConnectionMatcher {
       if (!root || key < root) root = key;
       const sep = key.indexOf('::');
       const id = key.slice(0, sep);
-      const pn = key.slice(sep + 2);
+      const [pn,...suffix] = key.slice(sep + 2).split('::');
+      const slice = suffix.join('::');
       if (!driverLabel && typeof instances !== 'undefined' && instances?.[id]?.getPort?.(pn)?.direction === 'output') {
-        driverLabel = _instLabel(id, pn);
+        driverLabel = _instLabel(id, pn)+slice;
       }
       const relConns = isMap ? (existingConnsOrAdj.get(id) || []) : existingConnsOrAdj;
       for (const c of relConns) {
-        if (c.srcInst === id && c.srcPort === pn) {
+        if (endpoint(c.srcInst,c.srcPort,c.srcSlice) === key) {
           if (!customNet && c.netName && String(c.netName).trim()) customNet = String(c.netName).trim();
-          queue.push(`${c.dstInst}::${c.dstPort}`);
+          queue.push(endpoint(c.dstInst,c.dstPort,c.dstSlice));
         }
-        if (c.dstInst === id && c.dstPort === pn) {
+        if (endpoint(c.dstInst,c.dstPort,c.dstSlice) === key) {
           if (!customNet && c.netName && String(c.netName).trim()) customNet = String(c.netName).trim();
-          queue.push(`${c.srcInst}::${c.srcPort}`);
+          queue.push(endpoint(c.srcInst,c.srcPort,c.srcSlice));
         }
       }
     }
@@ -1667,7 +1669,11 @@ class ConnectionMatcher {
       const bA = usedInputs.get(gc.instA.id), bB = usedInputs.get(gc.instB.id);
       const bsA = blockedSlotSets.get(gc.instA.id), bsB = blockedSlotSets.get(gc.instB.id);
       const psA = partiallySlicedInputs.get(gc.instA.id), psB = partiallySlicedInputs.get(gc.instB.id);
+      const monitorPair=gc.gA.role==='monitor'||gc.gB.role==='monitor';
       for (const e of gc.res.all) {
+        if (!monitorPair && (usedScalarIf.get(e.srcInstId)?.has(e.srcPort) || usedScalarIf.get(e.dstInstId)?.has(e.dstPort))) {
+          needsRecompute = true; break;
+        }
         const dk = e.dstSlice ? `${e.dstPort}::${e.dstSlice}` : e.dstPort;
         const sk = e.srcSlice ? `${e.srcPort}::${e.srcSlice}` : e.srcPort;
         if (e.dstDir === 'input') {
@@ -1685,8 +1691,8 @@ class ConnectionMatcher {
       }
       const res = needsRecompute ? this.matchGroupPair(gc.instA, gc.gA, gc.instB, gc.gB, {
         existingConns,
-        blockedA: bA,
-        blockedB: bB,
+        blockedA: monitorPair ? bA : new Set([...bA, ...usedScalarIf.get(gc.instA.id)]),
+        blockedB: monitorPair ? bB : new Set([...bB, ...usedScalarIf.get(gc.instB.id)]),
         blockedSlotsA: bsA,
         blockedSlotsB: bsB,
         partiallySlicedA: psA,
@@ -1701,14 +1707,16 @@ class ConnectionMatcher {
         highThreshold: highThresh,
       }) : gc.res;
       if (!res.all.length) continue;
-      if (res.high.length > 0) {
+      let addedHigh=0;
+      for (const e of res.high) if(addEdgeIfFree(e, high))addedHigh++;
+      if (addedHigh > 0) {
         // [v3 P2 + audit C5] Monitor groups never lock out peer OR themselves so monitor can bind to BOTH master and slave
         if (gc.gA.role !== 'monitor' && gc.gB.role !== 'monitor') {
           usedGroupKeys.add(kA);
           usedGroupKeys.add(kB);
         }
       }
-      for (const e of res.high) addEdgeIfFree(e, high);
+
       for (const e of res.medium) addEdgeIfFree(e, medium);
     }
     } // end Phase B

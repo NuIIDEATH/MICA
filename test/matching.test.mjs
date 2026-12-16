@@ -6669,6 +6669,13 @@ test('V371-17: Deep Audit P1-7 — MCP realpath symlink sandbox, zip diskMeta, a
     const inspAfter = JSON.parse((await rpc(5, 'tools/call', { name: 'mica_inspect', arguments: { summaryOnly: true } })).result.content[0].text);
     assert.equal(String(inspAfter.defines || '').includes('BAD=1'), false, 'Failed .f load must not leak +define+BAD=1');
 
+    fs.writeFileSync(badFl, '+define+WIDTH=16+16+ENABLE\nlinks/good_ro.sv\n');
+    const good=JSON.parse((await rpc(41,'tools/call',{name:'mica_load_files',arguments:{filelist:badFl}})).result.content[0].text);
+    assert.ok(good.ok,JSON.stringify(good));
+    const config=JSON.parse((await rpc(42,'tools/call',{name:'mica_inspect',arguments:{summaryOnly:true}})).result.content[0].text);
+    assert.match(config.defines,/WIDTH=16\+16/);
+    assert.match(config.defines,/ENABLE/);
+
     // format: 'zip' embeds sourceFilePaths in zipped .mica.json
     await rpc(6, 'tools/call', { name: 'mica_apply', arguments: { ops: [{ op: 'instantiate', module: 'ro_ip', name: 'u_ro' }] } });
     const outDir = path.join(tmpRoot, 'export_zip');
@@ -7976,13 +7983,14 @@ test('V372: editing parameterized user modules preserves per-instance groups and
   ]});
   assert.equal(create.ok, true, JSON.stringify(create));
   run(`for(const i of Object.values(instances)){
+    if(i.instanceName==='u_b')i.params.W='12';
     i.portGroups=[{name:i.instanceName,portNames:['din','dout'],_userCreated:true}];
     i.clockGroups=[{name:'clock',portNames:['clk'],_userCreated:true}];
   }`);
   const edit = k.call('apply', {ops:[{op:'edit_user_module',name:'buffer_m',params:{W:16,N:2},
     removePorts:['clk'],addPorts:[{name:'en',direction:'input'}],content:'assign dout = en ? din : ZERO;'}]});
   assert.equal(edit.ok,true,JSON.stringify(edit));
-  assert.ok(run(`Object.values(instances).every(i=>i.params.W=='8'&&i.params.N=='2'&&!('OLD' in i.params)
+  assert.ok(run(`Object.values(instances).every(i=>i.params.W===(i.instanceName==='u_b'?'12':'16')&&i.params.N=='2'&&!('OLD' in i.params)
     &&i.portGroups.some(g=>g.name===i.instanceName&&g.portNames.length===2)
     &&!i.clockGroups?.some(g=>g.portNames.includes('clk'))&&i.getPort('en'))`));
   const sv = run("_genExportVerilog('top')");
@@ -8020,6 +8028,7 @@ test('V372: numeric net aliases and sliced int destinations export valid declara
   assert.ok(r.ok,JSON.stringify(r));
   const sv=vm.runInContext("connections[0].netName='123data'; _genExportVerilog('top')",k.context);
   assert.match(sv,/wire logic \[31:0\] /);
+  assert.match(sv,/assign \w+\[31:8\]\s*=/);
   assert.match(sv,/\bw_123data\b/);
 });
 
@@ -8120,4 +8129,119 @@ test('Header-only body package references include transitive dependencies and ig
   const e=k.call('exportArtifacts',{extras:['filelist'],filelistMode:'standalone'});
   assert.match(e.filelist,/base\.sv\ncfg\.sv\nleaf\.sv/);
   assert.doesNotMatch(e.filelist,/unused/);
+});
+
+test('MICA30: filelist defines and RTL share one undo transaction even with existing files', async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const load=(name,content,defines)=>k.call('loadFiles',{files:[{name,content}],defines});
+  assert.ok(load('old.sv','module old(); endmodule','BASE=1').ok);
+  const depth=run('undoStack.length');
+  assert.equal(load('broken.json','{','BAD=1').ok,false);
+  assert.equal(run('confDefines'),'BASE=1');
+  assert.equal(run('undoStack.length'),depth);
+  assert.ok(load('next.sv','module newer(); endmodule','WIDTH=16+16').ok);
+  assert.equal(run('confDefines'),'WIDTH=16+16');
+  assert.equal(run('undoStack.length'),depth+1);
+  assert.equal(run('undoStack.at(-1).confDefines'),'BASE=1');
+});
+
+test('MICA30: integral array slices and clock domains retain their bit identity',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  run("var arr30={type:'int',name:'d',dimensions:['3:0'],direction:'inout'}");
+  assert.equal(run("_preservePortTypeForSlice(arr30,'[2]')"),'int');
+  assert.equal(run("_preservePortTypeForSlice(arr30,'[2][8:5]')"),'');
+  assert.equal(run("_slicePortShape(arr30,'[2][8:5]',{}).width"),'[3:0]');
+  assert.match(run('_svPortDecl(arr30,new Set())'),/inout wire logic \[31:0\] d/);
+  run("var clk30=[0,1,0].map((bit,i)=>({srcInst:'a',srcPort:'bus',srcSlice:'['+bit+']',dstInst:'b'+i,dstPort:'clk'}))");
+  const net=i=>run("matcher._traceNetRoot('b"+i+"','clk',clk30).net");
+  assert.equal(net(0),net(2));
+  assert.notEqual(net(0),net(1));
+});
+
+test('MICA30: user module parameters are validated and stale direction bindings removed',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const apply=op=>k.call('apply',{ops:[op]});
+  assert.ok(apply({op:'create_user_module',name:'demo',instanceName:'u_a',params:{W:1},ports:[{name:'d',direction:'input'}]}).ok);
+  for(const op of [{op:'instantiate',module:'demo',name:'u_b'},{op:'set_params',name:'u_a'}])
+    assert.match(apply({...op,params:{typo:2}}).error,/Unknown parameter/);
+  run("Object.assign(Object.values(instances)[0],{_ties:{d:'1'},_tiesKind:{d:'1'},_constSlices:{d:[]},_dstDefaultFill:{d:'0'}})");
+  const change=apply({op:'edit_user_module',name:'demo',updatePorts:[{name:'d',direction:'output'}]});
+  assert.ok(change.ok,JSON.stringify(change));
+  assert.ok(run("Object.values(instances).every(i=>i.getPort('d').direction==='output'&&[i._ties,i._tiesKind,i._constSlices,i._dstDefaultFill].every(m=>!m?.d))"));
+});
+
+test('MICA30: standalone requires only reachable missing sources and includes unit imports',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const files=[
+    {name:'cfg.sv',content:'package cfg; parameter int W=8; endpackage'},
+    {name:'units.sv',content:'import cfg::*;\nparameter int WIDTH=W;'},
+    {name:'top.sv',content:'module parent(); leaf u_leaf(); endmodule'},
+    {name:'leaf.sv',content:'module leaf(); endmodule'},
+    {name:'unused.sv',content:'module other(); endmodule'},
+    {name:'unused.svh',content:'`define UNUSED 1'}
+  ];
+  assert.ok(k.call('loadFiles',{files}).ok);
+  assert.ok(k.call('apply',{ops:[{op:'instantiate',module:'parent',name:'u_parent'}]}).ok);
+  const list=()=>run("_genFilelist('soc',{filelistMode:'standalone'})");
+  assert.match(list(),/cfg\.sv[\s\S]*units\.sv/);
+  assert.equal(run("_genFilelist('soc',{filelistMode:'standalone',collectSources:true}).has('unused.svh')"),false);
+  run("var light30=_buildWorkspacePayload(false);light30.sourceFiles={'top.sv':parser.sourceFiles['top.sv'],'units.sv':parser.sourceFiles['units.sv']};loadWorkspaceFromObject(light30)");
+  assert.equal(run("parser.externalRefs.includes('top.sv')"),false);
+  assert.throws(list,/missing sources:.*cfg\.sv/);
+  assert.throws(list,/missing sources:.*leaf\.sv/);
+  assert.ok(k.call('loadFiles',{files:[files[0],files[3]]}).ok);
+  assert.doesNotMatch(list(),/unused/);
+  assert.throws(()=>run("_genFilelist('soc',{filelistMode:'standalone',onlyInstantiated:false})"),/unused.sv/);
+});
+
+test('MICA30: wrapper names cannot collide with unchanged or renamed boundary ports',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const apply=(...ops)=>k.call('apply',{ops});
+  const init=apply({op:'create_user_module',name:'leaf',instanceName:'u_leaf',ports:['a','b'].map(name=>({name,direction:'input'}))},
+    {op:'tie_ports',pattern:'^a$',value:'top:signal$a'},
+    {op:'tie_ports',pattern:'^b$',value:'top:signal_b'});
+  assert.ok(init.ok,JSON.stringify(init));
+  const wrap={op:'wrap',name:'outer',instances:['u_leaf']};
+  assert.match(apply({...wrap,portRenames:{signal$a:'signal_b'}}).error,/Duplicate boundary/);
+  assert.equal(run('wrappers.length'),0);
+  assert.ok(apply(wrap).ok);
+  assert.match(apply({op:'edit_wrapper',name:'outer',portRenames:{signal$a:'bus',signal_b:'bus'}}).error,/Duplicate boundary/);
+  assert.equal(run('Object.keys(wrappers[0].portRenames).length'),0);
+  run("wrappers[0].portRenames.signal_b='signal$a'");
+  assert.ok(run("collectErrors().some(e=>/Duplicate boundary/.test(e.msg))"));
+});
+
+test('MICA30: sliced two-state structs use vector nets and user widths retain peer package constants',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const result=k.call('loadFiles',{files:[{name:'packed.sv',content:`
+    package sizes; parameter int PKG_W=4; typedef struct packed { bit [7:0] hi; bit [7:0] lo; } pkt_t; endpackage
+    module source import sizes::*; (output logic [7:0] data); endmodule
+    module sink(input sizes::pkt_t packet); endmodule`}]});
+  assert.ok(result.ok);
+  const r=k.call('apply',{ops:[
+    {op:'instantiate',module:'source',name:'u_src'},
+    {op:'instantiate',module:'sink',name:'u_sink'},
+    {op:'connect',src:'u_src.data',dst:'u_sink.packet',dstSlice:'[7:0]'},
+    {op:'create_user_module',name:'bridge',instanceName:'u_first',params:{W:4},ports:[{name:'d',direction:'input',width:'[W+PKG_W-1:0]'}]},
+    {op:'set_params',name:'u_first',params:{W:10}},
+    {op:'instantiate',module:'bridge',name:'u_second'},
+    {op:'connect',src:'u_src.data',dst:'u_second.d'}
+  ]});
+  assert.ok(r.ok,JSON.stringify(r));
+  const sv=run("_genExportVerilog('top')");
+  assert.match(sv,/wire logic \[15:0\] /);
+  assert.match(sv,/module bridge\s+import sizes::\*;\s*#\(\s*parameter W = 4/);
+  assert.match(sv,/\[W\+PKG_W-1:0\] d/);
 });

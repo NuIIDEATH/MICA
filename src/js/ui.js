@@ -57,6 +57,7 @@ document.addEventListener('keydown',e=>{
       const ids=[selectedId,...multiSelected];
       saveSnapshot();
       for(const id of ids)deleteInstance(id,{skipSnapshot:true,deferRender:true});
+      refreshConnectionWarnings();
       if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
       if(typeof renderAllInstances==='function')renderAllInstances();
       if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
@@ -139,7 +140,7 @@ document.addEventListener('contextmenu',e=>{
           document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
           document.getElementById('inst-'+oppId)?.classList.add('selected');
           liftSelectedInstance(oppId);
-          flashPort(oppId,oppPort);
+          flashPort(oppId,oppPort,conn.srcInst===srcId?conn.dstSlice:conn.srcSlice);
           centerOnInstance(oppId);
           updateProps();
         };
@@ -526,15 +527,6 @@ let confClkRstStyle='stub'; // stub | dim | normal
 let confWireStyle='bezier'; // bezier | orthogonal
 let confUnconnInput='empty'; // empty | tie | block
 let confExportPortOrder='decl'; // decl | group
-function _parseTopParamsText(text){
-  const out=[];
-  for(const raw of String(text||'').split(/\r?\n/)){
-    const line=raw.trim();if(!line||line.startsWith('//'))continue;
-    const m=line.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
-    if(m)out.push({name:m[1],default:m[2].trim()});
-  }
-  return out;
-}
 function _formatTopParamsText(list){
   return (list||[]).map(p=>`${p.name}=${p.default}`).join('\n');
 }
@@ -593,7 +585,7 @@ function parseNetlistCsv(text){
     if(reasons.length>0){
       invalid.push({...row,reason:reasons.join('; ')});
     }else{
-      if(sInst.id===dInst.id&&row.srcPort===row.dstPort&&(row.srcSlice||null)===(row.dstSlice||null)){invalid.push({lineNo:row.lineNo,raw:row.raw,reason:'Cannot connect a port to itself'});continue;}
+      if(sInst.id===dInst.id&&row.srcPort===row.dstPort&&(row.srcSlice||null)===(row.dstSlice||null)){invalid.push({lineNo:row.lineNo,reason:'Cannot connect a port to itself'});continue;}
       const warns=[];
       if((sPort.direction==='interface')!==(dPort.direction==='interface'))warns.push('interface↔signal');
       if(sPort.direction==='output'&&dPort.direction==='output')warns.push('output→output');
@@ -767,11 +759,7 @@ function openQuickFind(){
         document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
         if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
         if(typeof renderWrappers==='function')renderWrappers();
-        if(typeof canvasWrap!=='undefined'&&canvasWrap){
-          const cw=canvasWrap.clientWidth||800,ch=canvasWrap.clientHeight||600;
-          panX=cw/2-(w.x+(w.w||260)/2)*zoom;panY=ch/2-(w.y+(w.h||160)/2)*zoom;
-          if(typeof applyTransform==='function')applyTransform();
-        }
+        centerOnWrapper(w);
         if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
         updateProps();
       }

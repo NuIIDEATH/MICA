@@ -140,7 +140,11 @@ function renderWrappers(){
     // Blur handlers for both fields
     div.querySelector('.wrapper-name').addEventListener('blur',()=>{
       const nn=div.querySelector('.wrapper-name').textContent.trim();
-      if(!nn||nn===w.instanceName)return;
+      if(nn===w.instanceName)return;
+      if(!_SV_ID_RE.test(nn)){
+        div.querySelector('.wrapper-name').textContent=w.instanceName;
+        toast('Invalid SV identifier: '+nn,'error');return;
+      }
       saveSnapshot();w.instanceName=nn;
       renderWrappers();updateProps();
     });
@@ -292,7 +296,7 @@ function getWrapperAt(x,y){
   return best;
 }
 // Assign instance to all wrappers containing its center
-function assignToWrapper(inst){
+function assignToWrapper(inst,opts={}){
   if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(inst.id))return;
   const dom=typeof document!=='undefined'?document.getElementById('inst-'+inst.id):null;
   const iw=dom?dom.getBoundingClientRect().width/zoom:220;
@@ -307,8 +311,8 @@ function assignToWrapper(inst){
       w.instances.add(inst.id);
     }
   }
-  rebuildWrapperHierarchy();
-  renderWrappers();
+  if(!opts.deferRender)rebuildWrapperHierarchy();
+  if(!opts.deferRender)renderWrappers();
 }
 function wrapperSubtree(w){
   const ids=new Set([w.id]);
@@ -406,6 +410,7 @@ function captureState(opts={}){
     snap.parserFileUnitImports=JSON.parse(JSON.stringify(parser.fileUnitImports||{}));
     snap.parserUnitParamFiles=JSON.parse(JSON.stringify(parser._unitParamFiles||{}));
     snap.unresolvedModules=JSON.parse(JSON.stringify(parser.unresolvedModules||{}));
+    snap.externalPackageFiles={...parser.externalPackageFiles};
     snap.externalRefs=[...(parser.externalRefs||[])];
     snap.fileMissingIncludes=JSON.parse(JSON.stringify(parser.fileMissingIncludes||{}));
     snap.missingIncludes=[...(parser.missingIncludes||[])];
@@ -452,7 +457,7 @@ function captureState(opts={}){
 let _isDirty=false;
 function saveSnapshot(opts={}){
   if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
-  const snap=captureState(opts);
+  const snap=opts.before||captureState(opts);
   undoStack.push(snap);redoStack=[];
   if(undoStack.length>MAX_UNDO)undoStack.shift();
   _isDirty=true;
@@ -475,12 +480,12 @@ function redo(){
   _isDirty=true;if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();toast('Redo','info',1200);
 }
-function _restoreSnapshot(snap){
-  if(typeof clearAllWaypoints==='function')clearAllWaypoints();
+function _restoreSnapshot(snap,opts={}){
+  if(!opts.deferRender&&typeof clearAllWaypoints==='function')clearAllWaypoints();
   const _layers=[typeof instancesLayer!=='undefined'?instancesLayer:null,typeof selectedOverlay!=='undefined'?selectedOverlay:null];
   if(!snap){
     // Empty state
-    _layers.forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
+    if(!opts.deferRender)_layers.forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
     instances={};connections=[];nextId=1;connIdCounter=0;instHueCounter=0;
     wrappers=[];wrapperIdCounter=0;
     selectedId=null;multiSelected.clear();selectedConnId=null;
@@ -488,7 +493,7 @@ function _restoreSnapshot(snap){
     return;
   }
     // Clear DOM
-  _layers.forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
+  if(!opts.deferRender)_layers.forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   // Restore wrappers
   wrappers=(snap.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
@@ -523,6 +528,7 @@ function _restoreSnapshot(snap){
     parser.fileUnitImports=JSON.parse(JSON.stringify(snap.parserFileUnitImports||{}));
     parser._unitParamFiles=JSON.parse(JSON.stringify(snap.parserUnitParamFiles||{}));
     parser.unresolvedModules=JSON.parse(JSON.stringify(snap.unresolvedModules||{}));
+    parser.externalPackageFiles={...snap.externalPackageFiles};
     parser.externalRefs=[...(snap.externalRefs||[])];
     parser.fileMissingIncludes=JSON.parse(JSON.stringify(snap.fileMissingIncludes||{}));
     parser.missingIncludes=[...(snap.missingIncludes||[])];
@@ -550,7 +556,7 @@ function _restoreSnapshot(snap){
   const restoreCounters={nextId:snap.nextId,connIdCounter:snap.connIdCounter,instHueCounter:snap.instHueCounter};
   for(const [id,idata] of Object.entries(snap.instances)){
     const modDef=parser.getModule(idata.moduleKey)||parser.unresolvedModules?.[idata.moduleKey]||{key:idata.moduleKey,name:idata.moduleName,ports:idata.ports||[],params:[]};
-    const inst=new Instance(modDef,idata.x,idata.y);
+    const inst=new Instance(modDef,idata.x,idata.y,{skipInitMeta:true});
     inst.id=idata.id;inst.instanceName=idata.instanceName;
     inst.params={...idata.params};inst.portGroups=JSON.parse(JSON.stringify(idata.portGroups));
     inst.clocks=[...idata.clocks];inst.resets=[...idata.resets];
@@ -577,6 +583,7 @@ function _restoreSnapshot(snap){
   selectedConnId=snap.selectedConnId;
   selectedWrapper=wrappers.find(w=>w.id===snap.selectedWrapperId)||null;
   refreshConnectionWarnings();
+  if(opts.deferRender)return;
   refreshModuleList();updateBottomSource();
   renderAllInstances();renderAllConnectionsRaf();updateProps();
 }
@@ -622,7 +629,8 @@ function enterWrapDrillDown(instId){
     isDirty:_isDirty
   };
   if(!_viewStack.length)_flushAutoSave();
-  loadWorkspaceFromObject(mod.wrapData,{enterFrame:parentFrame});
+  try{loadWorkspaceFromObject(mod.wrapData,{enterFrame:parentFrame});}
+  catch(err){toast('Failed to open Wrap: '+err.message,'error');return;}
   undoStack=[];redoStack=[];_isDirty=false;
   updateUndoButtons();
   _renderDrillBreadcrumb();
@@ -631,7 +639,8 @@ function enterWrapDrillDown(instId){
 function exitWrapDrillDown(){
   if(_viewStack.length===0)return;
   const frame=_viewStack[_viewStack.length-1];
-  loadWorkspaceFromObject(frame.payload,{exitFrame:true});
+  try{loadWorkspaceFromObject(frame.payload,{exitFrame:true,skipCheck:true});}
+  catch(err){toast('Failed to restore parent: '+err.message,'error');return;}
   undoStack=frame.undoStack;redoStack=frame.redoStack;_isDirty=frame.isDirty;
   if(frame.pbeRules&&typeof matcher!=='undefined'&&matcher?.restoreRules)matcher.restoreRules(frame.pbeRules);
   updateUndoButtons();
@@ -688,7 +697,7 @@ function unpackWrapToLocal(instId,opts={}){
   for(const d of childInsts){
     const mk=modKeyRemap[d.moduleKey]||d.moduleKey;
     const md=parser.modules[mk];if(!md)continue;
-    const ni=new Instance(md,d.x+ox,d.y+oy);
+    const ni=new Instance(md,d.x+ox,d.y+oy,{skipInitMeta:true});
     idMap[d.id]=ni.id;
     let baseName=d.instanceName||ni.instanceName;
     if(usedInstNames.has(baseName)){
@@ -736,6 +745,29 @@ function unpackWrapToLocal(instId,opts={}){
     const m=String(ref||'').match(/^([^.]+)\.([^\[]+)(\[.+\])?$/);
     return m?{cName:m[1],cPort:m[2],cSlice:m[3]||null}:null;
   };
+  const _foldSlice1D=(baseSl,subSl,targetPort)=>{
+    const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+    const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+    if(!bm||!sm)return null;
+    const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
+    // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
+    const packedCnt=targetPort?.width?_extractTopBrackets(targetPort.width).length:0;
+    if(bm[2]==null&&(hasUnpacked||packedCnt>=2))return `${baseSl.trim()}${subSl.trim()}`;
+    if(hasUnpacked)return null;
+    const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
+    const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
+    const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
+    const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
+    if(nHi>hi)return null;
+    return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
+  };
+
+  const composeSlice=(ref,outer,id)=>{
+    if(!ref.cSlice||!outer)return ref.cSlice||outer;
+    const folded=_foldSlice1D(ref.cSlice,outer,instances[id]?.getPort(ref.cPort));
+    if(!folded)logMsg('Cannot fold nested slices '+ref.cSlice+outer+' on '+ref.cPort);
+    return folded||ref.cSlice;
+  };
   for(const ec of extConns){
     if(ec.srcInst===instId&&ec.dstInst===instId){
       for(const sRef of (pinMap[ec.srcPort]||[])){
@@ -744,7 +776,7 @@ function unpackWrapToLocal(instId,opts={}){
         for(const dRef of (pinMap[ec.dstPort]||[])){
           const dpr=_parsePinRef(dRef);if(!dpr)continue;
           const dTarget=oldInstNameMap.get(dpr.cName);if(!dTarget||!dpr.cPort)continue;
-          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,srcSlice:spr.cSlice||ec.srcSlice,dstSlice:dpr.cSlice||ec.dstSlice,invert:ec.invert,netName:ec.netName});
+          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,srcSlice:composeSlice(spr,ec.srcSlice,sTarget),dstSlice:composeSlice(dpr,ec.dstSlice,dTarget),invert:ec.invert,netName:ec.netName});
         }
       }
       continue;
@@ -756,8 +788,8 @@ function unpackWrapToLocal(instId,opts={}){
       if(!pr)continue;
       const targetId=oldInstNameMap.get(pr.cName);
       if(!targetId||!pr.cPort)continue;
-      if(isSrc)addConnection(targetId,pr.cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,srcSlice:pr.cSlice||ec.srcSlice,dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
-      else addConnection(ec.srcInst,ec.srcPort,targetId,pr.cPort,{skipSnapshot:true,srcSlice:ec.srcSlice,dstSlice:pr.cSlice||ec.dstSlice,invert:ec.invert,netName:ec.netName});
+      if(isSrc)addConnection(targetId,pr.cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,srcSlice:composeSlice(pr,ec.srcSlice,targetId),dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
+      else addConnection(ec.srcInst,ec.srcPort,targetId,pr.cPort,{skipSnapshot:true,srcSlice:ec.srcSlice,dstSlice:composeSlice(pr,ec.dstSlice,targetId),invert:ec.invert,netName:ec.netName});
     }
   }
   for(const [topPort,tv] of Object.entries(inst._ties||{})){
@@ -808,21 +840,6 @@ function unpackWrapToLocal(instId,opts={}){
       }
     }
   }
-  const _foldSlice1D=(baseSl,subSl,targetPort)=>{
-    const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
-    const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
-    if(!bm||!sm)return null;
-    const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
-    // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
-    if(bm[2]==null&&hasUnpacked)return `${baseSl.trim()}${subSl.trim()}`;
-    if(hasUnpacked)return null;
-    const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
-    const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
-    const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
-    const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
-    if(nHi>hi)return null;
-    return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
-  };
   for(const [topPort,list] of Object.entries(inst._sliceTopTies||{})){
     for(const item of (Array.isArray(list)?list:[])){
       for(const ref of (pinMap[topPort]||[])){
@@ -935,8 +952,7 @@ function unpackWrapToLocal(instId,opts={}){
   for(const nid of newInstIds)instances[nid]?.invalidateMeta?.();
   if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
   refreshConnectionWarnings();
-  refreshModuleList();updateBottomSource();
-  renderAllInstances();renderAllConnectionsRaf();updateProps();
+  if(!opts.deferRender){refreshModuleList();updateBottomSource();renderAllInstances();updateProps();}
   if(typeof toast==='function')toast(`Unpacked "${inst.instanceName}" to local Wrapper "${wModName}" (${newInstIds.length} inst)`,'success');
   if(typeof logMsg==='function')logMsg(`Unpacked Wrap ${inst.instanceName} → local Wrapper ${wModName}`);
   return w;

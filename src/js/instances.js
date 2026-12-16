@@ -6,13 +6,13 @@ function deleteInstance(id,opts={}){
   const inst=instances[id];if(!inst)return;
   if(!opts.skipSnapshot)saveSnapshot();
   // Remove related waypoints (regular + bus)
-  if(typeof waypoints!=='undefined'&&Array.isArray(waypoints)){
+  if(!opts.preview&&typeof waypoints!=='undefined'&&Array.isArray(waypoints)){
     for(let i=waypoints.length-1;i>=0;i--){
       if(waypoints[i].srcInstId===id&&typeof deleteWaypoint==='function')deleteWaypoint(waypoints[i]);
     }
   }
   // Remove bus waypoint dots
-  if(typeof document!=='undefined'){
+  if(!opts.preview&&typeof document!=='undefined'){
     document.querySelectorAll('.waypoint-dot').forEach(d=>{
       if(d._busSrc===id){if(d._guideLine)d._guideLine.remove();d.remove();}
     });
@@ -21,7 +21,7 @@ function deleteInstance(id,opts={}){
   connections=connections.filter(c=>{if(c.srcInst===id||c.dstInst===id){removedConns.push(c);logMsg(`Removed connection: ${c.srcPort} → ${c.dstPort}`);return false;}return true;});
   if(selectedConnId&&removedConns.some(rc=>rc.id===selectedConnId))selectedConnId=null;
   for(const rc of removedConns){if(rc.dstSlice&&rc.dstInst!==id&&typeof _cleanupOrphanConstSlices==='function')_cleanupOrphanConstSlices(rc.dstInst,rc.dstPort);}
-  refreshConnectionWarnings();
+  if(!opts.deferRender)refreshConnectionWarnings();
   for(const w of wrappers)w.instances.delete(id);
   delete instances[id];multiSelected.delete(id);
   if(selectedId===id)selectedId=null;
@@ -70,7 +70,7 @@ function duplicateInstance(id){
     }
     // Duplicate connections
     let copied=0;
-    for(const c of connections){
+    for(const c of [...connections]){
       const srcInSel=selSet.has(c.srcInst),dstInSel=selSet.has(c.dstInst);
       if(srcInSel&&dstInSel){
         // Both in selected set → replicate between new copies

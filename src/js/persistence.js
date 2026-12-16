@@ -140,6 +140,13 @@ function _buildWorkspacePayload(includeSourceFiles=true){
       if(inst?.moduleKey)usedModKeys.add(inst.moduleKey);
       for(const p of (inst?.ports||[])){if(p.ifType)usedIfNames.add(p.ifType);}
     }
+    const byName=new Map(Object.values(parser.modules).filter(Boolean).map(m=>[m.name,m]));
+    for(const key of usedModKeys){
+      const mod=parser.modules[key];
+      for(const name of [...(mod?.subModules||[]),...(mod?.ports||[]).map(p=>p.ifType)]){
+        if(name&&byName.has(name))usedModKeys.add(byName.get(name).key);
+      }
+    }
     for(const [k,m] of Object.entries(parser.modules)){
       if(!m)continue;
       const isUser=k.startsWith('__user__::');
@@ -191,6 +198,9 @@ function _buildWorkspacePayload(includeSourceFiles=true){
   }
   if(parser.externalRefs?.length){
     st.sourceFileRefs=[...new Set([...(st.sourceFileRefs||[]),...parser.externalRefs.filter(f=>!Object.hasOwn(st.sourceFiles,f))])];
+  }
+  if(st.sourceFileRefs?.length&&typeof _genFilelist==='function'){
+    st.externalPackageFiles=_genFilelist(null,{filelistMode:'standalone',collectPackageFiles:true});
   }
   st.parserDefines=JSON.parse(JSON.stringify(parser.defines));
   st.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
@@ -305,7 +315,7 @@ function _checkWorkspace(s){
 }
 function loadWorkspaceFromObject(input,opts={}){
   const s=JSON.parse(JSON.stringify(input));
-  _checkWorkspace(s);
+  if(!opts.skipCheck)_checkWorkspace(s);
   const before=captureState({includeParser:true});
   const saved={zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack};
   try{
@@ -314,7 +324,7 @@ function loadWorkspaceFromObject(input,opts={}){
     if(opts.fromFile)_viewStack=[];
     _installWorkspace(s);
     _renderDrillBreadcrumb();
-    _cancelAutoSave();
+    _cancelAutoSave(!!opts.fromFile);
   }catch(err){
     parser.clearBatch();
     ({zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack}=saved);
@@ -329,7 +339,8 @@ function _installWorkspace(s){
   parser.unresolvedModules=s.unresolvedModules||{};
   parser.userDefines={};
   parser.fileMissingIncludes={};
-  parser.externalRefs=(s.sourceFileRefs||[]).map(f=>typeof f==='string'?f:f.name).filter(fn=>fn&&!/\.json$/i.test(fn));
+  parser.externalPackageFiles={...s.externalPackageFiles};
+  parser.externalRefs=(s.sourceFileRefs||[]).map(f=>typeof f==='string'?f:f.name).filter(fn=>fn&&!/\.json$/i.test(fn)&&!Object.hasOwn(s.sourceFiles||{},fn));
   parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.unitParams={};parser.fileUnitParams={};parser.fileUnitImports={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
   parser._unitParamFiles={};
   if(s.configuration?.topName)confTopName=s.configuration.topName;
@@ -352,6 +363,7 @@ function _installWorkspace(s){
   if(s.parserFileUnitParams)Object.assign(parser.fileUnitParams,JSON.parse(JSON.stringify(s.parserFileUnitParams)));
   if(s.parserFileUnitImports)Object.assign(parser.fileUnitImports,JSON.parse(JSON.stringify(s.parserFileUnitImports)));
   if(s.parserUnitParamFiles)Object.assign(parser._unitParamFiles,JSON.parse(JSON.stringify(s.parserUnitParamFiles)));
+  if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
   if(hasRecoveredLightSrc){
     if(s.parserPackages)Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
     if(s.parserStructs)Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
@@ -384,7 +396,8 @@ function _installWorkspace(s){
     if(s.parserPackages){
       Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
     }else if(s.sourceFiles&&typeof parser._parsePackages==='function'){
-      for(const code of Object.values(s.sourceFiles)){
+      for(const [fn,code] of Object.entries(s.sourceFiles)){
+        if(/\.json$/i.test(fn))continue;
         parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
       }
     }
@@ -401,7 +414,6 @@ function _installWorkspace(s){
     parser.fileMissingIncludes=s.fileMissingIncludes||{};
     if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
     if(Array.isArray(s.parseWarnings))parser.parseWarnings=JSON.parse(JSON.stringify(s.parseWarnings));
-    if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
   }
   wrappers=(s.wrappers||[]).map(w=>({id:w.id,name:w.name,
     instanceName:w.instanceName||('u_'+String(w.name||'wrapper').toLowerCase().replace(/[^a-z0-9_]/g,'_')),
@@ -417,7 +429,7 @@ function _installWorkspace(s){
   for(const [id,d] of Object.entries(s.instances||{})){
     const md=parser.modules[d.moduleKey]||parser.unresolvedModules[d.moduleKey];
     if(!md)throw new Error('Missing module: '+d.moduleKey);
-    const inst=new Instance(md,d.x,d.y);
+    const inst=new Instance(md,d.x,d.y,{skipInitMeta:true});
     Object.assign(inst,{id:d.id,moduleKey:d.moduleKey,moduleName:d.moduleName||md.name,
       instanceName:d.instanceName,params:d.params||{},portGroups:d.portGroups||[],
       clocks:d.clocks||[],resets:d.resets||[],clockGroups:d.clockGroups||null,
