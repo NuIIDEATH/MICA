@@ -8039,7 +8039,7 @@ test('V372: numeric net aliases and sliced int destinations export valid declara
 });
 
 test('v3.7.2 audit A1–A16 regression checks', async () => {
-  await import('../doc/audit-v372.mjs');
+  await import('./kernel-regressions.mjs');
 });
 
 test('Workspace load rolls back late errors, including undo history and selection', async () => {

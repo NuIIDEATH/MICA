@@ -25,3 +25,8 @@ npm-debug.log*
 *~
 .env
 .env.*
+
+# Local audit specifications and review notes
+/mica*.md
+/doc/audit-*.md
+/doc/mica*-review.md

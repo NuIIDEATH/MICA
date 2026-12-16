@@ -1,4 +1,4 @@
-// Run from the repository root with node doc/audit-v372.mjs.
+// Run from the repository root with node test/kernel-regressions.mjs.
 import assert from 'node:assert/strict';
 // Failed checks exit with a nonzero status. Each case uses an isolated in-memory project.
 import vm from 'node:vm';
