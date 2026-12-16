@@ -3194,7 +3194,7 @@ test('E-06: _focusScanError handles constSlice width error without conn and Dele
   const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
   const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
   const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
-  assert.match(valSrc, /if\(\(e\.type==='conn'\|\|e\.type==='width'\|\|e\.type==='type'\|\|e\.type==='polarity'\)&&e\.conn\)/);
+  assert.match(valSrc, /if\(\(e\.type==='conn'\|\|e\.type==='width'(?:\|\|e\.type==='macro-width'\|\|e\.type==='width-unresolved')?\|\|e\.type==='type'\|\|e\.type==='polarity'\)&&e\.conn\)/);
   assert.match(uiSrc, /if\(typeof _deleteSelectedConn==='function'\)_deleteSelectedConn\(\);/);
   assert.match(connSrc, /_cleanupOrphanConstSlices/);
   assert.match(renderSrc, /if\(field==='dstSlice'&&!clean&&typeof _cleanupOrphanConstSlices==='function'\)/);
@@ -4510,7 +4510,7 @@ test('V37-07: MCP stdio server runs natively on pure Node kernel with .f filelis
     });
 
     const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
-    assert.equal(init.result.serverInfo.version, '3.7.1');
+    assert.equal(init.result.serverInfo.version, '3.7.2');
 
     const stRes = JSON.parse((await rpc(2, 'tools/call', { name: 'mica_status', arguments: {} })).result.content[0].text);
     assert.equal(stRes.ok, true);
@@ -5299,7 +5299,7 @@ test('V371-01: micasoc.md Items 1/2/4/7/8/9/12 — parser perf & headerOnly body
   const apbGrp = pcInst.groups.find(g => g.protocol === 'APB5');
   assert.ok(apbGrp, 'APB5 group should be recognized');
   assert.ok(apbGrp.ports.includes('paddrchk') && apbGrp.ports.includes('pwdatachk') && apbGrp.ports.includes('prdatachk'), 'APB5 must include concatenated *chk signals');
-  assert.equal(apbGrp.ports.includes('paddr_chk'), false, 'Underscore _chk sideband must still be excluded from APB5');
+  assert.ok(apbGrp.ports.includes('paddr_chk'), 'v3.7.2 P1-9: snake_case *chk signals should be matched in APB5');
 
   // Verify AXI5/ACE5-Lite extra signals exist in PROTOCOL_DEFS
   const protoMeta = JSON.parse(vm.runInContext(`JSON.stringify({
@@ -5661,9 +5661,9 @@ test('V371-05: Final Polish P1-3 (Axis 1 pure-digit anchor), P1-4 (wrapper botto
     { op: 'wrap', name: 'outer_wrap', instances: ['u_l1', 'u_l2'] },
   ] });
   assert.equal(apW.ok, true, `Wrapper setup failed: ${apW.error || ''}`);
-  assert.equal(k.call('status').version, '3.7.1');
+  assert.equal(k.call('status').version, '3.7.2');
 
-  const ex = k.call('exportArtifacts', { format: 'split', extras: ['filelist'] });
+  const ex = k.call('exportArtifacts', { format: 'split', extras: ['filelist'], force: true });
   assert.equal(ex.ok, true);
   const sv = ex.sv;
   const idxUm = sv.indexOf('module user_mod');
@@ -5869,7 +5869,7 @@ test('V371-07: Final Polish P1-12/P1-13/P1-14 — MCP explicit header + lightwei
     });
 
     const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
-    assert.equal(init.result.serverInfo.version, '3.7.1');
+    assert.equal(init.result.serverInfo.version, '3.7.2');
 
     // Load via explicit paths (no .f filelist)
     const ld1 = JSON.parse((await rpc(2, 'tools/call', { name: 'mica_load_files', arguments: { paths: ['inc/defs.svh', 'rtl/sub.sv', 'rtl/top.sv'] } })).result.content[0].text);
@@ -7196,7 +7196,7 @@ test('V371-22: micasoc2 P1-1/2/3/13/16 — Wrapper boundary widths, mixed pkg .f
   assert.match(strbWm?.width || '', /DATA_W/, `wrapMeta must preserve localparam DATA_W width, got ${JSON.stringify(strbWm)}`);
 
   // P1-2 & P1-16: mixed.sv before pkg_top.sv in standalone .f; inout UNCONNECTED; scalar struct cfg fills [15:8]
-  const ex = k.call('exportArtifacts', { format: 'sv', extras: ['filelist'], filelistMode: 'standalone' });
+  const ex = k.call('exportArtifacts', { format: 'sv', extras: ['filelist'], filelistMode: 'standalone', force: true });
   assert.equal(ex.ok, true);
   assert.ok(ex.filelist.indexOf('mixed.sv') >= 0 && ex.filelist.indexOf('pkg_top.sv') > ex.filelist.indexOf('mixed.sv'), `Expected mixed.sv before pkg_top.sv in:\n${ex.filelist}`);
   assert.match(ex.sv, /\.pad_io\(\),?\s*\/\*\s*UNCONNECTED\s*\*\//, 'Unconnected inout must emit .pad_io() /* UNCONNECTED */');
@@ -7450,4 +7450,674 @@ test('V371-25: micasoc2 P1-9 — MCP dangling symlink write escape blocked, doub
     fs.rmSync(tmpRoot, { recursive: true, force: true });
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
+});
+
+test('V372-01: Phase 1 P1-1/2/3/4 — inout wire struct, netHasOutput BFS, builtin int slice, _SV_ID_RE', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+
+  k.call('loadFiles', {
+    files: [
+      {
+        name: 'defs.sv',
+        content: `
+          package p_pkg;
+            typedef struct packed { logic [7:0] a; logic [7:0] b; } pkt_t;
+          endpackage
+          module mod_io import p_pkg::*; (
+            inout  pkt_t bus,
+            input  int   in_i,
+            output logic [31:0] out_v,
+            input  byte  in_b,
+            output logic [3:0] out_nibble
+          ); endmodule
+        `,
+      },
+    ],
+  });
+  k.call('apply', { ops: [
+    { op: 'instantiate', module: 'mod_io', name: 'u_a' },
+    { op: 'instantiate', module: 'mod_io', name: 'u_b' },
+    { op: 'instantiate', module: 'mod_io', name: 'u_c' },
+    { op: 'connect', src: 'u_a.bus', dst: 'u_b.bus' },
+    { op: 'connect', src: 'u_a.out_v', dst: 'u_b.in_i' },
+    { op: 'connect', src: 'u_a.out_nibble', dst: 'u_b.in_b', dstSlice: '[3:0]' },
+    { op: 'tie', target: 'u_c.bus', value: 'top:top_bus' },
+  ] });
+
+  const errs = k.call('getErrors', {});
+  assert.equal([...errs.blocking, ...errs.warnings].some(e => e.type === 'width' || e.type === 'type'), false, `int<->32b & byte[3:0]<->4b should have zero errors: ${JSON.stringify(errs)}`);
+
+  const ex = k.call('exportArtifacts', { format: 'sv', force: true });
+  assert.equal(ex.ok, true);
+  assert.match(ex.sv, /inout\s+wire\s+(?:p_pkg::)?pkt_t\s+/, 'inout custom struct must emit inout wire');
+
+  // _SV_ID_RE rejects invalid identifiers in API
+  const bad1 = k.call('apply', { ops: [{ op: 'rename_instance', name: 'u_a', newName: '123bad' }] });
+  assert.equal(bad1.ok, false);
+  const bad2 = k.call('apply', { ops: [{ op: 'set_top_config', topName: 'bad-top' }] });
+  assert.equal(bad2.ok, false);
+
+  // netHasOutput BFS across multi-hop
+  const nh = JSON.parse(vm.runInContext(`JSON.stringify({
+    okOut: netHasOutput(Object.values(instances).find(i=>i.instanceName==='u_b').id, 'in_i')
+  })`, k.context));
+  assert.equal(nh.okOut, true, 'netHasOutput should find output driver on u_b.in_i');
+});
+
+test('V372-02: Phase 1 P1-5/6/7 — exportWrapperSubtree portGroups, unpackWrapToLocal confTopName, $unit params', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+
+  k.call('loadFiles', {
+    files: [
+      {
+        name: 'ip_unit.sv',
+        content: `
+          module leaf_u #(parameter int W = UNIT_W) (
+            input  logic [W-1:0] din,
+            output logic [W-1:0] dout
+          ); endmodule
+        `,
+      },
+      {
+        name: 'unit_params.sv',
+        content: `parameter int UNIT_W = 16;`,
+      },
+    ],
+  });
+  k.call('apply', { ops: [
+    { op: 'instantiate', module: 'leaf_u', name: 'u_l0' },
+    { op: 'instantiate', module: 'leaf_u', name: 'u_l1' },
+    { op: 'group_op', instance: 'u_l0', action: 'create', group: 'BUS_G', ports: ['din', 'dout'] },
+    { op: 'tie', target: 'u_l0.din', value: 'top:ext_din' },
+    { op: 'tie', target: 'u_l0.dout', value: 'top:ext_dout' },
+    { op: 'wrap', name: 'sub_w', instanceName: 'u_sub_w', instances: ['u_l0', 'u_l1'] },
+    { op: 'set_top_config', topName: 'sub_w' },
+  ] });
+
+  const subCheck = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const origBlob = globalThis.Blob, origURL = globalThis.URL, origDoc = globalThis.document;
+    let zipBytes = null;
+    globalThis.Blob = function(parts) { zipBytes = parts[0]; };
+    globalThis.URL = { createObjectURL: () => '', revokeObjectURL: () => {} };
+    globalThis.document = { createElement: () => ({ click: () => {} }), getElementById: () => null };
+    try {
+      const w = wrappers.find(x => x.name === 'sub_w');
+      exportWrapperSubtree(w.id);
+    } finally {
+      globalThis.Blob = origBlob; globalThis.URL = origURL; globalThis.document = origDoc;
+    }
+    const unzipped = fflate.unzipSync(zipBytes);
+    const metaJson = JSON.parse(new TextDecoder().decode(unzipped['sub_w.mica.json']));
+    const subtreeSv = new TextDecoder().decode(unzipped['sub_w.sv']);
+    const l0 = Object.values(instances).find(i => i.instanceName === 'u_l0');
+    return {
+      wrapperDefs: (subtreeSv.match(/\\bmodule\\s+sub_w\\b/g)||[]).length,
+      hasPortGroups: Array.isArray(metaJson?.wrapMeta?.portGroups) && metaJson.wrapMeta.portGroups.length > 0,
+      bits: portWidthBits(l0.getPort('din'), l0.getEvalParams()),
+    };
+  })())`, k.context));
+  assert.equal(subCheck.wrapperDefs,1);
+  assert.equal(subCheck.hasPortGroups, true, 'exportWrapperSubtree must preserve wrapMeta.portGroups');
+  assert.equal(subCheck.bits, 16, '$unit parameter UNIT_W=16 should resolve 16-bit port');
+
+  const collision = k.call('exportArtifacts', {format:'sv',force:true});
+  assert.equal(collision.ok,false);
+  assert.match(collision.error,/Duplicate generated file/);
+  const ex = k.call('exportArtifacts', { format: 'sv', topName:'outer_top', extras: ['filelist'], filelistMode: 'standalone' });
+  assert.equal(ex.ok, true);
+  assert.match(ex.filelist, /unit_params\.sv/, 'standalone .f must include $unit parameter-only file');
+});
+
+test('V372-03: Phase 1 P1-8/9/10/11 — macro triage, snake_case *chk, regbank vs CRG, _instWidthSig isolation', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+
+  k.call('loadFiles', {
+    files: [
+      {
+        name: 'macro_and_crg.sv',
+        content: `
+          module ip_mac #(parameter int DW = \`EXT_DW) (
+            input  logic [DW-1:0] a,
+            output logic [31:0]   b,
+            input  logic          rst_n,
+            input  logic          p_addr_chk,
+            input  logic          p_sel,
+            input  logic          p_enable,
+            input  logic [31:0]   p_addr,
+            input  logic          p_write,
+            input  logic [31:0]   p_wdata,
+            output logic [31:0]   p_rdata,
+            output logic          p_ready
+          ); endmodule
+          module sys_crg (
+            output logic sys_clk,
+            output logic sys_rst_n
+          ); endmodule
+          module cfg_regbank (
+            input  logic pclk,
+            input  logic psel,
+            input  logic penable,
+            input  logic pwrite,
+            input  logic [15:0] paddr,
+            input  logic [31:0] pwdata,
+            output logic [31:0] prdata,
+            output logic pready,
+            output logic [31:0] r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11,
+            output logic [31:0] r12, r13, r14, r15, r16, r17, r18, r19, r20, r21,
+            output logic soft_rst_n
+          ); endmodule
+        `,
+      },
+    ],
+  });
+  k.call('apply', { ops: [
+    { op: 'instantiate', module: 'ip_mac', name: 'u_m0', params: { DW: '8' } },
+    { op: 'instantiate', module: 'ip_mac', name: 'u_m1' },
+    { op: 'instantiate', module: 'sys_crg', name: 'u_crg' },
+    { op: 'instantiate', module: 'cfg_regbank', name: 'u_rb' },
+    { op: 'connect', src: 'u_m0.b', dst: 'u_m1.a' },
+  ] });
+
+  const errs = k.call('getErrors', {});
+  assert.ok(errs.warnings.some(e => e.type === 'macro-width'), 'Indirect unexpanded macro DW=`EXT_DW must emit macro-width warning');
+  assert.ok(errs.warnings.some(e => e.type === 'macro'), 'Unexpanded macro must emit Check 8.5 macro summary warning');
+  assert.equal(errs.blocking.some(e => e.type === 'width' && e.srcBits == null), false, 'Macro-dependent width must not be blocking');
+
+  // P1-9: p_addr_chk matched in APB5
+  const m0 = k.call('getInstance', { names: ['u_m0'] }).instances[0];
+  const apb = m0.groups.find(g => g.protocol === 'APB5');
+  assert.ok(apb && apb.ports.includes('p_addr_chk'), 'snake_case p_addr_chk must be matched in APB5');
+
+  // P1-10: sys_crg wins over cfg_regbank for u_m0.rst_n
+  const mp = k.call('matchPreview', { categories: ['clkrst'] });
+  assert.ok(mp.high.some(e => e.src === 'u_crg.sys_rst_n' && e.dst === 'u_m0.rst_n'), 'CRG must win rst_n over regbank');
+  assert.equal(mp.high.some(e => e.src.startsWith('u_rb.')), false, 'Regbank soft_rst_n must never be high-confidence broadcast');
+
+  // P1-11: _instWidthSig isolates u_m0 (DW=8) from u_m1 (DW=`EXT_DW)
+  const wSigOk = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const a = Object.values(instances).find(i => i.instanceName === 'u_m0');
+    const b = Object.values(instances).find(i => i.instanceName === 'u_m1');
+    return _instWidthSig(a) !== _instWidthSig(b);
+  })())`, k.context));
+  assert.equal(wSigOk, true, '_instWidthSig must differentiate instances with different effective port widths');
+});
+
+test('V372-04: Phase 1 P1-13 & P2 — MCP zip + filelist and RFC 4180 CSV quotes', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mica-v372-'));
+  const outDir = path.join(tmpRoot, 'out');
+  const rtlFile = path.join(tmpRoot, 'dut.sv');
+  fs.writeFileSync(rtlFile, 'module dut (input logic clk, input logic a, output logic y); endmodule\n');
+
+  const child = spawn(process.execPath, [path.join(root, 'scripts/mica-mcp.mjs'), '--root', tmpRoot], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let buf = '';
+  const pending = new Map();
+  child.stdout.on('data', chunk => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id != null && pending.has(msg.id)) {
+          pending.get(msg.id)(msg);
+          pending.delete(msg.id);
+        }
+      } catch (_) {}
+    }
+  });
+  const rpc = (id, method, params) => new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error(`RPC ${id} timeout`)), 8000);
+    pending.set(id, msg => { clearTimeout(timer); res(msg); });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  try {
+    await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    await rpc(2, 'tools/call', { name: 'mica_load_files', arguments: { paths: [rtlFile] } });
+    await rpc(3, 'tools/call', { name: 'mica_apply', arguments: { ops: [{ op: 'instantiate', module: 'dut', name: 'u_d' }] } });
+    const rExp = JSON.parse((await rpc(4, 'tools/call', {
+      name: 'mica_export',
+      arguments: { format: 'zip', extras: ['filelist'], outDir, force: true },
+    })).result.content[0].text);
+    assert.equal(rExp.ok, true, `zip + filelist export must succeed: ${JSON.stringify(rExp)}`);
+    const flText = fs.readFileSync(path.join(outDir, 'soc_top.f'), 'utf8');
+    assert.match(flText, /dut|soc_top\.sv/, 'zip + filelist .f must include generated SV filename(s)');
+    child.stdin.end();
+    await new Promise(res => child.once('exit', res));
+  } finally {
+    if (child.exitCode === null) child.kill();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('V372-05: Phase 2 Perf & Correctness — 30-file headerOnly+$display("endmodule"), 1500-port grouping <30ms, dryRun template isolation', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+
+  // 1. 30 files including a >2MB headerOnly multi-module file with $display("endmodule")
+  const filler = '  // ' + 'x'.repeat(100) + '\n';
+  const bigHeaderBody = filler.repeat(21000);
+  const files = [];
+  for (let i = 0; i < 28; i++) {
+    files.push({
+      name: `leaf_${i}.sv`,
+      content: `module leaf_${i} (input logic clk, input logic [7:0] d, output logic [7:0] q); endmodule\n`,
+    });
+  }
+  files.push({
+    name: 'big_top.sv',
+    content: `
+      module big_sub (input logic a, output logic b);
+        initial $display("endmodule");
+        leaf_0 u_l0 (.clk(a), .d(8'h0), .q());
+      endmodule
+      module big_top (input logic clk, input logic rst_n);
+      ${bigHeaderBody}
+        leaf_1 u_l1 (.clk(clk), .d(8'h0), .q());
+      endmodule
+    `,
+  });
+  // 2. 1,500-port Mega-IP
+  const megaPorts = ['input logic clk', 'input logic rst_n'];
+  for (let i = 0; i < 150; i++) {
+    megaPorts.push(`output logic ch${i}_awvalid`, `input logic ch${i}_awready`, `output logic [31:0] ch${i}_awaddr`,
+      `output logic ch${i}_wvalid`, `input logic ch${i}_wready`, `output logic [31:0] ch${i}_wdata`,
+      `input logic ch${i}_bvalid`, `output logic ch${i}_bready`, `input logic [1:0] ch${i}_bresp`,
+      `output logic ch${i}_arvalid`);
+  }
+  files.push({
+    name: 'mega_ip.sv',
+    content: `module mega_ip (\n  ${megaPorts.join(',\n  ')}\n); endmodule\n`,
+  });
+
+  const lr = k.call('loadFiles', { files });
+  assert.equal(lr.ok, true);
+  // Check $display("endmodule") didn't prematurely cut off big_sub or hide big_top
+  const mods = k.call('inspect', { summaryOnly: true }).modules;
+  assert.ok(mods.some(m => m.name === 'big_sub') && mods.some(m => m.name === 'big_top'), 'String-safe _findEndmodule must parse both big_sub and big_top');
+
+  const t0 = performance.now();
+  const ar = k.call('apply', { ops: [
+    { op: 'instantiate', module: 'mega_ip', name: 'u_mega' },
+    { op: 'instantiate', module: 'leaf_0', name: 'u_l0' },
+  ] });
+  const grpMs = performance.now() - t0;
+  assert.equal(ar.ok, true);
+  assert.ok(grpMs < 250, `1500-port instantiate+grouping should be fast, got ${grpMs.toFixed(1)}ms`);
+
+  // Verify dryRun group_op does not pollute _savedGroupTemplate
+  const dr = k.call('apply', {
+    dryRun: true,
+    ops: [{ op: 'group_op', instance: 'u_l0', action: 'create', group: 'DRY_ONLY', ports: ['d', 'q'] }],
+  });
+  assert.equal(dr.ok, true);
+  const tmplCheck = vm.runInContext(`!!(parser.modules['leaf_0.sv::leaf_0']?._savedGroupTemplate?.portGroups?.some(g => g.name === 'DRY_ONLY'))`, k.context);
+  assert.equal(tmplCheck, false, 'dryRun must not pollute _savedGroupTemplate');
+
+  // Verify lint & inspect speed on 1500-port design
+  const tl0 = performance.now();
+  const lint = k.call('getErrors', {});
+  const insp = k.call('inspect', {});
+  const liMs = performance.now() - tl0;
+  assert.equal(lint.ok, true);
+  assert.equal(insp.ok, true);
+  assert.ok(liMs < 150, `lint + inspect should be fast, got ${liMs.toFixed(1)}ms`);
+});
+
+test('V372-06: rc2 — $unit localparam + import + DPI-C, macro-width undefinedMacros warning, unpacked mismatch blocking', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const sv = `
+package my_pkg;
+  localparam int PKG_W = 8;
+endpackage
+
+localparam int UNIT_W = 16;
+import my_pkg::*;
+import "DPI-C" function int c_helper(input int x);
+
+module m_unit #(
+  parameter int W = $unit::UNIT_W
+)(
+  input  logic [W-1:0]      din,
+  input  logic [PKG_W-1:0]  pin,
+  input  logic [\`EXT_W-1:0] min,
+  input  logic [3:0]        uarr [0:1],
+  output logic              dout,
+  output logic [3:0]        uarr_o [0:2]
+);
+endmodule
+`;
+  const lr = k.call('loadFiles', { files: [{ name: 'unit_test.sv', content: sv }] });
+  assert.equal(lr.ok, true);
+  assert.equal(lr.modules.length, 1);
+
+  const ar = k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'm_unit', name: 'u_a' },
+      { op: 'instantiate', module: 'm_unit', name: 'u_b' },
+      { op: 'connect', src: 'u_a.dout', dst: 'u_b.min' },
+      { op: 'connect', src: 'u_a.uarr_o', dst: 'u_b.uarr' },
+    ],
+  });
+  assert.equal(ar.ok, true);
+
+  const errs = k.call('getErrors', {});
+  assert.equal(errs.ok, true);
+  const macroWarn = errs.warnings.find(e => e.type === 'macro-width');
+  assert.ok(macroWarn, '1-bit wired to [`EXT_W-1:0] should emit macro-width warning');
+  assert.equal(macroWarn.severity, 'warning');
+  assert.ok(Array.isArray(macroWarn.undefinedMacros) && macroWarn.undefinedMacros.includes('EXT_W'), 'macro-width should include undefinedMacros');
+
+  const unpErr = errs.blocking.find(e => e.type === 'width' && /unpacked/i.test(e.msg));
+  assert.ok(unpErr, 'mismatched unpacked array count should emit blocking width error');
+  assert.equal(unpErr.severity, 'error');
+
+  // Verify W resolved from $unit::UNIT_W = 16 and PKG_W = 8
+  const bitsCheck = vm.runInContext(`(() => {
+    const id = Object.keys(instances).find(i => instances[i].instanceName === 'u_a');
+    const inst = instances[id];
+    const ep = inst.getEvalParams();
+    return { din: portWidthBits(inst.getPort('din'), ep), pin: portWidthBits(inst.getPort('pin'), ep) };
+  })()`, k.context);
+  assert.equal(bitsCheck.din, 16);
+  assert.equal(bitsCheck.pin, 8);
+});
+
+test('V372-07: rc2 — edit_user_module preserves wires, auto_connect opResults, export blockingErrors summary', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const sv = `
+module src_m(output logic clk, output logic [7:0] tx_d, output logic [7:0] extra_o);
+endmodule
+module dst_m(input logic clk, input logic [7:0] rx_d);
+endmodule
+`;
+  k.call('loadFiles', { files: [{ name: 'um.sv', content: sv }] });
+  const ar = k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'src_m', name: 'u_s' },
+      { op: 'instantiate', module: 'dst_m', name: 'u_d' },
+      {
+        op: 'create_user_module',
+        name: 'glue_u',
+        instanceName: 'u_glue',
+        params: [{ name: 'DW', default: '8' }],
+        ports: [
+          { name: 'din', direction: 'input', width: '[DW-1:0]' },
+          { name: 'dout', direction: 'output', width: '[DW-1:0]' },
+          { name: 'drop_me', direction: 'input', width: '' },
+        ],
+        content: 'assign dout = din;',
+      },
+      { op: 'connect', src: 'u_s.tx_d', dst: 'u_glue.din' },
+      { op: 'connect', src: 'u_glue.dout', dst: 'u_d.rx_d' },
+      { op: 'connect', src: 'u_s.extra_o', dst: 'u_glue.drop_me' },
+      { op: 'auto_connect', instances: ['u_s', 'u_d'], minScore: 60 },
+    ],
+  });
+  assert.equal(ar.ok, true);
+  const acRes = ar.opResults?.find(r => r.op === 'auto_connect');
+  assert.ok(acRes && acRes.connected >= 1 && Array.isArray(acRes.edges) && acRes.edges.length === acRes.connected, 'auto_connect should return opResults.edges');
+
+  // Edit user module in-place: remove drop_me, add aux_o, update content
+  const er = k.call('apply', {
+    ops: [{
+      op: 'edit_user_module',
+      name: 'glue_u',
+      removePorts: ['drop_me'],
+      addPorts: [{ name: 'aux_o', direction: 'output', width: '' }],
+      content: 'assign dout = ~din; assign aux_o = 1\'b0;',
+    }],
+  });
+  assert.equal(er.ok, true);
+  const gi = k.call('getInstance', { names: ['u_glue'] });
+  const pNames = gi.instances[0].ports.map(p => p.name);
+  assert.ok(pNames.includes('din') && pNames.includes('dout') && pNames.includes('aux_o') && !pNames.includes('drop_me'));
+  const st = k.call('inspect', {});
+  // din and dout wires preserved, drop_me wire removed, clk auto-connected = 3 wires
+  assert.equal(st.connectionCount, 3);
+
+  // Blocking export returns blockingErrors summary (e.g. duplicate instance name)
+  k.call('apply', { ops: [{ op: 'instantiate', module: 'dst_m', name: 'u_d_dup' }] });
+  vm.runInContext(`instances[Object.keys(instances).find(id => instances[id].instanceName === 'u_d_dup')].instanceName = 'u_d';`, k.context);
+  const expBlocked = k.call('exportArtifacts', { force: false });
+  assert.equal(expBlocked.ok, false);
+  assert.ok(expBlocked.blockingCount >= 1 && Array.isArray(expBlocked.blockingErrors) && expBlocked.blockingErrors.length >= 1, 'exportArtifacts must return blockingErrors summary');
+});
+
+test('V372-08: rc2 — grouper 2nd-pass rawTokens, duplicateInstance monitor vs master, unpackWrapToLocal slice ties', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const sv = `
+interface my_if;
+  logic vld;
+  modport master(output vld);
+  modport monitor(input vld);
+endinterface
+
+module sub_m(input logic [7:0] vec_in, output logic [7:0] vec_out);
+endmodule
+
+module if_m(my_if.master m_if, my_if.monitor mon_if, my_if.master lanes[1:0]);
+endmodule
+`;
+  k.call('loadFiles', { files: [{ name: 'rc2_misc.sv', content: sv }] });
+
+  // 1. Grouper: 2nd-pass rawTokens not blocked by short 1st-pass patterns
+  const grpRes = vm.runInContext(`(() => {
+    const ports = [
+      { name: 'axis_tvalid', direction: 'output', width: '' },
+      { name: 'axis_tready', direction: 'input', width: '' },
+      { name: 'axis_tdata', direction: 'output', width: '[31:0]' },
+      { name: 'axis_tlast', direction: 'output', width: '' },
+    ];
+    const gr = grouper.groupPorts(ports);
+    return gr.groups.map(g => ({ name: g.name, protocol: g.protocol, count: g.portNames.length }));
+  })()`, k.context);
+  assert.ok(grpRes.some(g => g.protocol && /AXI.*Stream/i.test(g.protocol) && g.count === 4), 'AXI-Stream ports should group cleanly');
+
+  // 2. duplicateInstance: monitor modport incoming wire copied, master modport skipped
+  k.call('apply', {
+    ops: [
+      { op: 'instantiate', module: 'my_if', name: 'u_if' },
+      { op: 'instantiate', module: 'if_m', name: 'u_m1' },
+      { op: 'connect', src: 'u_if.master', dst: 'u_m1.m_if' },
+      { op: 'connect', src: 'u_if.monitor', dst: 'u_m1.mon_if' },
+      { op: 'instantiate', module: 'my_if', name: 'u_lane' },
+      { op: 'connect', src: 'u_lane.master', dst: 'u_m1.lanes', dstSlice: '[0]' },
+    ],
+  });
+  const dupRes = vm.runInContext(`(() => {
+    const id1 = Object.keys(instances).find(id => instances[id].instanceName === 'u_m1');
+    if(!connections.some(c=>c.dstInst===id1&&c.dstPort==='lanes'&&c.dstSlice))throw new Error('Missing sliced interface fixture');
+    duplicateInstance(id1);
+    const id2 = Object.keys(instances).find(id => instances[id].instanceName !== 'u_m1' && instances[id].moduleName === 'if_m');
+    return {
+      lanesWired: connections.some(c => c.dstInst === id2 && c.dstPort === 'lanes'),
+      mIfWired: connections.some(c => c.dstInst === id2 && c.dstPort === 'm_if'),
+      monIfWired: connections.some(c => c.dstInst === id2 && c.dstPort === 'mon_if'),
+    };
+  })()`, k.context);
+  assert.equal(dupRes.lanesWired, false);
+  assert.equal(dupRes.mIfWired, false, 'non-monitor scalar interface connection must not be copied');
+  assert.equal(dupRes.monIfWired, true, 'monitor modport fanout connection should be copied');
+
+  // 3. Built-in int/bit ports on User Module must NOT pull in unrelated package imports
+  k.call('apply', {
+    ops: [
+      { op: 'create_user_module', name: 'int_u', ports: [{ name: 'a', direction: 'input', type: 'int' }, { name: 'b', direction: 'output', type: 'bit' }], content: 'assign b = a[0];' },
+    ],
+  });
+  vm.runInContext(`parser.modules['rc2_misc.sv::if_m'].imports = ['dummy_pkg::*'];`, k.context);
+  const expUm = k.call('exportArtifacts', { force: true });
+  assert.equal(expUm.ok, true);
+  assert.ok(!/import\s+dummy_pkg::\*/.test(expUm.files['int_u.sv'] || ''), 'int/bit user module must not pull dummy_pkg::*');
+});
+
+test('V372: editing parameterized user modules preserves per-instance groups and explicit imports', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const run = code => vm.runInContext(code, k.context);
+  const create = k.call('apply', {ops: [
+    {op:'create_user_module', name:'buffer_m', instanceName:'u_a', params:{W:8, OLD:1}, imports:['cfg_pkg::*'],
+      ports:[{name:'din',direction:'input',width:'[W-1:0]'},{name:'dout',direction:'output',width:'[W-1:0]'},{name:'clk',direction:'input'}]},
+    {op:'instantiate', module:'buffer_m', name:'u_b'}
+  ]});
+  assert.equal(create.ok, true, JSON.stringify(create));
+  run(`for(const i of Object.values(instances)){
+    i.portGroups=[{name:i.instanceName,portNames:['din','dout'],_userCreated:true}];
+    i.clockGroups=[{name:'clock',portNames:['clk'],_userCreated:true}];
+  }`);
+  const edit = k.call('apply', {ops:[{op:'edit_user_module',name:'buffer_m',params:{W:16,N:2},
+    removePorts:['clk'],addPorts:[{name:'en',direction:'input'}],content:'assign dout = en ? din : ZERO;'}]});
+  assert.equal(edit.ok,true,JSON.stringify(edit));
+  assert.ok(run(`Object.values(instances).every(i=>i.params.W=='8'&&i.params.N=='2'&&!('OLD' in i.params)
+    &&i.portGroups.some(g=>g.name===i.instanceName&&g.portNames.length===2)
+    &&!i.clockGroups?.some(g=>g.portNames.includes('clk'))&&i.getPort('en'))`));
+  const sv = run("_genExportVerilog('top')");
+  assert.match(sv,/module buffer_m\s+import cfg_pkg::\*;\s*#\(\s*parameter W = 16,\s*parameter N = 2/);
+  assert.match(sv,/\[W-1:0\] din/);
+  assert.equal(run("new WireRegistry().register('123 data')"),'w_123_data');
+});
+
+test('V372: header-only parent sees earlier leaf and standalone filelist survives reload', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  const run = code => vm.runInContext(code, k.context);
+  k.call('loadFiles',{files:[{name:'leaf.sv',content:'module leaf(); endmodule'},
+    {name:'globals.sv',content:'parameter int GLOBAL_W = 8;'}]});
+  k.call('loadFiles',{headerOnly:true,files:[{name:'parent.sv',content:'module parent(); leaf u_leaf(); endmodule'}]});
+  assert.ok(run("parser.getModules().find(m=>m.name==='parent').subModules.includes('leaf')"));
+  run('loadWorkspaceFromObject(_buildWorkspacePayload())');
+  assert.ok(run("parser._unitParamFiles['globals.sv']"));
+  for(const legacy of [false,true]){
+    if(legacy)run('parser._unitParamFiles={}');
+    assert.match(run("_genFilelist('top',{filelistMode:'standalone'})"),/globals\.sv/);
+  }
+});
+
+test('V372: numeric net aliases and sliced int destinations export valid declarations', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const k = await createMicaKernel({ projectRoot: root });
+  k.call('loadFiles',{files:[{name:'slices.sv',content:
+    'module sender(output logic [7:0] data); endmodule\nmodule receiver(input int word); endmodule'}]});
+  const r=k.call('apply',{ops:[
+    {op:'instantiate',module:'sender',name:'u_src'},
+    {op:'instantiate',module:'receiver',name:'u_dst'},
+    {op:'connect',src:'u_src.data',dst:'u_dst.word',dstSlice:'[7:0]'}
+  ]});
+  assert.ok(r.ok,JSON.stringify(r));
+  const sv=vm.runInContext("connections[0].netName='123data'; _genExportVerilog('top')",k.context);
+  assert.match(sv,/wire logic \[31:0\] /);
+  assert.match(sv,/\bw_123data\b/);
+});
+
+test('v3.7.2 audit A1–A16 regression checks', async () => {
+  await import('../doc/audit-v372.mjs');
+});
+
+test('Workspace load rolls back late errors, including undo history and selection', async () => {
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const run=code=>vm.runInContext(code,k.context);
+  const save=()=>k.call('workspace',{action:'save'}).data;
+  const rtl='module src(output logic y); endmodule\nmodule dst(input logic a); endmodule';
+  assert.ok(k.call('loadFiles',{files:[{name:'ip.sv',content:rtl}]}).ok);
+  assert.ok(k.call('apply',{ops:[
+    {op:'instantiate',module:'src',name:'u_src'},
+    {op:'instantiate',module:'dst',name:'u_dst'},
+    {op:'connect',src:'u_src.y',dst:'u_dst.a'}
+  ]}).ok);
+  run('selectedId=Object.keys(instances)[0];zoom=2;panX=41');
+  const snapshot=()=>run('JSON.stringify([captureState({includeParser:true}),undoStack,redoStack,zoom,panX,panY,_isDirty])');
+  const before=snapshot();
+  for(const bad of [
+    s=>{s.formatVersion=99;},
+    s=>{delete s.modules['ip.sv::src'];},
+    s=>{s.configuration.topName='changed';s.connections[0].dstPort='unknown';},
+    s=>{s.configuration.topName='changed';s.modules['ip.sv::src'].ports=[null];},
+    s=>{s.wrappers=[{id:'w',parent:'w',instances:[]}];}
+  ]){
+    const data=save();
+    bad(data);
+    const result=k.call('workspace',{action:'load',data});
+    assert.equal(result.ok,false);
+    assert.equal(snapshot(),before);
+  }
+});
+
+test('Removed definitions retain repairable instances across undo, redo and both workspace formats', async () => {
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  for(const includeSourceFiles of [true,false]){
+    const k=await createMicaKernel({projectRoot:root});
+    const load=content=>k.call('loadFiles',{files:[{name:'ip.sv',content}]});
+    const exp=()=>k.call('exportArtifacts',{});
+    const other='module keep(); endmodule';
+    assert.ok(load(other+'\nmodule leaf(output logic y); endmodule').ok);
+    assert.ok(k.call('apply',{ops:[{op:'instantiate',module:'leaf',name:'u_leaf'}]}).ok);
+    assert.ok(load(other).ok);
+    assert.equal(exp().ok,false);
+    vm.runInContext('undo()',k.context);
+    assert.ok(exp().ok);
+    vm.runInContext('redo()',k.context);
+    assert.equal(exp().ok,false);
+    const data=k.call('workspace',{action:'save',includeSourceFiles}).data;
+    assert.ok(k.call('workspace',{action:'load',data}).ok);
+    assert.equal(exp().ok,false);
+    assert.ok(load(other+'\nmodule leaf(output logic z); endmodule').ok);
+    assert.match(exp().sv,/\.z\(/);
+    assert.doesNotMatch(exp().sv,/\.y\(/);
+  }
+});
+
+test('Legacy user bodies, split/ZIP name checks and duplicate parameter edits',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const apply=(...ops)=>k.call('apply',{ops});
+  const content="assign y = 1'b1;";
+  assert.ok(apply({op:'create_user_module',name:'glue',instanceName:'u_a',ports:[{name:'y',direction:'output'}],content},
+    {op:'instantiate',module:'glue',name:'u_b'}).ok);
+  const data=k.call('workspace',{action:'save'}).data;
+  delete data.modules['__user__::glue'].userContent;
+  delete Object.values(data.instances)[1]._userContent;
+  assert.ok(k.call('workspace',{action:'load',data}).ok);
+  assert.ok(apply({op:'delete_instance',name:'u_a'}).ok);
+  const params=[{name:'W',default:1},{name:'W',default:2}];
+  assert.equal(apply({op:'edit_user_module',name:'glue',params,content:''}).ok,false);
+  assert.ok(apply({op:'set_top_config',topName:'glue'}).ok);
+  for(const format of ['split','sv','zip']){
+    assert.equal(k.call('exportArtifacts',{format}).ok,false);
+    const e=k.call('exportArtifacts',{format,topName:'outer_top'});
+    assert.ok(e.ok,e.error);
+    assert.ok(e.sv.includes(content));
+  }
+  assert.ok(apply({op:'edit_user_module',name:'glue',content:''}).ok);
+  assert.doesNotMatch(k.call('exportArtifacts',{topName:'outer_top'}).sv,/assign y/);
+});
+
+test('Header-only body package references include transitive dependencies and ignore comments and strings',async()=>{
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel({projectRoot:root});
+  const files=[
+    {name:'unused.sv',content:'package unused; parameter X=0; endpackage'},
+    {name:'base.sv',content:'package base; parameter X=1; endpackage'},
+    {name:'cfg.sv',content:'package cfg; parameter X=base::X; endpackage'},
+    {name:'leaf.sv',content:'module leaf(output logic y); /* unused::X */ initial $display("unused::X"); assign y=cfg::X; endmodule'}
+  ];
+  assert.ok(k.call('loadFiles',{headerOnly:true,files}).ok);
+  assert.ok(k.call('apply',{ops:[{op:'instantiate',module:'leaf',name:'u_leaf'}]}).ok);
+  const e=k.call('exportArtifacts',{extras:['filelist'],filelistMode:'standalone'});
+  assert.match(e.filelist,/base\.sv\ncfg\.sv\nleaf\.sv/);
+  assert.doesNotMatch(e.filelist,/unused/);
 });

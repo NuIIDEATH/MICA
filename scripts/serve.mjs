@@ -19,7 +19,13 @@ const contentTypes = {
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url || '/', `http://${request.headers.host || `${host}:${port}`}`);
-    let pathname = decodeURIComponent(url.pathname);
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch (_) {
+      response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad Request');
+      return;
+    }
     if (pathname === '/') pathname = '/MICA.html';
     const filePath = path.resolve(webRoot, `.${pathname}`);
     if (!filePath.startsWith(webRoot + path.sep)) {

@@ -2,7 +2,7 @@
 // ============================================================
 const _PREPROC_DIRS=new Set(['define','undef','ifdef','ifndef','elsif','else','endif','include','timescale','default_nettype','celldefine','endcelldefine','resetall','pragma','line','begin_keywords','end_keywords','unconnected_drive','nounconnected_drive']);
 class VerilogParser{
-  constructor(){this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};this._lastLineMap=null;this._curFile='';}
+  constructor(){this.unresolvedModules={};this.externalRefs=[];this.defines={};this.userDefines={};this.modules={};this.sourceFiles={};this.packages={};this.structs={};this.fileUnitParams={};this.fileUnitImports={};this.unitParams={};this._unitParamFiles={};this.fileMissingIncludes={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};this._lastLineMap=null;this._curFile='';}
   setDefines(text){
     this.userDefines={};
     for(const raw of String(text||'').split(/[\n,;]+/)){
@@ -250,6 +250,8 @@ class VerilogParser{
             out[out.length-1]+='\n';
           }
         }else if(!found){
+          const missing=(this.fileMissingIncludes[this._curFile]||=[]);
+          if(!missing.includes(incName))missing.push(incName);
           if(!this.missingIncludes.includes(incName)){
             this.missingIncludes.push(incName);
             if(typeof logMsg==='function')logMsg(`[Parser] Missing include: "${incName}"`);
@@ -303,6 +305,11 @@ class VerilogParser{
     return out.join('');
   }
   parseFile(filename,content,opts={}){
+    const previous=Object.values(this.modules).filter(m=>m.filename===filename&&!m.isWrap&&!m.key.startsWith('__user__::'));
+    if(this.fileMissingIncludes[filename]){
+      delete this.fileMissingIncludes[filename];
+      this.missingIncludes=[...new Set(Object.values(this.fileMissingIncludes).flat())];
+    }
     this.sourceFiles[filename]=content;
     this._curFile=filename;
     this.parseWarnings=(this.parseWarnings||[]).filter(w=>w.file!==filename);
@@ -317,38 +324,115 @@ class VerilogParser{
       prepared=this._stripCommentsPreserve(content);
     }
     const pkgBefore=Object.keys(this.packages).length;
-    if(/\bpackage\b/.test(prepared))this._parsePackages(prepared);
-    this._parseModules(filename,prepared,content,{headerOnly:isHeaderOnly,preStripped:true});
-    // [mica3 1.1 + v3.7.1 P1-11] Backfill subModules on already-loaded headerOnly parents (comment-stripped & per-module scoped)
-    const newModNames=new Set(Object.values(this.modules).filter(m=>m&&m.filename===filename&&!m.isInterface&&!m.key?.startsWith('__user__::')).map(m=>m.name));
-    if(newModNames.size>0){
-      const strippedFileCache=new Map();
-      for(const hm of Object.values(this.modules)){
-        if(!hm||!hm.isHeaderOnly||hm.filename===filename)continue;
-        const src=this.sourceFiles?.[hm.filename];
-        if(!src)continue;
-        let cleanSrc=strippedFileCache.get(hm.filename);
-        if(cleanSrc===undefined){
-          cleanSrc=this._stripCommentsPreserve(src);
-          strippedFileCache.set(hm.filename,cleanSrc);
-        }
-        const modHdrRe=new RegExp(`\\bmodule\\s+(?:(?:automatic|static)\\s+)?${hm.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`);
-        const hmM=modHdrRe.exec(cleanSrc);
-        if(!hmM)continue;
-        const hmEnd=this._findEndmodule(cleanSrc,hmM.index+hmM[0].length);
-        if(hmEnd<0)continue;
-        const modSlice=cleanSrc.slice(hmM.index+hmM[0].length,hmEnd);
-        const hits=this._scanSubModulesOnly(modSlice,newModNames,{targetedOnly:true});
-        if(hits.length>0){
-          if(!Array.isArray(hm.subModules))hm.subModules=[];
-          for(const h of hits)if(h!==hm.name&&!hm.subModules.includes(h))hm.subModules.push(h);
-        }
+    const structBefore=Object.keys(this.structs).length;
+    const unitBefore=Object.keys(this.unitParams||{}).length;
+    const hasPkg= /\bpackage\b/.test(prepared);
+    if(hasPkg)this._parsePackages(prepared);
+    if(opts.deferBackfill){
+      if(!this._batchNewModNames)this._batchNewModNames=new Set();
+      if(!this._batchBodyMap)this._batchBodyMap=new Map();
+    }
+    this._parseModules(filename,prepared,content,{headerOnly:isHeaderOnly,preStripped:true,deferBackfill:!!opts.deferBackfill});
+    for(const old of previous){
+      if(this.modules[old.key]!==old)continue;
+      delete this.modules[old.key];
+      if(typeof corpus!=='undefined')corpus?.removeModule?.(old.key);
+      if(typeof instances!=='undefined'&&Object.values(instances).some(i=>i.moduleKey===old.key)){
+        // Keep the port contract for repair and undo, outside the live module library.
+        const {key,name,params,ports,modports,isInterface}=old;
+        this.unresolvedModules[key]={key,name,filename,params,ports,modports,isInterface};
+        this.parseWarnings.push({file:filename,module:old.name,msg:'Instantiated module removed: '+old.name});
       }
     }
-    if(Object.keys(this.packages).length>=pkgBefore&&typeof instances!=='undefined'){
-      for(const inst of Object.values(instances))inst.invalidateMeta?.();
+    const metaChanged=hasPkg||Object.keys(this.packages).length>pkgBefore||Object.keys(this.structs).length>structBefore||Object.keys(this.unitParams||{}).length>unitBefore;
+    if(metaChanged&&opts.deferRefresh)this._batchMetaChanged=true;
+    const newModNames=new Set(Object.values(this.modules).filter(m=>m&&m.filename===filename&&!m.isInterface&&!m.key?.startsWith('__user__::')).map(m=>m.name));
+    if(opts.deferBackfill){
+      for(const nm of newModNames)this._batchNewModNames.add(nm);
+    }else if(newModNames.size>0){
+      this._backfillHeaderOnlyModules(newModNames,new Set([filename]));
     }
-    if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+    if(!opts.deferRefresh){
+      if(metaChanged&&typeof instances!=='undefined'){
+        for(const inst of Object.values(instances))inst.invalidateMeta?.();
+      }
+      if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
+    }
+  }
+  packageRefs(text){
+    if(!text?.includes('::'))return [];
+    const code=this._stripCommentsPreserve(text).replace(/"(?:\\.|[^"\\])*"/g,' ');
+    return [...new Set(Array.from(code.matchAll(/\b([A-Za-z_]\w*)\s*::/g),m=>m[1]))];
+  }
+  _sliceHeaderOnlyModules(cleanSrc){
+    const slices=new Map();
+    const re=/"|\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)\b/g;
+    let m;
+    while((m=re.exec(cleanSrc))!==null){
+      if(m[0]==='"'){
+        let i=m.index+1;
+        while(i<cleanSrc.length){if(cleanSrc[i]==='\\'){i+=2;continue;}if(cleanSrc[i]==='"')break;i++;}
+        re.lastIndex=i+1;continue;
+      }
+      if(/\bextern\s+$/.test(cleanSrc.slice(Math.max(0,m.index-16),m.index)))continue;
+      const modName=m[1];
+      const end=this._findEndmodule(cleanSrc,m.index+m[0].length);
+      if(end<0)continue;
+      slices.set(modName,cleanSrc.slice(m.index+m[0].length,end));
+      re.lastIndex=end+9;
+    }
+    return slices;
+  }
+  _backfillHeaderOnlyModules(targetModNames,skipFiles=null){
+    if(!targetModNames||targetModNames.size===0)return;
+    const allKnownModNames=new Set(
+      Object.values(this.modules)
+        .filter(m=>m&&!m.isInterface&&!m.key?.startsWith('__user__::'))
+        .map(m=>m.name)
+    );
+    const fileSliceCache=new Map();
+    for(const hm of Object.values(this.modules)){
+      if(!hm||!hm.isHeaderOnly)continue;
+      if(skipFiles&&skipFiles.has(hm.filename))continue;
+      const isNewBatchMod=!!this._batchBodyMap?.has(hm.key);
+      let modSlice=this._batchBodyMap?.get(hm.key);
+      if(modSlice===undefined){
+        let slices=fileSliceCache.get(hm.filename);
+        if(!slices){
+          const src=this.sourceFiles?.[hm.filename];
+          if(!src)continue;
+          const cleanSrc=this._stripCommentsPreserve(src);
+          slices=this._sliceHeaderOnlyModules(cleanSrc);
+          fileSliceCache.set(hm.filename,slices);
+        }
+        modSlice=slices.get(hm.name);
+      }
+      if(!modSlice)continue;
+      // 本批新载入的 headerOnly 模块用全库模块名扫描；历史批次仍只扫本批新增模块名
+      const scanSet=isNewBatchMod?allKnownModNames:targetModNames;
+      const hits=this._scanSubModulesOnly(modSlice,scanSet,{targetedOnly:true});
+      if(hits.length>0){
+        if(!Array.isArray(hm.subModules))hm.subModules=[];
+        for(const h of hits)if(h!==hm.name&&!hm.subModules.includes(h))hm.subModules.push(h);
+      }
+    }
+  }
+  clearBatch(){
+    this._batchNewModNames=null;
+    this._batchBodyMap=null;
+    this._batchMetaChanged=false;
+  }
+  finishBatchParse(opts={}){
+    const changed=this._batchMetaChanged;
+    try{
+      if(this._batchNewModNames?.size)this._backfillHeaderOnlyModules(this._batchNewModNames,null);
+    }finally{this.clearBatch();}
+    if(changed){
+      if(typeof instances!=='undefined'&&instances){
+        for(const inst of Object.values(instances))inst.invalidateMeta?.();
+      }
+    }
+    if(!opts.skipRefresh&&typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   }
   // [v3.7.1 P1-2] Single-source-of-truth reparse on define changes
   reparseAllSources(definesStr){
@@ -361,14 +445,14 @@ class VerilogParser{
     const prevNonUserMods={};
     for(const [k,m] of Object.entries(this.modules)){
       if(!m)continue;
-      if(m._savedGroupTemplate)savedTemplates.set(k,m._savedGroupTemplate);
+      if(m._savedGroupTemplate||m._savedGroupTemplates)savedTemplates.set(k,{one:m._savedGroupTemplate,map:m._savedGroupTemplates});
       if(m.isWrap)savedWraps[k]=m;
       else if(!k.startsWith('__user__::')){
         prevNonUserMods[k]=m;
         if(m.wrapData)savedWrapAttach.set(m.name,{wrapData:m.wrapData,wrapMeta:m.wrapMeta,wrapFilename:m.wrapFilename});
       }
     }
-    this.defines={};this.packages={};this.structs={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};
+    this.defines={};this.packages={};this.structs={};this.fileUnitParams={};this.fileUnitImports={};this.unitParams={};this._unitParamFiles={};this.fileMissingIncludes={};this.missingIncludes=[];this.parseWarnings=[];this.fileIncludes={};
     // Pre-populate sourceFiles so sibling .sv cross-`include` resolves cleanly on the first pass
     this.sourceFiles={...sources};
     const orderedEntries=Object.entries(sources);
@@ -378,9 +462,11 @@ class VerilogParser{
     try{
       for(const [name,text] of orderedEntries){
         if(/\.json$/i.test(name))continue;
-        this.parseFile(name,text);
+        this.parseFile(name,text,{deferBackfill:true,deferRefresh:true});
       }
+      this.finishBatchParse({skipRefresh:true});
     }finally{
+      this.clearBatch();
       this._reloadOpts=prevReloadOpts||null;
     }
     for(const [k,oldRef] of Object.entries(prevNonUserMods)){
@@ -391,7 +477,11 @@ class VerilogParser{
       if(!m)continue;
       const att=savedWrapAttach.get(m.name);
       if(att&&!m.isWrap&&!m.wrapData){m.wrapData=att.wrapData;m.wrapMeta=att.wrapMeta;m.wrapFilename=att.wrapFilename;}
-      if(savedTemplates.has(k)&&!m._savedGroupTemplate)m._savedGroupTemplate=savedTemplates.get(k);
+      if(savedTemplates.has(k)){
+        const st=savedTemplates.get(k);
+        if(st.one&&!m._savedGroupTemplate)m._savedGroupTemplate=st.one;
+        if(st.map&&!m._savedGroupTemplates)m._savedGroupTemplates=st.map;
+      }
     }
     // Warn if any instantiated module disappeared under updated defines
     const disappearedModules=[];
@@ -572,12 +662,105 @@ class VerilogParser{
     }
     return -1;
   }
+  _maskTopLevelBlocks(clean){
+    const s=String(clean||'');
+    let out='',i=0,n=s.length;
+    const isIdStart=c=>(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c==='_'||c==='$';
+    const isIdCh=c=>isIdStart(c)||(c>='0'&&c<='9');
+    const endMap={
+      package:'endpackage',module:'endmodule',macromodule:'endmodule',interface:'endinterface',
+      class:'endclass',program:'endprogram',checker:'endchecker',config:'endconfig',
+      primitive:'endprimitive',function:'endfunction',task:'endtask',
+    };
+    while(i<n){
+      const ch=s[i];
+      if(ch==='"'){
+        const st=i;i++;
+        while(i<n){if(s[i]==='\\'){i+=2;continue;}if(s[i]==='"'){i++;break;}i++;}
+        out+=this._blankPreserve(s.slice(st,i));
+        continue;
+      }
+      if(isIdStart(ch)){
+        const ws=i;
+        while(i<n&&isIdCh(s[i]))i++;
+        const word=s.slice(ws,i);
+        const endKw=endMap[word];
+        if(endKw){
+          const stmtStart=Math.max(s.lastIndexOf(';',ws-1),s.lastIndexOf('}',ws-1),s.lastIndexOf('\n',ws-1))+1;
+          const stmtPrefix=s.slice(stmtStart,ws);
+          const isForwardOrDpi=/\b(?:extern|typedef|pure\s+virtual)\b|\b(?:import|export)\s+"DPI(?:-C)?"/i.test(stmtPrefix);
+          if(!isForwardOrDpi){
+            const endRe=new RegExp(`"|\\b${endKw}\\b`,'g');
+            endRe.lastIndex=i;
+            let em,endPos=n;
+            while((em=endRe.exec(s))!==null){
+              if(em[0]==='"'){
+                let si=em.index+1;
+                while(si<n){if(s[si]==='\\'){si+=2;continue;}if(s[si]==='"')break;si++;}
+                endRe.lastIndex=si+1;continue;
+              }
+              endPos=em.index+endKw.length;break;
+            }
+            out+=this._blankPreserve(s.slice(ws,endPos));
+            i=endPos;
+            continue;
+          }
+        }
+        out+=word;
+        continue;
+      }
+      out+=ch;
+      i++;
+    }
+    return out;
+  }
+  _parseUnitDecls(filename,clean){
+    const masked=this._maskTopLevelBlocks(clean);
+    const uImports=[];
+    const impRe=/\bimport\s+([\w:.*,\s]+?)\s*;/g;
+    let im;
+    while((im=impRe.exec(masked))!==null){
+      for(const item of im[1].split(',').map(x=>x.trim()).filter(Boolean)){
+        if(!uImports.includes(item))uImports.push(item);
+      }
+    }
+    const uParams={};
+    const pRe=/\b(parameter|localparam)\b([^;]*);/g;
+    let pm;
+    while((pm=pRe.exec(masked))!==null){
+      for(const seg of this._splitComma(pm[2])){
+        const parsed=this._parseSingleParam(seg);
+        if(parsed?.name){
+          const v=String(parsed.default??parsed.value??'').trim();
+          if(v)uParams[parsed.name]=v;
+        }
+      }
+    }
+    if(!this.fileUnitImports)this.fileUnitImports={};
+    if(!this.fileUnitParams)this.fileUnitParams={};
+    if(!this._unitParamFiles)this._unitParamFiles={};
+    this.fileUnitImports[filename]=uImports;
+    this.fileUnitParams[filename]=uParams;
+    const hasModOrIf=/\b(?:module|macromodule|interface)\s+(?:(?:automatic|static)\s+)?\w+/.test(clean);
+    this._unitParamFiles[filename]=!hasModOrIf&&Object.keys(uParams).length>0;
+    this.unitParams={};
+    for(const [fn,up] of Object.entries(this.fileUnitParams)){
+      if(this._unitParamFiles[fn])Object.assign(this.unitParams,up);
+    }
+    const unitEvalCtx={...(this.unitParams||{}),...uParams};
+    for(const imp of uImports){
+      const pkgNm=String(imp).split('::')[0];
+      if(this.packages?.[pkgNm])Object.assign(unitEvalCtx,this.packages[pkgNm]);
+    }
+    return {unitImports:uImports,unitParams:uParams,unitEvalCtx};
+  }
   _parseModules(filename,content,originalContent=content,opts={}){
     const headerOnly=!!opts.headerOnly;
     const clean=opts.preStripped?content:this._stripCommentsPreserve(content);
+    const {unitImports,unitEvalCtx}=this._parseUnitDecls(filename,clean);
     // [v3.6 P1-08] Mask package...endpackage blocks so global _parseStructs never clobbers package-scoped structs
     const cleanNoPkg=clean.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>this._blankPreserve(s));
-    if(/\btypedef\s+struct\s+packed\b/.test(cleanNoPkg))this._parseStructs(cleanNoPkg,null,{});
+    if(/\btypedef\s+struct\s+packed\b/.test(cleanNoPkg))this._parseStructs(cleanNoPkg,null,unitEvalCtx);
     const _buildLS=s=>{const ls=[0];for(let i=0;i<s.length;i++)if(s[i]==='\n')ls.push(i+1);return ls;};
     const _idxToLine=(ls,idx)=>{let lo=0,hi=ls.length-1;while(lo<=hi){const mid=(lo+hi)>>1;if(ls[mid]<=idx)lo=mid+1;else hi=mid-1;}return Math.max(1,hi+1);};
     const prepLS=_buildLS(clean);
@@ -605,7 +788,7 @@ class VerilogParser{
       const mrePre=/\bmodule\s+(?:(?:automatic|static)\s+)?(\w+)/g;let mm;
       while((mm=mrePre.exec(clean))!==null){if(mm[1]!=='endmodule'&&mm[1]!=='macromodule')knownModNames.add(mm[1]);}
     }
-    const modRe=/\bmodule\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
+    const modRe=/\b(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
     let m;
     while((m=modRe.exec(clean))!==null){
       const modName=m[1];
@@ -653,7 +836,8 @@ class VerilogParser{
       modRe.lastIndex=endMod+9;
       const bodyStr=clean.substring(pos,endMod);
       const key=filename+'::'+modName;
-      const isOverwrite=!!this.modules[key];
+      if(this._batchBodyMap&&headerOnly)this._batchBodyMap.set(key,bodyStr);
+      const isOverwrite=!!(this.modules[key]||this.unresolvedModules[key]);
       const params=this._parseParams(paramStr,headerOnly?bodyStr.slice(0,Math.min(bodyStr.length,65536)):bodyStr);
       let ports=this._parsePortsANSI(portStr,params,portStart,knownInterfaces,modName);
       const needsBodyPorts=ports.length>0&&!ports.some(p=>p._ansiExplicit);
@@ -692,15 +876,21 @@ class VerilogParser{
       }
       // Extract Layer 0 static features: line boundaries (1:1 mapped via prepLS -> lineMap -> origLS), layout style, and P2 body scan
       for(const p of ports){if(p._srcIdx!=null)p._lineNo=_prepIdxToOrigLine(p._srcIdx);}
-      const sourceGroups=this._extractPortLayout(originalContent,ports);
+      if(!this._curOrigLines||this._curOrigLinesSrc!==originalContent){
+        this._curOrigLines=originalContent.split(/\r?\n/);
+        this._curOrigLinesSrc=originalContent;
+      }
+      const sourceGroups=this._extractPortLayout(originalContent,ports,this._curOrigLines);
       const layoutStyle=this._detectLayoutStyle(ports);
-      const subModules=headerOnly?this._scanSubModulesOnly(bodyStr,knownModNames):this._scanModuleBody(bodyStr,ports);
-      const prevMod=this.modules[key];
+      const subModules=headerOnly?(opts.deferBackfill?[]:this._scanSubModulesOnly(bodyStr,knownModNames)):this._scanModuleBody(bodyStr,ports);
+      const prevMod=this.modules[key]||this.unresolvedModules[key];
+      delete this.unresolvedModules[key];
       const prevWrap=Object.values(this.modules).find(x=>x.isWrap&&x.name===modName);
       const modSrc=headerOnly?{sPos:0,text:`// [Header-Only] ${filename}::${modName} (${ports.length} ports)`}:_origRange(m.index,endMod+8);
-      this.modules[key]={name:modName,filename,params,ports,imports,key,sourceGroups,layoutStyle,
-        subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
+      this.modules[key]={name:modName,filename,params,ports,imports,unitImports:[...unitImports],key,sourceGroups,layoutStyle,
+        packageRefs:this.packageRefs(bodyStr),subModules,isHeaderOnly:headerOnly,source:modSrc.text,srcPos:modSrc.sPos};
       if(prevMod?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevMod._savedGroupTemplate;
+      if(prevMod?._savedGroupTemplates)this.modules[key]._savedGroupTemplates=prevMod._savedGroupTemplates;
       const wrapSrc=prevWrap||(prevMod?.wrapData?prevMod:null);
       if(wrapSrc){
         this.modules[key].wrapData=wrapSrc.wrapData;
@@ -853,6 +1043,8 @@ class VerilogParser{
         }
       }
     }
+    this._curOrigLines=null;
+    this._curOrigLinesSrc=null;
     // Parse interfaces
     const ifRe=/\binterface\s+(?:(?:automatic|static)\s+)?(\w+)\s*/g;
     while((m=ifRe.exec(clean))!==null){
@@ -901,9 +1093,10 @@ class VerilogParser{
       for(const p of ports)delete p._ansiExplicit;
       if(bodyPorts.length>0){const pm={};for(const p of ports)pm[p.name]=p;for(const bp of bodyPorts){delete bp._ansiExplicit;if(pm[bp.name])Object.assign(pm[bp.name],bp);}}
       const ifSignals=this._parseInterfaceSignals(bodyStr);
-      const prevIf=this.modules[key];
+      const prevIf=this.modules[key]||this.unresolvedModules[key];
+      delete this.unresolvedModules[key];
       const ifSrc=_origRange(m.index,endIf+12);
-      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,ifSignals,key,isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
+      this.modules[key]={name:ifName,filename,params,ports,imports:ifImports,unitImports:[...unitImports],ifSignals,key,packageRefs:this.packageRefs(bodyStr),isInterface:true,modports,source:ifSrc.text,srcPos:ifSrc.sPos};
       if(prevIf?._savedGroupTemplate)this.modules[key]._savedGroupTemplate=prevIf._savedGroupTemplate;
       if(typeof corpus!=='undefined'&&corpus&&typeof corpus.updateModule==='function')corpus.updateModule(key,this.modules[key]);
       // [v3.7.1 P0-1] Migrate instantiated interface cards on reload / define reparse (preserving modport ports & wires)
@@ -1066,8 +1259,22 @@ class VerilogParser{
     if(Array.isArray(inst.resetGroups))for(const g of inst.resetGroups)g.portNames=(g.portNames||[]).map(pn=>map.get(pn)||pn);
   }
   _findEndmodule(str,start){
-    const re=/\bendmodule\b/g;re.lastIndex=start;
-    const m=re.exec(str);return m?m.index:-1;
+    const re=/"|\bendmodule\b/g;re.lastIndex=start;
+    let m;
+    while((m=re.exec(str))!==null){
+      if(m[0]==='"'){
+        let i=m.index+1;
+        while(i<str.length){
+          if(str[i]==='\\'){i+=2;continue;}
+          if(str[i]==='"')break;
+          i++;
+        }
+        re.lastIndex=i+1;
+        continue;
+      }
+      return m.index;
+    }
+    return -1;
   }
   _findEndinterface(str,start){
     const re=/\bendinterface\b/g;re.lastIndex=start;
@@ -1475,14 +1682,15 @@ class VerilogParser{
     const bl=line.match(/\/\*([\s\S]*?)\*\//);
     return bl?bl[1].trim():'';
   }
-  _extractPortLayout(originalContent,ports){
+  _extractPortLayout(originalContent,ports,preLines=null){
     if(!ports||!ports.length)return [];
-    const lines=originalContent.split(/\r?\n/);
-    const lineStarts=[0];
-    for(let i=0;i<originalContent.length;i++){
-      if(originalContent[i]==='\n')lineStarts.push(i+1);
-    }
+    const lines=preLines||originalContent.split(/\r?\n/);
+    let lineStarts=null;
     const idxToLine=idx=>{
+      if(!lineStarts){
+        lineStarts=[0];
+        for(let i=0;i<originalContent.length;i++)if(originalContent[i]==='\n')lineStarts.push(i+1);
+      }
       let lo=0,hi=lineStarts.length-1;
       while(lo<=hi){
         const mid=(lo+hi)>>1;

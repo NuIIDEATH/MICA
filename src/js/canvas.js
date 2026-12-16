@@ -13,8 +13,12 @@ function liftSelectedInstance(id){
   // Reset all waypoint dot z-indices
   canvasWrap.querySelectorAll('.waypoint-dot').forEach(d=>{d.style.zIndex='12';});
   if(!id)return;
-  const d=document.getElementById('inst-'+id);if(d)selectedOverlay.appendChild(d);
   const sel=getSelectedIds();
+  if(sel.size>0){
+    for(const sid of sel){const d=document.getElementById('inst-'+sid);if(d)selectedOverlay.appendChild(d);}
+  }else{
+    const d=document.getElementById('inst-'+id);if(d)selectedOverlay.appendChild(d);
+  }
   // Move bus lines (and their preceding hit-path): selected → selConnSvg, others back → connSvg
   document.querySelectorAll('.bus-line').forEach(line=>{
     const sid=line.dataset.src,did=line.dataset.dst;
@@ -65,6 +69,13 @@ function screenToCanvas(sx,sy){
 function applyTransform(){
   canvasContainer.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
   selectedOverlay.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
+  const pct=document.getElementById('btn-zoom-pct');
+  if(pct)pct.textContent=Math.round(zoom*100)+'%';
+}
+function resetZoom100(){
+  const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2;
+  panX=cx-(cx-panX)*(1/zoom);panY=cy-(cy-panY)*(1/zoom);zoom=1;
+  applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 }
 function resizeCanvasExtent(){
   let maxX=5000,maxY=5000;
@@ -247,10 +258,8 @@ function updateWaypointLines(){
 }
 function startInstDrag(inst,e){
   dragInfo={type:'instance',inst,startSX:e.clientX,startSY:e.clientY,origX:inst.x,origY:inst.y};
-  // Track all selected instances positions
-  const sel=getSelectedIds();
-  if(sel.size>1)toast(`Moving ${sel.size} selected instances`,'info',1500);
   dragInfo._allIds=[];
+  const sel=getSelectedIds();
   for(const id of sel){
     if(id===inst.id)continue;
     const mi=instances[id];if(mi){mi._dragOX=mi.x;mi._dragOY=mi.y;dragInfo._allIds.push(id);}
@@ -308,6 +317,7 @@ function startBusDrag(instId,groupName,e){
     const dx=(e.clientX-dragInfo.startSX)/zoom,dy=(e.clientY-dragInfo.startSY)/zoom;
     if(!dragInfo._snapshotTaken&&Math.hypot(e.clientX-dragInfo.startSX,e.clientY-dragInfo.startSY)>3){
       saveSnapshot();dragInfo._snapshotTaken=true;
+      if(!dragInfo._moveToastShown&&dragInfo._allIds?.length>0){dragInfo._moveToastShown=true;toast(`Moving ${dragInfo._allIds.length+1} selected instances`,'info',1500);}
     }
     dragInfo.inst.x=dragInfo.origX+dx;dragInfo.inst.y=dragInfo.origY+dy;
     const dom=document.getElementById('inst-'+dragInfo.inst.id);
@@ -324,8 +334,9 @@ function startBusDrag(instId,groupName,e){
     if(dragInfo._wrappers){
       for(const {wrapper:w,origX,origY} of dragInfo._wrappers){
         w.x=origX+dx;w.y=origY+dy;
+        const wEl=document.getElementById(w.id);
+        if(wEl){wEl.style.left=w.x+'px';wEl.style.top=w.y+'px';}
       }
-      renderWrappers();
     }
     // Move waypoints from all dragged instances using absolute displacement (no drift)
     for(const {wp,ox,oy} of (dragInfo._wpOrigins||[])){
@@ -350,7 +361,7 @@ function startBusDrag(instId,groupName,e){
         }
       }
     }
-    renderAllConnections();
+    renderAllConnectionsRaf();
   }
   if(dragInfo&&dragInfo.type==='wrapper'){
     const dx=(e.clientX-dragInfo.startSX)/zoom,dy=(e.clientY-dragInfo.startSY)/zoom;
@@ -365,7 +376,8 @@ function startBusDrag(instId,groupName,e){
     else if(cls.includes('wrapper-resize-sw')){const nw=Math.max(100,dragInfo.origW-dx);wr.x=dragInfo.origX+(dragInfo.origW-nw);wr.w=nw;wr.h=Math.max(80,dragInfo.origH+dy);}
     else if(cls.includes('wrapper-resize-ne')){const nh=Math.max(80,dragInfo.origH-dy);wr.w=Math.max(100,dragInfo.origW+dx);wr.y=dragInfo.origY+(dragInfo.origH-nh);wr.h=nh;}
     else if(cls.includes('wrapper-resize-nw')){const nw=Math.max(100,dragInfo.origW-dx);const nh=Math.max(80,dragInfo.origH-dy);wr.x=dragInfo.origX+(dragInfo.origW-nw);wr.y=dragInfo.origY+(dragInfo.origH-nh);wr.w=nw;wr.h=nh;}
-    renderWrappers();
+    const wEl=document.getElementById(wr.id);
+    if(wEl){wEl.style.left=wr.x+'px';wEl.style.top=wr.y+'px';wEl.style.width=wr.w+'px';wEl.style.height=wr.h+'px';}
   }
   if(connDrag&&connDrag.tempLine){
     connDrag.hasMoved=true;
@@ -516,7 +528,8 @@ document.addEventListener('mouseup',e=>{
                 if(comp)targetIfMp=comp;
               }
             }
-            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
+            const effType=typeof _effectiveSlicedType==='function'?_effectiveSlicedType(sp,slotSlice):(slotSlice?'':(sp.type||''));
+            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
             addConnection(connDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
@@ -539,6 +552,7 @@ document.addEventListener('mouseup',e=>{
       let bestDist=25,bestDot=null;
       document.querySelectorAll('.port-dot[data-port]').forEach(d=>{
         const r=d.getBoundingClientRect();
+        if(!r.width&&!r.height)return;
         const cx=r.left+r.width/2,cy=r.top+r.height/2;
         const dist=Math.hypot(e.clientX-cx,e.clientY-cy);
         if(dist<bestDist){bestDist=dist;bestDot=d;}
@@ -616,50 +630,7 @@ document.addEventListener('mouseup',e=>{
     let header=null;
     const el=document.elementFromPoint(e.clientX,e.clientY);
     header=el?.closest?.('.group-header');
-    // Snap to nearest group header within range
     if(!header||!header.dataset.group){
-      let bestDist=100,bestHdr=null;
-      document.querySelectorAll('.group-header[data-group]').forEach(h=>{
-        const r=h.getBoundingClientRect();
-        const cx=r.left+r.width/2,cy=r.top+r.height/2;
-        const dist=Math.hypot(e.clientX-cx,e.clientY-cy);
-        if(dist<bestDist){bestDist=dist;bestHdr=h;}
-      });
-      if(bestHdr)header=bestHdr;
-    }
-    if(header&&header.dataset.group){
-      const idom=header.closest('.instance');const did=idom?.dataset?.instId;
-      if(did&&(did!==busDrag.srcInstId||header.dataset.group!==busDrag.srcGroupName)){
-        const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,did,header.dataset.group,true);
-        if(cnt===0)toast('No matching signals found','info',2000);
-        else if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected: ${busDrag.srcGroupName} → ${header.dataset.group}`);}
-        if(busDrag._srcDot){if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();busDrag._srcDot.remove();}
-        if(busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
-        renderAllInstances();renderAllConnectionsRaf();updateProps();
-        return;
-      }
-    }
-    // Check if over a bus waypoint dot - connect groups and delete both dots
-    if(busDrag.tempLine)busDrag.tempLine.style.display='none';
-    const wpEl=document.elementFromPoint(e.clientX,e.clientY);
-    if(busDrag.tempLine)busDrag.tempLine.style.display='';
-    const wpDot=wpEl?.closest?.('.waypoint-dot');
-    if(wpDot&&wpDot._busSrc&&wpDot._busGrp&&(wpDot._busSrc!==busDrag.srcInstId||wpDot._busGrp!==busDrag.srcGroupName)){
-      const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,wpDot._busSrc,wpDot._busGrp,true);
-      if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected via waypoint`);}
-      else if(cnt===0)toast('No matching signals found','info',2000);
-      // Delete both waypoint dots
-      if(wpDot._guideLine)wpDot._guideLine.remove();
-      wpDot.remove();
-      if(busDrag._srcDot){
-        if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();
-        busDrag._srcDot.remove();
-      }
-      if(busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
-      renderAllInstances();renderAllConnectionsRaf();updateProps();
-      return;
-    }
-    // Check if dropped on a user module → Auto Add Port for bus
       if(busDrag.tempLine)busDrag.tempLine.style.display='none';
       const underEl=document.elementFromPoint(e.clientX,e.clientY);
       if(busDrag.tempLine)busDrag.tempLine.style.display='';
@@ -706,7 +677,8 @@ document.addEventListener('mouseup',e=>{
                 if(comp)targetIfMp=comp;
               }
             }
-            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:sp.type||'',isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
+            const effType=typeof _effectiveSlicedType==='function'?_effectiveSlicedType(sp,slotSlice):(slotSlice?'':(sp.type||''));
+            const port={name:newName,direction:newDir,width:newWidth,dimensions:newDims,type:effType,isClk:false,isRst:false,ifType:sp.ifType||'',ifModport:targetIfMp};
             dInst.ports.push(port);dInst.ungroupedPorts.push(newName);
             const mod=parser.modules[dInst.moduleKey];if(mod)mod.ports.push({...port});
             addConnection(busDrag.srcInstId,pn,did,newName,{skipSnapshot:true,srcSlice:slotSlice||null});
@@ -725,7 +697,52 @@ document.addEventListener('mouseup',e=>{
           busDrag=null;return;
         }
       }
-      // No target group — create a floating waypoint with guide line (only if dragged, not on instance)
+    }
+    // Check if over a bus waypoint dot - connect groups and delete both dots
+    if(busDrag.tempLine)busDrag.tempLine.style.display='none';
+    const wpEl=document.elementFromPoint(e.clientX,e.clientY);
+    if(busDrag.tempLine)busDrag.tempLine.style.display='';
+    const wpDot=wpEl?.closest?.('.waypoint-dot');
+    if(wpDot&&wpDot._busSrc&&wpDot._busGrp&&(wpDot._busSrc!==busDrag.srcInstId||wpDot._busGrp!==busDrag.srcGroupName)){
+      const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,wpDot._busSrc,wpDot._busGrp,true);
+      if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected via waypoint`);}
+      else if(cnt===0)toast('No matching signals found','info',2000);
+      // Delete both waypoint dots
+      if(wpDot._guideLine)wpDot._guideLine.remove();
+      wpDot.remove();
+      if(busDrag._srcDot){
+        if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();
+        busDrag._srcDot.remove();
+      }
+      if(busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
+      renderAllInstances();renderAllConnectionsRaf();updateProps();
+      return;
+    }
+    // Snap to nearest group header within range
+    if(!header||!header.dataset.group){
+      let bestDist=100,bestHdr=null;
+      document.querySelectorAll('.group-header[data-group]').forEach(h=>{
+        const r=h.getBoundingClientRect();
+        if(!r.width&&!r.height)return;
+        const cx=r.left+r.width/2,cy=r.top+r.height/2;
+        const dist=Math.hypot(e.clientX-cx,e.clientY-cy);
+        if(dist<bestDist){bestDist=dist;bestHdr=h;}
+      });
+      if(bestHdr)header=bestHdr;
+    }
+    if(header&&header.dataset.group){
+      const idom=header.closest('.instance');const did=idom?.dataset?.instId;
+      if(did&&(did!==busDrag.srcInstId||header.dataset.group!==busDrag.srcGroupName)){
+        const cnt=autoConnectGroup(busDrag.srcInstId,busDrag.srcGroupName,did,header.dataset.group,true);
+        if(cnt===0)toast('No matching signals found','info',2000);
+        else if(cnt>0){toast(`Connected ${cnt} signal(s)`,'success',2000);logMsg(`Bus connected: ${busDrag.srcGroupName} → ${header.dataset.group}`);}
+        if(busDrag._srcDot){if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();busDrag._srcDot.remove();}
+        if(busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
+        renderAllInstances();renderAllConnectionsRaf();updateProps();
+        return;
+      }
+    }
+    // No target group — create a floating waypoint with guide line (only if dragged, not on instance)
       if(busDrag.hasMoved){
       let onInst=false;
       for(const id of Object.keys(instances)){
@@ -780,7 +797,12 @@ document.addEventListener('mouseup',e=>{
     if(busDrag._srcDot){if(busDrag._srcDot._guideLine)busDrag._srcDot._guideLine.remove();busDrag._srcDot.remove();}
     busDrag=null;
   }
+  const wasInstOrWrapDrag=dragInfo&&(dragInfo.type==='instance'||dragInfo.type==='wrapper'||dragInfo.type==='wrapper-resize');
   dragInfo=null;
+  if(wasInstOrWrapDrag){
+    resizeCanvasExtent();
+    renderAllConnectionsRaf();
+  }
   canvasWrap.style.cursor=canvasMode==='drag'?'grab':'crosshair';
 });
 canvasWrap.addEventListener('mousedown',e=>{
@@ -827,8 +849,9 @@ function updateAllWaypoints(){
 canvasWrap.addEventListener('wheel',e=>{
   e.preventDefault();
   if(e.ctrlKey||e.metaKey){
-    // Zoom
-    const dz=e.deltaY>0?0.9:1.1,nz=Math.max(0.1,Math.min(4,zoom*dz));
+    // Smooth exponential zoom
+    const factor=Math.exp(-Math.max(-120,Math.min(120,e.deltaY))*0.002);
+    const nz=Math.max(0.1,Math.min(4,zoom*factor));
     const r=canvasWrap.getBoundingClientRect(),cx=e.clientX-r.left,cy=e.clientY-r.top;
     panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;
   }else if(e.shiftKey){

@@ -33,13 +33,16 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
 
   // Fast path: K=2 (or simple broadcast) with all high-confidence matches
   saveSnapshot();
-  let total = 0;
+  const beforeLen = connections.length;
   for (const e of res.high) {
+    const prevN = connections.length;
     addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
-    const tags = [...e.reasons, ...e.warnings].join(', ');
-    logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
-    total++;
+    if (connections.length > prevN) {
+      const tags = [...e.reasons, ...e.warnings].join(', ');
+      logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
+    }
   }
+  const total = Math.max(0, connections.length - beforeLen);
   refreshConnectionWarnings();
   renderAllInstances();
   renderAllConnectionsRaf();
@@ -51,14 +54,16 @@ document.getElementById('btn-auto-connect').addEventListener('click', () => {
 function autoConnectPair(sa, da) {
   if (!sa || !da) return 0;
   const res = matcher.matchInstances([sa, da], { existingConns: connections });
-  let total = 0;
+  const beforeLen = connections.length;
   for (const e of res.high) {
+    const prevN = connections.length;
     addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
-    const tags = [...e.reasons, ...e.warnings].join(', ');
-    logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
-    total++;
+    if (connections.length > prevN) {
+      const tags = [...e.reasons, ...e.warnings].join(', ');
+      logMsg(`  ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
+    }
   }
-  return total;
+  return Math.max(0, connections.length - beforeLen);
 }
 
 // [D5] Dry-Run Preview & Medium-Confidence Confirmation Modal
@@ -95,8 +100,9 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
         `<span style="background:rgba(224,108,117,.18);color:var(--danger);padding:1px 4px;border-radius:3px;font-size:9px">⚠ ${escHtml(w)}</span>`
       ).join(' ');
       const cat = c.category || 'ungrouped';
+      const hasW = (c.warnings && c.warnings.length > 0) ? '1' : '0';
       return `<label class="ac-cand-row" data-cat="${escHtml(cat)}" style="display:flex;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid var(--border);font-size:11px;cursor:pointer">
-        <input type="checkbox" class="ac-cand-cb" data-idx="${idx}" data-cat="${escHtml(cat)}" data-high="${isHigh ? '1' : '0'}" ${isHigh ? 'checked' : ''} style="margin:0;cursor:pointer">
+        <input type="checkbox" class="ac-cand-cb" data-idx="${idx}" data-cat="${escHtml(cat)}" data-high="${isHigh ? '1' : '0'}" data-warn="${hasW}" ${isHigh ? 'checked' : ''} onchange="_updateAcConfirmCount(this.closest('.modal-overlay'))" style="margin:0;cursor:pointer">
         <span style="min-width:30px;text-align:center;font-weight:600;color:${isHigh ? 'var(--success)' : 'var(--warning)'};font-size:10px">${c.score}</span>
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           <b>${escHtml(c.srcInstName)}</b>.${escHtml(c.srcPort)}${c.srcSlice ? `<span style="color:var(--accent2)">${escHtml(c.srcSlice)}</span>` : ''}
@@ -126,15 +132,16 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
   ];
   const catCounts = Object.fromEntries(catDefs.map(([k]) => [k, candidates.filter(c => (c.category || 'ungrouped') === k).length]));
   const catFiltersHtml = catDefs.filter(([k]) => catCounts[k] > 0).map(([k, lbl]) =>
-    `<label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg2)"><input type="checkbox" class="ac-cat-cb" data-cat="${k}" checked onchange="document.querySelectorAll('.ac-cand-row[data-cat=\\'${k}\\']').forEach(r=>{r.style.display=this.checked?'flex':'none';const cb=r.querySelector('.ac-cand-cb');if(cb)cb.checked=this.checked?(cb.dataset.high==='1'):false;});document.querySelectorAll('.ac-sec-details').forEach(d=>{d.style.display=[...d.querySelectorAll('.ac-cand-row')].some(r=>r.style.display!=='none')?'':'none';})" style="margin:0;cursor:pointer">${lbl} (${catCounts[k]})</label>`
+    `<label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:1px 5px;border:1px solid var(--border);border-radius:3px;background:var(--bg2)"><input type="checkbox" class="ac-cat-cb" data-cat="${k}" checked onchange="const ov=this.closest('.modal-overlay'),show=this.checked;ov.querySelectorAll('.ac-cand-row[data-cat=\\'${k}\\']').forEach(r=>{r.style.display=show?'flex':'none';if(!show){const cb=r.querySelector('.ac-cand-cb');if(cb)cb.checked=false;}});ov.querySelectorAll('.ac-sec-details').forEach(d=>{d.style.display=[...d.querySelectorAll('.ac-cand-row')].some(r=>r.style.display!=='none')?'':'none';});_updateAcConfirmCount(ov);" style="margin:0;cursor:pointer">${lbl} (${catCounts[k]})</label>`
   ).join(' ');
 
   const bodyHtml = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;color:#888;flex-wrap:wrap;gap:4px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;color:#8a92a0;flex-wrap:wrap;gap:4px">
       <span>High (≥80) pre-checked; Medium (50–79) unchecked. Confirm commits in 1 undo step.</span>
       <span style="display:flex;gap:4px">
-        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);document.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');document.querySelectorAll('.ac-sec-details').forEach(d=>d.style.display='');document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true)">All</button>
-        <button type="button" class="mica-btn sm" onclick="document.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=false)">None</button>
+        <button type="button" class="mica-btn sm" onclick="const ov=this.closest('.modal-overlay');ov.querySelectorAll('.ac-cand-row').forEach(r=>{const cb=r.querySelector('.ac-cand-cb');if(cb)cb.checked=(r.style.display!=='none'&&cb.dataset.high==='1'&&cb.dataset.warn==='0');});_updateAcConfirmCount(ov)">Safe High</button>
+        <button type="button" class="mica-btn sm" onclick="const ov=this.closest('.modal-overlay');ov.querySelectorAll('.ac-cat-cb').forEach(cb=>cb.checked=true);ov.querySelectorAll('.ac-cand-row').forEach(r=>r.style.display='flex');ov.querySelectorAll('.ac-sec-details').forEach(d=>d.style.display='');ov.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=true);_updateAcConfirmCount(ov)">All</button>
+        <button type="button" class="mica-btn sm" onclick="const ov=this.closest('.modal-overlay');ov.querySelectorAll('.ac-cand-cb').forEach(cb=>cb.checked=false);_updateAcConfirmCount(ov)">None</button>
       </span>
     </div>
     ${catFiltersHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${catFiltersHtml}</div>` : ''}
@@ -142,24 +149,33 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
   `;
 
   window._pendingAcCandidates = candidates;
+  const initChecked = candidates.filter(c => c.score >= 80).length;
   const actionsHtml = `
     <button type="button" onclick="this.closest('.modal-overlay').remove();window._pendingAcCandidates=null">Cancel</button>
-    <button type="button" class="primary" onclick="_applyAutoConnectCandidates(this)">Confirm</button>
+    <button type="button" id="ac-confirm-btn" class="primary" onclick="_applyAutoConnectCandidates(this)">Confirm (${initChecked})</button>
   `;
   showModal(`🧲 ${title}`, bodyHtml, actionsHtml);
+}
+function _updateAcConfirmCount(ov) {
+  if (!ov) return;
+  const n = ov.querySelectorAll('.ac-cand-cb:checked').length;
+  const btn = ov.querySelector('#ac-confirm-btn');
+  if (btn) btn.textContent = `Confirm (${n})`;
 }
 
 function _applyAutoConnectCandidates(btn) {
   if (typeof guardReadOnly === 'function' && guardReadOnly()) return;
   const cands = window._pendingAcCandidates || [];
   const overlay = btn.closest('.modal-overlay');
-  const checked = [...overlay.querySelectorAll('.ac-cand-cb:checked')].map(cb => +cb.dataset.idx);
+  const checked = [...overlay.querySelectorAll('.ac-cand-cb:checked')]
+    .filter(cb => cb.closest('.ac-cand-row')?.style.display !== 'none')
+    .map(cb => +cb.dataset.idx);
   overlay.remove();
   window._pendingAcCandidates = null;
   if (!checked.length) return;
 
   saveSnapshot(); // Single snapshot for the entire batch
-  let applied = 0;
+  const beforeLen = connections.length;
   const appliedDstInputs = new Set();
   const appliedDstSlicedBase = new Set();
   for (const idx of checked) {
@@ -173,13 +189,17 @@ function _applyAutoConnectCandidates(btn) {
       appliedDstInputs.add(dk);
       if (e.dstSlice) appliedDstSlicedBase.add(baseKey);
     }
+    const prevN = connections.length;
     addConnection(e.srcInstId, e.srcPort, e.dstInstId, e.dstPort, { skipSnapshot: true, fromAutoConnect: true, srcSlice: e.srcSlice || null, dstSlice: e.dstSlice || null });
-    const sInst = instances[e.srcInstId], dInst = instances[e.dstInstId];
-    if (sInst && dInst) matcher.learnConnection(sInst, e.srcPort, dInst, e.dstPort);
-    const tags = [...e.reasons, ...e.warnings].join(', ');
-    logMsg(`  [Confirmed] ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
-    applied++;
+    if (connections.length > prevN) {
+      const sInst = instances[e.srcInstId], dInst = instances[e.dstInstId];
+      const isStdOrBcast = e.category === 'protocol' || e.category === 'clkrst' || e.reasons?.includes('broadcast_1toN') || e.reasons?.some(r => /^proto:/i.test(r));
+      if (sInst && dInst && !isStdOrBcast && e.score < 80) matcher.learnConnection(sInst, e.srcPort, dInst, e.dstPort);
+      const tags = [...e.reasons, ...e.warnings].join(', ');
+      logMsg(`  [Confirmed] ${e.srcInstName}.${e.srcPort} → ${e.dstInstName}.${e.dstPort} [${tags}] (${e.score})`);
+    }
   }
+  const applied = Math.max(0, connections.length - beforeLen);
   if (applied === 0) {
     if (typeof undoStack !== 'undefined' && undoStack.length > 0) {
       undoStack.pop();

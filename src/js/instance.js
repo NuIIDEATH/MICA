@@ -6,6 +6,7 @@ class Instance{
     this.id='inst_'+ (nextId++);
     this.moduleKey=modDef.key; this.moduleName=modDef.name;
     this.instanceName=this._autoName(modDef.name);
+    if(modDef.userContent!==undefined)this._userContent=modDef.userContent;
     this.params={};
     for(const p of modDef.params)if(!p.isLocal)this.params[p.name]=p.default||p.value||'';
     this.layoutStyle=modDef.layoutStyle||'grouped';
@@ -153,11 +154,11 @@ class Instance{
       }
     }
   }
-  autoGroupProtocols(){
+  autoGroupProtocols({inherit=true}={}){
     // [v3.7.1 P2-11] Priority 1: inherit from any sibling instance with same moduleKey & port set (incl. _portOverrides);
     // Priority 2: fallback to persisted parser.modules[moduleKey]._savedGroupTemplate
     const modDef=typeof parser!=='undefined'?parser.modules[this.moduleKey]:null;
-    if(this.moduleKey){
+    if(inherit&&this.moduleKey){
       const myPortSig=this.ports.map(p=>p.name).sort().join('\0');
       const _applyTemplate=src=>{
         const defCol=this.ports.length>120;
@@ -175,16 +176,19 @@ class Instance{
         }
         this.invalidateMeta?.();
       };
-      const myParamsSig=JSON.stringify(this.params||{});
+      const myWidthSig=typeof _instWidthSig==='function'?_instWidthSig(this):'';
       const _hasUserEdits=inst=>(inst.portGroups||[]).some(g=>g._userCreated||g.locked||g._roleUser)||Object.keys(inst._portOverrides||{}).length>0;
-      const peers=Object.values(instances||{}).filter(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig);
-      const peer=peers.find(inst=>JSON.stringify(inst.params||{})===myParamsSig)||peers.find(inst=>_hasUserEdits(inst));
+      const peers=Object.values(instances||{}).filter(inst=>inst.id!==this.id&&inst.moduleKey===this.moduleKey&&inst.ports.map(p=>p.name).sort().join('\0')===myPortSig&&(!myWidthSig||typeof _instWidthSig!=='function'||_instWidthSig(inst)===myWidthSig));
+      const myParamsSig=JSON.stringify(this.params||{});
+      const peer=peers.find(inst=>JSON.stringify(inst.params||{})===myParamsSig)||peers.find(inst=>_hasUserEdits(inst))||peers[0];
       if(peer){
         _applyTemplate(peer);
         return;
       }
-      if(modDef?._savedGroupTemplate&&modDef._savedGroupTemplate.portSig===myPortSig){
-        _applyTemplate(modDef._savedGroupTemplate);
+      const tmplByWidth=myWidthSig?modDef?._savedGroupTemplates?.[myWidthSig]:null;
+      const tmpl=tmplByWidth||(modDef?._savedGroupTemplate&&modDef._savedGroupTemplate.portSig===myPortSig&&(!modDef._savedGroupTemplate.widthSig||modDef._savedGroupTemplate.widthSig===myWidthSig)?modDef._savedGroupTemplate:null);
+      if(tmpl){
+        _applyTemplate(tmpl);
         return;
       }
     }
@@ -270,10 +274,12 @@ class Instance{
         for(const wp of w.params)if(wp?.name&&wp.default!=null)scopeDefaults[wp.name]=String(wp.default);
       }
     }
-    const out=Object.assign({},scopeDefaults,parser.defines,parser.userDefines);
+    const defines=Object.fromEntries(Object.entries(parser.defines||{}).filter(([,v])=>typeof v==='string'||typeof v==='number'));
+    const out=Object.assign({},scopeDefaults,defines,parser.userDefines,parser.unitParams||{});
     const mod=parser.getModule(this.moduleKey);
-    if(mod&&Array.isArray(mod.imports)&&parser.packages){
-      for(const imp of mod.imports){
+    const _applyImports=impList=>{
+      if(!Array.isArray(impList)||!parser.packages)return;
+      for(const imp of impList){
         const m=String(imp).match(/^(\w+)::(\*|\w+)$/);
         if(!m)continue;
         const pkg=parser.packages[m[1]];
@@ -281,7 +287,13 @@ class Instance{
         if(m[2]==='*')Object.assign(out,pkg);
         else if(Object.prototype.hasOwnProperty.call(pkg,m[2]))out[m[2]]=pkg[m[2]];
       }
+    };
+    // IEEE 1800 §26.3: file-level $unit imports < same-file $unit params < module-level imports < module params < instance params
+    _applyImports(mod?.unitImports);
+    if(mod?.filename&&parser.fileUnitParams?.[mod.filename]){
+      Object.assign(out,parser.fileUnitParams[mod.filename]);
     }
+    _applyImports(mod?.imports);
     if(mod)for(const p of mod.params)out[p.name]=p.default||p.value||'';
     for(const [k,v] of Object.entries(this.params||{})){
       const sv=String(v??'').trim();

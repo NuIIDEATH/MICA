@@ -3,12 +3,36 @@
 function _isTypingTarget(target=document.activeElement){
   return ['INPUT','TEXTAREA','SELECT'].includes(target?.tagName)||!!target?.isContentEditable;
 }
+if(typeof document!=='undefined'){
+  document.addEventListener('keydown',e=>{
+    if(e.key!=='Escape')return;
+    const ctxMenu=document.getElementById('ctx-menu')||document.querySelector('.ctx-menu');
+    if(ctxMenu){ctxMenu.remove();e.preventDefault();e.stopImmediatePropagation();return;}
+    const qf=document.getElementById('quick-find-bar');
+    if(qf){if(qf._closeBar)qf._closeBar();else qf.remove();e.preventDefault();e.stopImmediatePropagation();return;}
+    const ov=document.querySelector('.modal-overlay');
+    if(ov){
+      if(ov.querySelector('#conf-top-name')&&typeof _cancelConfDialog==='function')_cancelConfDialog(ov);
+      else ov.remove();
+      e.preventDefault();e.stopImmediatePropagation();return;
+    }
+    if(window._pendingBus||connDrag||busDrag){
+      window._pendingBus=null;
+      if(connDrag&&connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;
+      if(busDrag&&busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;
+      renderAllConnections();toast('Cancelled','info');
+      e.preventDefault();e.stopImmediatePropagation();return;
+    }
+    if(_isTypingTarget(e.target))return;
+    if(typeof isReadOnlyView==='function'&&isReadOnlyView()){
+      e.preventDefault();e.stopImmediatePropagation();exitWrapDrillDown();return;
+    }
+    selectedConnId=null;if(typeof clearAllWaypoints==='function')clearAllWaypoints();
+    renderAllConnections();toast('Cancelled','info');
+  },true);
+}
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){
-    if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
-    window._pendingBus=null;if(connDrag&&connDrag.tempLine)connDrag.tempLine.remove();connDrag=null;if(busDrag&&busDrag.tempLine)busDrag.tempLine.remove();busDrag=null;selectedConnId=null;clearAllWaypoints();renderAllConnections();toast('Cancelled','info');
-    return;
-  }
+  if(e.key==='Escape')return;
   if(typeof isReadOnlyView==='function'&&isReadOnlyView()){
     const k=e.key.toLowerCase();
     if((e.key==='Delete'||e.key==='Backspace'||((e.ctrlKey||e.metaKey)&&(['d','z','y','g'].includes(k)||(k==='c'&&e.shiftKey))))&&!_isTypingTarget()){
@@ -32,7 +56,11 @@ document.addEventListener('keydown',e=>{
     else if(selectedId){
       const ids=[selectedId,...multiSelected];
       saveSnapshot();
-      for(const id of ids)deleteInstance(id,{skipSnapshot:true});
+      for(const id of ids)deleteInstance(id,{skipSnapshot:true,deferRender:true});
+      if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
+      if(typeof renderAllInstances==='function')renderAllInstances();
+      if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+      if(typeof updateProps==='function')updateProps();
     }
     else if(selectedWrapper){
       deleteWrapper(selectedWrapper);
@@ -60,6 +88,16 @@ document.addEventListener('keydown',e=>{
 // CONTEXT MENU
 // ============================================================
 let ctxMenu=null;
+function _positionContextMenu(menu,x,y){
+  if(!menu)return;
+  const vw=typeof window!=='undefined'?window.innerWidth:1280;
+  const vh=typeof window!=='undefined'?window.innerHeight:800;
+  const r=menu.getBoundingClientRect();
+  const mw=r.width||180,mh=r.height||120;
+  const nx=Math.max(8,Math.min(x,vw-mw-8));
+  const ny=Math.max(8,Math.min(y,vh-mh-8));
+  menu.style.left=nx+'px';menu.style.top=ny+'px';
+}
 function showContextMenu(x,y,items){
   if(ctxMenu){ctxMenu.remove();ctxMenu=null;}
   const menu=document.createElement('div');
@@ -74,6 +112,7 @@ function showContextMenu(x,y,items){
     menu.appendChild(el);
   }
   document.body.appendChild(menu);
+  _positionContextMenu(menu,x,y);
   ctxMenu=menu;
   setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu){ctxMenu.remove();ctxMenu=null;}},{once:true}),10);
   return menu;
@@ -123,6 +162,7 @@ document.addEventListener('contextmenu',e=>{
             ctxMenu.remove();ctxMenu=null;
           });
           document.body.appendChild(ctxMenu);
+          _positionContextMenu(ctxMenu,e.clientX,e.clientY);
           setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu)ctxMenu.remove();ctxMenu=null;},{once:true}),10);
           return;
         }
@@ -152,6 +192,7 @@ document.addEventListener('contextmenu',e=>{
         ctxMenu.remove();ctxMenu=null;
       });
       document.body.appendChild(ctxMenu);
+      _positionContextMenu(ctxMenu,e.clientX,e.clientY);
       setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu){ctxMenu.remove();ctxMenu=null;}},{once:true}),10);
       return;
     }
@@ -195,6 +236,7 @@ document.addEventListener('contextmenu',e=>{
       ctxMenu.remove();ctxMenu=null;
     });
     document.body.appendChild(ctxMenu);
+    _positionContextMenu(ctxMenu,e.clientX,e.clientY);
     setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu)ctxMenu.remove();ctxMenu=null;},{once:true}),10);
     return;
   }
@@ -212,13 +254,12 @@ document.addEventListener('contextmenu',e=>{
     const act=ev.target.dataset.action;
     if(act==='dup')duplicateInstance(id);else if(act==='group'){selectedId=id;autoGroupSelected();}else if(act==='src'){const mod=parser.getModule(instances[id].moduleKey);if(mod)showModuleSource(mod);}else if(act==='del')deleteInstance(id);
     ctxMenu.remove();ctxMenu=null;
-  });document.body.appendChild(ctxMenu);
+  });document.body.appendChild(ctxMenu);_positionContextMenu(ctxMenu,e.clientX,e.clientY);
   setTimeout(()=>document.addEventListener('click',()=>{if(ctxMenu)ctxMenu.remove();ctxMenu=null;},{once:true}),10);
 });
 // ============================================================
 // RESIZE
 // ============================================================
-window.addEventListener('resize',()=>renderAllConnections());
 // ============================================================
 // MINIMAP
 // ============================================================
@@ -244,7 +285,16 @@ minimapToggle.addEventListener('click',(e)=>{
     const fb=document.getElementById('minimap-reopen');if(fb)fb.remove();
   }
 });
+let _minimapRaf=null;
 function renderMinimap(){
+  if(!minimapVisible)return;
+  if(_minimapRaf||typeof requestAnimationFrame!=='function'){
+    if(typeof requestAnimationFrame==='function')return;
+    _renderMinimapNow();return;
+  }
+  _minimapRaf=requestAnimationFrame(()=>{_minimapRaf=null;_renderMinimapNow();});
+}
+function _renderMinimapNow(){
   if(!minimapVisible)return;
   const ctx=minimapCanvas.getContext('2d');
   const mw=180,mh=120;
@@ -271,13 +321,19 @@ function renderMinimap(){
   for(const id of ids){
     if(_isHiddenInCollapsedWrap(id))continue;
     const inst=instances[id];
-    const dom=document.getElementById('inst-'+id);
-    if(dom){const r=dom.getBoundingClientRect();const w=r.width/zoom,h=r.height/zoom;
+    const cached=inst._portOffsets;
+    if(cached&&cached.w>0&&cached.h>0){
       minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
-      maxX=Math.max(maxX,inst.x+w);maxY=Math.max(maxY,inst.y+h);
+      maxX=Math.max(maxX,inst.x+cached.w);maxY=Math.max(maxY,inst.y+cached.h);
     }else{
-      minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
-      maxX=Math.max(maxX,inst.x+220);maxY=Math.max(maxY,inst.y+60);
+      const dom=document.getElementById('inst-'+id);
+      if(dom){const r=dom.getBoundingClientRect();const w=r.width/zoom,h=r.height/zoom;
+        minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
+        maxX=Math.max(maxX,inst.x+w);maxY=Math.max(maxY,inst.y+h);
+      }else{
+        minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
+        maxX=Math.max(maxX,inst.x+220);maxY=Math.max(maxY,inst.y+60);
+      }
     }
   }
   // Include wrappers in bounds
@@ -312,9 +368,10 @@ function renderMinimap(){
     if(_isHiddenInCollapsedWrap(id))continue;
     const inst=instances[id];
     const sx=offX+(inst.x-minX)*scale,sy=offY+(inst.y-minY)*scale;
-    const dom=document.getElementById('inst-'+id);
-    const w=(dom?dom.getBoundingClientRect().width/zoom:220)*scale;
-    const h=(dom?dom.getBoundingClientRect().height/zoom:40)*scale;
+    const cached=inst._portOffsets;
+    const rect=cached?.w&&cached?.h?null:document.getElementById('inst-'+id)?.getBoundingClientRect();
+    const w=(cached?.w||(rect?rect.width/zoom:220))*scale;
+    const h=(cached?.h||(rect?rect.height/zoom:60))*scale;
     ctx.fillStyle=id===selectedId?'rgba(97,175,239,.6)':'rgba(171,178,191,.25)';
     ctx.fillRect(sx,sy,Math.max(w,3),Math.max(h,2));
   }
@@ -326,19 +383,19 @@ function renderMinimap(){
   ctx.setLineDash([]);ctx.strokeStyle='rgba(97,175,239,.8)';ctx.lineWidth=1.5;
   ctx.strokeRect(rx,ry,vpW*scale,vpH*scale);
 }
-// Minimap click to navigate
-minimap.addEventListener('mousedown',e=>{
-  e.stopPropagation();
+// Minimap click & drag to navigate
+let _minimapDragging=false;
+function _panMinimapToEvent(e){
   if(!minimapVisible||(Object.keys(instances).length===0&&wrappers.length===0))return;
   const rect=minimap.getBoundingClientRect();
   const mx=(e.clientX-rect.left)/rect.width*180,yx=(e.clientY-rect.top)/rect.height*120;
-  // Calculate world position from minimap coords (inverse of renderMinimap)
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   for(const id of Object.keys(instances)){
     if(typeof _getOuterCollapsedWrapper==='function'&&_getOuterCollapsedWrapper(id))continue;
-    const inst=instances[id];const dom=document.getElementById('inst-'+id);
-    const w=(dom?dom.getBoundingClientRect().width/zoom:220);
-    const h=(dom?dom.getBoundingClientRect().height/zoom:40);
+    const inst=instances[id];const cached=inst._portOffsets;
+    const dom=(!cached||!cached.w)?document.getElementById('inst-'+id):null;
+    const w=cached?.w||(dom?dom.getBoundingClientRect().width/zoom:220);
+    const h=cached?.h||(dom?dom.getBoundingClientRect().height/zoom:40);
     minX=Math.min(minX,inst.x);minY=Math.min(minY,inst.y);
     maxX=Math.max(maxX,inst.x+w);maxY=Math.max(maxY,inst.y+h);
   }
@@ -360,12 +417,74 @@ minimap.addEventListener('mousedown',e=>{
   const scale=Math.min(180/worldW,120/worldH);
   const offX=(180-worldW*scale)/2,offY=(120-worldH*scale)/2;
   const wx=(mx-offX)/scale+minX,wy=(yx-offY)/scale+minY;
-  // Pan to center viewport on that point
   const wrapRect=canvasWrap.getBoundingClientRect();
   panX=-(wx*zoom-wrapRect.width/2);
   panY=-(wy*zoom-wrapRect.height/2);
   applyTransform();renderMinimap();
+}
+minimap.addEventListener('mousedown',e=>{
+  if(e.target===minimapToggle)return;
+  e.stopPropagation();
+  _minimapDragging=true;
+  _panMinimapToEvent(e);
 });
+document.addEventListener('mousemove',e=>{
+  if(_minimapDragging)_panMinimapToEvent(e);
+});
+document.addEventListener('mouseup',()=>{_minimapDragging=false;});
+
+// Sidebar resize & collapse (persisted to mica_conf)
+let confLeftWidth=260,confRightWidth=280,confLeftCollapsed=false,confRightCollapsed=false;
+try{
+  const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
+  if(typeof s.leftWidth==='number')confLeftWidth=Math.max(180,Math.min(480,s.leftWidth));
+  if(typeof s.rightWidth==='number')confRightWidth=Math.max(180,Math.min(480,s.rightWidth));
+  if(typeof s.leftCollapsed==='boolean')confLeftCollapsed=s.leftCollapsed;
+  if(typeof s.rightCollapsed==='boolean')confRightCollapsed=s.rightCollapsed;
+}catch(_){}
+function _applySidebarLayout(){
+  const lp=document.getElementById('left-panel'),rp=document.getElementById('right-panel');
+  if(lp){lp.style.width=confLeftWidth+'px';lp.classList.toggle('collapsed',confLeftCollapsed);}
+  if(rp){rp.style.width=confRightWidth+'px';rp.classList.toggle('collapsed',confRightCollapsed);}
+  document.getElementById('right-resizer')?.classList.toggle('collapsed-sidebar',!!confRightCollapsed);
+}
+function toggleSidebar(side){
+  if(side==='left')confLeftCollapsed=!confLeftCollapsed;
+  else confRightCollapsed=!confRightCollapsed;
+  _applySidebarLayout();_saveConf();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+}
+(function initSidebarResizers(){
+  _applySidebarLayout();
+  let sideDrag=null,startX=0,startW=0,lastExpandTs=0;
+  document.getElementById('left-resizer')?.addEventListener('mousedown',e=>{
+    if(confLeftCollapsed){lastExpandTs=Date.now();toggleSidebar('left');e.preventDefault();return;}
+    sideDrag='left';startX=e.clientX;startW=confLeftWidth;e.preventDefault();
+  });
+  document.getElementById('right-resizer')?.addEventListener('mousedown',e=>{
+    if(confRightCollapsed){lastExpandTs=Date.now();toggleSidebar('right');e.preventDefault();return;}
+    sideDrag='right';startX=e.clientX;startW=confRightWidth;e.preventDefault();
+  });
+  document.getElementById('left-resizer')?.addEventListener('dblclick',()=>{
+    if(Date.now()-lastExpandTs<400)return;
+    toggleSidebar('left');
+  });
+  document.getElementById('right-resizer')?.addEventListener('dblclick',()=>{
+    if(Date.now()-lastExpandTs<400)return;
+    toggleSidebar('right');
+  });
+  document.addEventListener('mousemove',e=>{
+    if(!sideDrag)return;
+    if(sideDrag==='left')confLeftWidth=Math.max(180,Math.min(480,startW+(e.clientX-startX)));
+    else confRightWidth=Math.max(180,Math.min(480,startW-(e.clientX-startX)));
+    _applySidebarLayout();
+  });
+  document.addEventListener('mouseup',()=>{
+    if(!sideDrag)return;
+    sideDrag=null;_saveConf();
+    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  });
+})();
 // Update minimap on render
 let _scanErrorTimer=null;
 function _scheduleScanErrors(){
@@ -374,24 +493,12 @@ function _scheduleScanErrors(){
     if(document.getElementById('bottom-errors').style.display!=='none')scanErrors();
   },200);
 }
-const _origRenderAllInstances=renderAllInstances;
-renderAllInstances=function(){
-  _origRenderAllInstances();
-  renderMinimap();
-  if(document.getElementById('bottom-outline').style.display!=='none')renderOutline();
-  if(document.getElementById('bottom-topports')?.style.display!=='none'&&typeof renderTopPorts==='function')renderTopPorts();
-  _scheduleScanErrors();
-};
-const _origRenderAllConnections=renderAllConnections;
-renderAllConnections=function(){
-  _origRenderAllConnections();
-  renderMinimap();
-  _scheduleScanErrors();
-};
-const _origRenderWrappers=renderWrappers;
-renderWrappers=function(){
-  _origRenderWrappers();
-  renderMinimap();
+// [v3.7.2 Phase 2.1] _notifyCanvasDirty replaces renderAllInstances/renderAllConnections/renderWrappers monkey-patching
+window._onCanvasDirty=function(opts={}){
+  if(opts.minimap!==false&&typeof renderMinimap==='function')renderMinimap();
+  if(opts.outline&&document.getElementById('bottom-outline')?.style.display!=='none'&&typeof renderOutline==='function')renderOutline();
+  if(opts.topports&&document.getElementById('bottom-topports')?.style.display!=='none'&&typeof renderTopPorts==='function')renderTopPorts();
+  if(opts.errors!==false)_scheduleScanErrors();
 };
 // ============================================================
 // CONFIGURATION
@@ -433,12 +540,28 @@ function _formatTopParamsText(list){
 }
 // [v3.1 2.1] CSV/TSV Batch Wiring Table Import & Export
 function parseNetlistCsv(text){
+  const _parseCsvRow=(line,delim)=>{
+    const out=[];let cur='',inQ=false;
+    for(let i=0;i<line.length;i++){
+      const ch=line[i];
+      if(inQ){
+        if(ch==='"'){if(line[i+1]==='"'){cur+='"';i++;}else inQ=false;}
+        else cur+=ch;
+      }else{
+        if(ch==='"')inQ=true;
+        else if(ch===delim){out.push(cur.trim());cur='';}
+        else cur+=ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
   const lines=String(text||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')&&!l.startsWith('//'));
   if(!lines.length)return {valid:[],invalid:[]};
   const delim=lines[0].includes('\t')?'\t':',';
   let startIdx=0;
   let cols=['srcInst','srcPort','srcSlice','dstInst','dstPort','dstSlice','invert','netName'];
-  const firstCells=lines[0].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
+  const firstCells=_parseCsvRow(lines[0],delim);
   if(/^src_?inst$/i.test(firstCells[0])||/^source$/i.test(firstCells[0])){
     startIdx=1;
     const normMap={source:'srcInst',srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
@@ -452,16 +575,18 @@ function parseNetlistCsv(text){
   const _validSl=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
   const valid=[],invalid=[];
   for(let i=startIdx;i<lines.length;i++){
-    const cells=lines[i].split(delim).map(s=>s.trim().replace(/^"|"$/g,''));
+    const cells=_parseCsvRow(lines[i],delim);
     const row={lineNo:i+1};
     cols.forEach((k,idx)=>{row[k]=cells[idx]||'';});
     const reasons=[];
     const sInst=byName.get(row.srcInst);
     const dInst=byName.get(row.dstInst);
+    const sPort=sInst?.getPort(row.srcPort);
+    const dPort=dInst?.getPort(row.dstPort);
     if(!sInst)reasons.push(`Unknown srcInst "${row.srcInst}"`);
-    else if(!sInst.getPort(row.srcPort))reasons.push(`Unknown srcPort "${row.srcPort}"`);
+    else if(!sPort)reasons.push(`Unknown srcPort "${row.srcPort}"`);
     if(!dInst)reasons.push(`Unknown dstInst "${row.dstInst}"`);
-    else if(!dInst.getPort(row.dstPort))reasons.push(`Unknown dstPort "${row.dstPort}"`);
+    else if(!dPort)reasons.push(`Unknown dstPort "${row.dstPort}"`);
     if(row.srcSlice&&!_validSl(row.srcSlice))reasons.push(`Invalid srcSlice "${row.srcSlice}"`);
     if(row.dstSlice&&!_validSl(row.dstSlice))reasons.push(`Invalid dstSlice "${row.dstSlice}"`);
     const invVal=/^(1|true|yes|~)$/i.test(row.invert||'');
@@ -469,11 +594,15 @@ function parseNetlistCsv(text){
       invalid.push({...row,reason:reasons.join('; ')});
     }else{
       if(sInst.id===dInst.id&&row.srcPort===row.dstPort&&(row.srcSlice||null)===(row.dstSlice||null)){invalid.push({lineNo:row.lineNo,raw:row.raw,reason:'Cannot connect a port to itself'});continue;}
+      const warns=[];
+      if((sPort.direction==='interface')!==(dPort.direction==='interface'))warns.push('interface↔signal');
+      if(sPort.direction==='output'&&dPort.direction==='output')warns.push('output→output');
       valid.push({
         lineNo:row.lineNo,
         srcInstId:sInst.id,srcInstName:sInst.instanceName,srcPort:row.srcPort,srcSlice:row.srcSlice||null,
         dstInstId:dInst.id,dstInstName:dInst.instanceName,dstPort:row.dstPort,dstSlice:row.dstSlice||null,
         invert:invVal,netName:row.netName||null,
+        warn:warns.join(', ')||null,
       });
     }
   }
@@ -484,12 +613,16 @@ function applyNetlistCsv(text){
   const {valid,invalid}=parseNetlistCsv(text);
   if(valid.length===0)return {applied:0,skipped:invalid.length};
   saveSnapshot();
-  let applied=0;
+  const beforeLen=connections.length;
   for(const r of valid){
     addConnection(r.srcInstId,r.srcPort,r.dstInstId,r.dstPort,{
       skipSnapshot:true,srcSlice:r.srcSlice,dstSlice:r.dstSlice,invert:r.invert,netName:r.netName,
     });
-    applied++;
+  }
+  const applied=Math.max(0,connections.length-beforeLen);
+  if(applied===0){
+    if(typeof undoStack!=='undefined'&&undoStack.length>0){undoStack.pop();if(typeof updateUndoButtons==='function')updateUndoButtons();}
+    return {applied:0,skipped:invalid.length};
   }
   if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(typeof renderAllInstances==='function')renderAllInstances();
@@ -544,7 +677,7 @@ function openCsvNetlistModal(){
     const {valid,invalid}=parseNetlistCsv(ta.value);
     sumEl.innerHTML=`<span style="color:var(--success)">✅ Valid: ${valid.length}</span> &nbsp;|&nbsp; <span style="color:${invalid.length?'var(--danger)':'#888'}">⚠ Skipped (errors): ${invalid.length}</span>`;
     const rows=[
-      ...valid.slice(0,50).map(r=>`<tr><td style="color:var(--success)">OK</td><td>${escHtml(r.srcInstName)}.${escHtml(r.srcPort)}${escHtml(r.srcSlice||'')}</td><td>${escHtml(r.dstInstName)}.${escHtml(r.dstPort)}${escHtml(r.dstSlice||'')}</td><td>${r.invert?'~':''} ${escHtml(r.netName||'')}</td></tr>`),
+      ...valid.slice(0,50).map(r=>`<tr><td style="color:${r.warn?'var(--warning)':'var(--success)'}">${r.warn?'⚠ '+escHtml(r.warn):'OK'}</td><td>${escHtml(r.srcInstName)}.${escHtml(r.srcPort)}${escHtml(r.srcSlice||'')}</td><td>${escHtml(r.dstInstName)}.${escHtml(r.dstPort)}${escHtml(r.dstSlice||'')}</td><td>${r.invert?'~':''} ${escHtml(r.netName||'')}</td></tr>`),
       ...invalid.slice(0,50).map(r=>`<tr style="background:rgba(224,108,117,.14)"><td style="color:var(--danger)">ERR L${r.lineNo}</td><td colspan="3" style="color:var(--danger)">${escHtml(r.reason)}</td></tr>`),
     ].join('');
     tblEl.innerHTML=rows?`<table class="mica-table"><thead><tr><th>Status</th><th>Source</th><th>Destination</th><th>Opt</th></tr></thead><tbody>${rows}</tbody></table>`:'<div style="padding:10px;color:#888;font-size:10px;text-align:center">Paste CSV/TSV rows above to preview</div>';
@@ -592,6 +725,9 @@ function openQuickFind(){
   let curIdx=0,curItems=[];
   const allItems=[];
   for(const [id,inst] of Object.entries(instances)){
+    if((inst.ports||[]).length===0){
+      allItems.push({kind:'Inst',label:inst.instanceName,sub:inst.moduleName,instId:id});
+    }
     for(const p of inst.ports){
       allItems.push({kind:'Port',label:`${inst.instanceName}.${p.name}`,sub:p.width||p.direction,instId:id,portName:p.name});
       const t=inst._ties?.[p.name]||'';
@@ -612,7 +748,11 @@ function openQuickFind(){
       allItems.push({kind:'Net',label:c.netName,sub:`${si?.instanceName||'?'}.${c.srcPort}→${di?.instanceName||'?'}.${c.dstPort}`,connId:c.id});
     }
   }
+  for(const w of (wrappers||[])){
+    allItems.push({kind:'Wrap',label:w.instanceName,sub:w.name,wrapperId:w.id});
+  }
   const closeBar=()=>{bar.remove();document.removeEventListener('mousedown',onOutside);};
+  bar._closeBar=closeBar;
   const onOutside=ev=>{if(!bar.contains(ev.target))closeBar();};
   bar.querySelector('#quick-find-close')?.addEventListener('click',closeBar);
   setTimeout(()=>document.addEventListener('mousedown',onOutside),0);
@@ -620,10 +760,25 @@ function openQuickFind(){
     if(!item)return;
     closeBar();
     if(item.connId){selectConnection(item.connId,false);}
-    else if(item.instId){
+    else if(item.wrapperId){
+      const w=wrappers.find(x=>x.id===item.wrapperId);
+      if(w){
+        selectedWrapper=w;selectedId=null;selectedConnId=null;multiSelected.clear();
+        document.querySelectorAll('.instance').forEach(d=>d.classList.remove('selected','multi-selected'));
+        if(typeof liftSelectedInstance==='function')liftSelectedInstance(null);
+        if(typeof renderWrappers==='function')renderWrappers();
+        if(typeof canvasWrap!=='undefined'&&canvasWrap){
+          const cw=canvasWrap.clientWidth||800,ch=canvasWrap.clientHeight||600;
+          panX=cw/2-(w.x+(w.w||260)/2)*zoom;panY=ch/2-(w.y+(w.h||160)/2)*zoom;
+          if(typeof applyTransform==='function')applyTransform();
+        }
+        if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+        updateProps();
+      }
+    }else if(item.instId){
       selectInstanceQuiet(item.instId);
       centerOnInstance(item.instId);
-      flashPort(item.instId,item.portName);
+      if(item.portName)flashPort(item.instId,item.portName);
       updateProps();
     }
   };
@@ -640,8 +795,7 @@ function openQuickFind(){
   };
   inp.addEventListener('input',()=>{curIdx=0;render();});
   inp.addEventListener('keydown',ev=>{
-    if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();closeBar();}
-    else if(ev.key==='ArrowDown'){ev.preventDefault();curIdx=Math.min(curItems.length-1,curIdx+1);render();}
+    if(ev.key==='ArrowDown'){ev.preventDefault();curIdx=Math.min(curItems.length-1,curIdx+1);render();}
     else if(ev.key==='ArrowUp'){ev.preventDefault();curIdx=Math.max(0,curIdx-1);render();}
     else if(ev.key==='Enter'){ev.preventDefault();jump(curItems[curIdx]);}
   });
@@ -683,8 +837,8 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
-  localStorage.setItem('mica_conf',JSON.stringify(o));
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  try{localStorage.setItem('mica_conf',JSON.stringify(o));}catch(_){}
 }
 function toggleConfGrid(v){
   confShowGrid=v;
@@ -769,23 +923,30 @@ function _commitConfDialog(btn){
   const before=ov._confInitial||{};
   const top=document.getElementById('conf-top-name'),proto=document.getElementById('conf-custom-proto'),defs=document.getElementById('conf-defines'),topP=document.getElementById('conf-top-params');
   const nextTopName=top?(top.value.trim()||'soc_top'):confTopName;
+  if(top&&typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(nextTopName)){
+    if(typeof toast==='function')toast(`Invalid SV top module name: "${nextTopName}"`,'error');
+    return;
+  }
   const nextProto=proto?proto.value:confCustomProto;
   const nextDefines=defs?defs.value:confDefines;
   const nextTopParams=topP?_parseTopParamsText(topP.value):confTopParams;
   const definesChanged=before.confDefines!==nextDefines&&Object.keys(parser.sourceFiles).length>0;
   const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
-  const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines:nextDefines};
+  const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines:nextDefines,confUnconnInput,confExportPortOrder};
   const undoWorthy=definesChanged||before.confTopName!==nextTopName||before.confCustomProto!==nextProto
+    ||before.confUnconnInput!==confUnconnInput||before.confExportPortOrder!==confExportPortOrder
     ||JSON.stringify(before.confTopParams||[])!==JSON.stringify(nextTopParams||[])
     ||groupingKeys.some(k=>before[k]!==nextConfVals[k]);
   if(undoWorthy&&typeof saveSnapshot==='function'){
-    const prevTop=confTopName,prevProto=confCustomProto,prevDef=confDefines,prevTopP=confTopParams;
+    const prevTop=confTopName,prevProto=confCustomProto,prevDef=confDefines,prevTopP=confTopParams,prevUnc=confUnconnInput,prevOrd=confExportPortOrder;
     confTopName=before.confTopName||prevTop;
     confCustomProto=before.confCustomProto!==undefined?before.confCustomProto:prevProto;
     confDefines=before.confDefines!==undefined?before.confDefines:prevDef;
     confTopParams=Array.isArray(before.confTopParams)?JSON.parse(JSON.stringify(before.confTopParams)):prevTopP;
+    confUnconnInput=before.confUnconnInput||prevUnc;
+    confExportPortOrder=before.confExportPortOrder||prevOrd;
     saveSnapshot({includeParser:definesChanged});
-    confTopName=prevTop;confCustomProto=prevProto;confDefines=prevDef;confTopParams=prevTopP;
+    confTopName=prevTop;confCustomProto=prevProto;confDefines=prevDef;confTopParams=prevTopP;confUnconnInput=prevUnc;confExportPortOrder=prevOrd;
   }
   confTopName=nextTopName;
   confCustomProto=nextProto;
@@ -972,7 +1133,11 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
     if(!toolbar)return;
     // Temporarily restore full content to measure true scrollWidth
     if(brandSub)brandSub.forEach(s=>s.style.display='');
-    btns.forEach(b=>{if(b.dataset.full){b.textContent=b.dataset.full;delete b.dataset.full;}});
+    btns.forEach(b=>{
+      const lbl=b.querySelector('.tb-label');
+      if(lbl){lbl.style.display='';return;}
+      if(b.dataset.full){b.textContent=b.dataset.full;delete b.dataset.full;}
+    });
     const tw=toolbar.scrollWidth,aw=toolbar.clientWidth;
     if(tw<=aw)return; // fits, no compact needed
     // Level 1: hide brand subtitle
@@ -980,10 +1145,14 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
     if(toolbar.scrollWidth<=aw)return; // fits after hiding subtitle
     // Level 2: icon-only buttons
     btns.forEach(b=>{
+      if(b.id==='btn-zoom-pct')return;
+      const lbl=b.querySelector('.tb-label');
+      if(lbl){lbl.style.display='none';return;}
       if(!b.dataset.full)b.dataset.full=b.textContent;
-      const icon=b.textContent.match(/^[\u{1F000}-\u{1FAFF}\u{2600}-\u{27FF}🔀🧲🪨🔎]/u);
+      const icon=b.textContent.match(/^[\u{1F000}-\u{1FAFF}\u{2600}-\u{27FF}🔀🧲🪨🔎↩↪]/u);
       b.textContent=icon?icon[0]:b.dataset.full.slice(0,2);
     });
   }
   adjust();window.addEventListener('resize',adjust);
+  window.addEventListener('resize',()=>{if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();});
 })();

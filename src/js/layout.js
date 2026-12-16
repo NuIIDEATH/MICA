@@ -665,7 +665,6 @@ function autoLayoutCanvas(opts={}){
     if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
     if(typeof renderAllInstances==='function')renderAllInstances();
     if(typeof renderWrappers==='function')renderWrappers();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
     if(typeof toast==='function')toast(`Re-laid out ${selVisible.length} selected instance(s)`,'success');
     return;
   }
@@ -707,7 +706,6 @@ function autoLayoutCanvas(opts={}){
   if(typeof resizeCanvasExtent==='function')resizeCanvasExtent();
   if(typeof renderAllInstances==='function')renderAllInstances();
   if(typeof renderWrappers==='function')renderWrappers();
-  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
   if(typeof _fitView==='function'&&typeof canvasWrap!=='undefined')_fitView();
   if(typeof toast==='function')toast('Layout complete','success');
 }

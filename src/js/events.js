@@ -27,7 +27,6 @@ document.getElementById('btn-toggle-all-groups').addEventListener('click',()=>{
   const btn=document.getElementById('btn-toggle-all-groups');
   const label=anyExpanded?'📖 Expand':'📘 Collapse';
   btn.textContent=label;btn.dataset.full=label;
-  window.dispatchEvent(new Event('resize'));
   renderAllInstances();updateProps();
   toast(`All groups ${anyExpanded?'collapsed':'expanded'}`,'info');
 });

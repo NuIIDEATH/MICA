@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// MICA v3.7.1 Pure Node.js Headless Kernel (Zero Browser / Zero Playwright Dependency)
+// MICA v3.7.2 Pure Node.js Headless Kernel (Zero Browser / Zero Playwright Dependency)
 // Loads core MICA engine scripts into an isolated node:vm context and exposes the MICA API.
 
 import fs from 'node:fs/promises';
@@ -97,13 +97,6 @@ export async function createMicaKernel(opts = {}) {
     confTopParams: [],
     minimapVisible: false,
     bottomVisible: false,
-    connIdCounter: 0,
-    instHueCounter: 0,
-    undoStack: [],
-    redoStack: [],
-    MAX_UNDO: 50,
-    waypoints: [],
-    clearAllWaypoints: () => { sandbox.waypoints.length = 0; },
     applyTransform: () => {},
     renderMinimap: () => {},
     resizeCanvasExtent: () => {},
@@ -171,8 +164,7 @@ export async function createMicaKernel(opts = {}) {
     MICA: ctx.MICA,
     context: ctx,
     setDefinesSilent(merged) {
-      ctx.__micaPendingDefines = String(merged || '');
-      vm.runInContext(`confDefines = __micaPendingDefines; parser.setDefines?.(confDefines); delete globalThis.__micaPendingDefines;`, ctx);
+      ctx.MICA.setDefines(String(merged || ''));
     },
     call(method, args = {}) {
       const m = ctx.MICA;

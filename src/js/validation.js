@@ -1,15 +1,45 @@
 // ============================================================
 // ERROR SCANNER
 // ============================================================
-function collectErrors(){
+function _findUnexpandedMacros(expr,evalParams={},depth=0,visited=new Set()){
+  if(!expr||depth>6)return [];
+  const s=String(expr);
+  const out=new Set();
+  const re=/`([A-Za-z_]\w*)/g;
+  let m;
+  while((m=re.exec(s))!==null){
+    const nm=m[1];
+    if(typeof _PREPROC_DIRS!=='undefined'&&_PREPROC_DIRS.has(nm))continue;
+    if(typeof parser!=='undefined'&&typeof parser._hasDef==='function'&&parser._hasDef(nm))continue;
+    out.add(nm);
+  }
+  if(evalParams&&typeof evalParams==='object'){
+    const idRe=/(?<!`)\b([A-Za-z_]\w*)\b/g;
+    while((m=idRe.exec(s))!==null){
+      const id=m[1];
+      if(!Object.prototype.hasOwnProperty.call(evalParams,id)||visited.has(id))continue;
+      const v=evalParams[id];
+      if(v!=null&&typeof v!=='number'){
+        const nextVisited=new Set(visited);
+        nextVisited.add(id);
+        for(const sub of _findUnexpandedMacros(String(v),evalParams,depth+1,nextVisited))out.add(sub);
+      }
+    }
+  }
+  return [...out];
+}
+function collectErrors(topName=confTopName){
   const errors=[];
   // 1. Instance name conflicts (including wrappers)
   const nameMap={};
+  const _idOk=s=>typeof _SV_ID_RE==='undefined'||_SV_ID_RE.test(String(s||''));
   for(const [id,inst] of Object.entries(instances)){
+    if(!_idOk(inst.instanceName))errors.push({type:'name',msg:`Invalid SV identifier for instance: "${inst.instanceName}"`,ids:[id],instId:id});
     if(!nameMap[inst.instanceName])nameMap[inst.instanceName]=[];
     nameMap[inst.instanceName].push(id);
   }
   for(const w of wrappers){
+    if(!_idOk(w.instanceName))errors.push({type:'name',msg:`Invalid SV identifier for wrapper instance: "${w.instanceName}"`,ids:['wrap:'+w.id]});
     if(!nameMap[w.instanceName])nameMap[w.instanceName]=[];
     nameMap[w.instanceName].push('wrap:'+w.id);
   }
@@ -41,7 +71,44 @@ function collectErrors(){
     }
   }
   for(const d of modDefs){
-    if(d.name===confTopName)errors.push({type:'module',msg:`Module name "${d.name}" conflicts with top module`,ids:[d.ref]});
+    if(!_idOk(d.name))errors.push({type:'module',msg:`Invalid SV identifier for module: "${d.name}"`,ids:[d.ref]});
+    if(d.name===topName)errors.push({type:'module',msg:`Module name "${d.name}" conflicts with top module`,ids:[d.ref]});
+  }
+  const seenDefs=new Set();
+  const checkParams=(scope,params)=>{
+    const seen=new Set();
+    for(const p of params||[]){
+      if(seen.has(p.name))errors.push({type:'module',msg:'Duplicate parameter '+p.name+' in '+scope});
+      seen.add(p.name);
+    }
+  };
+  if(typeof confTopParams!=='undefined')checkParams(topName,confTopParams);
+  for(const w of wrappers)checkParams(w.name,w.params);
+  for(const inst of Object.values(instances)){
+    if(seenDefs.has(inst.moduleKey))continue;
+    seenDefs.add(inst.moduleKey);
+    const md=parser.getModule(inst.moduleKey);
+    if(!md)errors.push({type:'module',msg:'Missing module definition: '+inst.moduleKey,instId:inst.id});
+    else if(inst.moduleKey.startsWith('__user__::'))checkParams(md.name,md.params);
+  }
+  const loaded=parser.getModules();
+  const conflicts=loaded.filter(m=>m.name===topName&&!m.key.startsWith('__user__::'));
+  if(conflicts.length){
+    // An unused library file may contain a previous version of the intended top.
+    const byName=new Map(loaded.map(m=>[m.name,m]));
+    const files=new Set();
+    const reachable=new Set([...seenDefs].map(key=>parser.getModule(key)).filter(Boolean));
+    for(const md of reachable){
+      if(md.filename)files.add(md.filename);
+      for(const name of md.subModules||[])if(byName.has(name))reachable.add(byName.get(name));
+      for(const p of md.ports||[])if(p.ifType&&byName.has(p.ifType))reachable.add(byName.get(p.ifType));
+    }
+    if(conflicts.some(m=>reachable.has(m)||files.has(m.filename))){
+      errors.push({type:'module',msg:'Top name conflicts with required module: '+topName});
+    }
+  }
+  if(topName&&!_idOk(topName)){
+    errors.push({type:'topname',msg:`Invalid SV identifier for top module: "${topName}"`});
   }
   // 2. [mica4 A1] Top name conflicts — shared inputs (or shared inouts) are allowed; multiple outputs or output+input conflict
   const topNames={};
@@ -153,6 +220,8 @@ function collectErrors(){
     }
     const allDims=[...unpacked,...packed];
     let hasStructBitDim=false;
+    let hasBuiltinIntDim=false;
+    const intB=typeof _builtinTypeBits==='function'?_builtinTypeBits(port?.type):null;
     if(port?.type&&typeof parser!=='undefined'&&typeof parser.getStruct==='function'){
       const st=parser.getStruct(port.type);
       if(st&&typeof st.totalBits==='number'&&st.totalBits>0){
@@ -160,26 +229,41 @@ function collectErrors(){
         hasStructBitDim=true;
       }
     }
+    if(!hasStructBitDim&&intB&&intB>0){
+      allDims.push({lo:0,hi:intB-1,bits:intB,isBuiltinIntDim:true});
+      hasBuiltinIntDim=true;
+    }
     if((allDims.length>0&&segs.length>allDims.length)||(allDims.length===0&&segs.length>1))return {valid:false};
     const dimRanges=[];
     let si=0;
     const remDims=[];
     let hasUnresolvedDim=false;
     let structDimConsumed=false;
+    let builtinIntConsumed=false;
     for(let di=0;di<allDims.length;di++){
       const dim=allDims[di];
       if(si<segs.length){
         const seg=segs[si++];
         const parts=typeof _splitTopColon==='function'?_splitTopColon(seg):null;
         const a=_resolveExpr(parts?parts[0]:seg,params),b=parts?_resolveExpr(parts[1],params):a;
-        if(a===null||b===null)return {valid:false};
+        if(a===null||b===null){
+          const macs=[
+            ..._findUnexpandedMacros(seg,params),
+            ..._findUnexpandedMacros(port?.width,params),
+            ..._findUnexpandedMacros((port?.dimensions||[]).join(' '),params),
+          ];
+          if(macs.length>0)return {valid:true,outOfBounds:false,totalBits:null,dimRanges:[],unresolvedMacro:[...new Set(macs)]};
+          return {valid:false};
+        }
         const lo=Math.min(a,b),hi=Math.max(a,b),bits=hi-lo+1;
         if(lo<0||(dim&&(lo<dim.lo||hi>dim.hi)))return {valid:true,outOfBounds:true,dimRanges};
         dimRanges.push({lo,hi,bits});
         if(dim?.isStructBitDim)structDimConsumed=true;
+        if(dim?.isBuiltinIntDim)builtinIntConsumed=true;
         if(parts)remDims.push(bits); // range slice preserves dimension with new size
       }else if(dim){
         if(dim.isStructBitDim)structDimConsumed=true;
+        if(dim.isBuiltinIntDim)builtinIntConsumed=true;
         remDims.push(dim.bits);
       }else{
         hasUnresolvedDim=true;
@@ -197,6 +281,7 @@ function collectErrors(){
         else hasUnresolvedDim=true;
       }
     }
+    if(!hasStructBitDim&&!hasBuiltinIntDim&&!builtinIntConsumed&&intB&&intB>0)baseBits=intB;
     const totalBits=hasUnresolvedDim?null:remDims.reduce((acc,x)=>acc*x,baseBits);
     return {valid:true,outOfBounds:false,totalBits,dimRanges};
   }
@@ -328,16 +413,39 @@ function collectErrors(){
         errors.push({type:'width',msg:`Out-of-bounds dstSlice ${c.dstSlice} on ${di?.instanceName||'?'}.${c.dstPort} (${dp.width||fullDb+'b'})`,conn:c});
         continue;
       }
+      if(spMulti?.unresolvedMacro||dpMulti?.unresolvedMacro){
+        const macs=[...new Set([...(spMulti?.unresolvedMacro||[]),...(dpMulti?.unresolvedMacro||[])])];
+        errors.push({type:'macro-width',severity:'warning',undefinedMacros:macs,msg:`Unresolved width (external macro not loaded: ${macs.map(x=>'`'+x).join(', ')}): ${si?.instanceName||'?'}.${c.srcPort}${c.srcSlice||sp.width||''} ↔ ${di?.instanceName||'?'}.${c.dstPort}${c.dstSlice||dp.width||''} — load the macro header (.vh/.svh) or define it in Conf / +define+`,conn:c});
+        continue;
+      }
       if(sp.direction==='interface'||dp.direction==='interface')continue;
       const sb=spMulti?spMulti.totalBits:fullSb;
       const db=dpMulti?dpMulti.totalBits:fullDb;
       if(sb!=null&&db!=null&&sb!==db){
         errors.push({type:'width',msg:`Width mismatch: ${c.srcPort}${c.srcSlice||sp.width||''} (${sb}b) ↔ ${c.dstPort}${c.dstSlice||dp.width||''} (${db}b) (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
+      }else if(sb==null||db==null){
+        const macs=[...new Set([
+          ..._findUnexpandedMacros(sp.width,_epOf(si)),..._findUnexpandedMacros(c.srcSlice,_epOf(si)),
+          ..._findUnexpandedMacros((sp.dimensions||[]).join(' '),_epOf(si)),
+          ..._findUnexpandedMacros(dp.width,_epOf(di)),..._findUnexpandedMacros(c.dstSlice,_epOf(di)),
+          ..._findUnexpandedMacros((dp.dimensions||[]).join(' '),_epOf(di)),
+        ])];
+        if(macs.length>0){
+          errors.push({type:'macro-width',severity:'warning',undefinedMacros:macs,msg:`Unresolved width (external macro not loaded: ${macs.map(x=>'`'+x).join(', ')}): ${c.srcPort}${c.srcSlice||sp.width||''} ↔ ${c.dstPort}${c.dstSlice||dp.width||''} — load the macro header (.vh/.svh) or define it in Conf / +define+`,conn:c});
+        }else if((c.srcSlice||sp.width||'')!==(c.dstSlice||dp.width||'')){
+          errors.push({type:'width-unresolved',severity:'warning',msg:`Unresolved width: ${c.srcPort}${c.srcSlice||sp.width||''} ↔ ${c.dstPort}${c.dstSlice||dp.width||''} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c});
+        }
       }
       continue;
     }
     const sw=sp.width||'',dw=dp.width||'';
-    if(!sw&&!dw&&(!sp.dimensions||sp.dimensions.length===0)&&(!dp.dimensions||dp.dimensions.length===0))continue;
+    if(!sw&&!dw&&(!sp.dimensions||sp.dimensions.length===0)&&(!dp.dimensions||dp.dimensions.length===0)){
+      const sb=portWidthBits(sp,_epOf(si)),db=portWidthBits(dp,_epOf(di));
+      if(sb!=null&&db!=null&&sb!==db){
+        errors.push({type:'width',msg:`Width mismatch: ${c.srcPort} (${sb}b) ↔ ${c.dstPort} (${db}b) (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
+      }
+      continue;
+    }
     // [v3.7.1 micasoc2 P1-5] Compare unpacked and packed dimensions separately
     const _packedDims=port=>{
       const r=[];
@@ -345,13 +453,21 @@ function collectErrors(){
         const wBrs=typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width):[];
         for(const b of wBrs)r.push(b.inner.trim());
       }
+      if(port.type&&typeof _builtinTypeBits==='function'){
+        const intB=_builtinTypeBits(port.type);
+        if(intB&&intB>0)r.push(`${intB-1}:0`);
+        if(!intB&&typeof parser!=='undefined'&&typeof parser.getStruct==='function'){
+          const st=parser.getStruct(port.type);
+          if(st&&typeof st.totalBits==='number'&&st.totalBits>0)r.push(`${st.totalBits-1}:0`);
+        }
+      }
       return r;
     };
     const sUnpacked=[...(sp.dimensions||[])],dUnpacked=[...(dp.dimensions||[])];
     const sPacked=_packedDims(sp),dPacked=_packedDims(dp);
     let mismatch='';
     if(sUnpacked.length!==dUnpacked.length){
-      mismatch='unpacked';
+      mismatch='unpacked_count';
     }else{
       for(let i=0;i<sUnpacked.length;i++){
         const sb=_dimBits(sUnpacked[i],_epOf(si)),db=_dimBits(dUnpacked[i],_epOf(di));
@@ -364,8 +480,8 @@ function collectErrors(){
       for(let i=0;i<maxLen;i++){
         const sa=sPacked[i],da=dPacked[i];
         if(!sa&&!da)continue;
-        if(!sa){if(da){const db=_dimBits(da,_epOf(di));if(db!==null&&db!==1)mismatch='extra dim';}}
-        else if(!da){if(sa){const sb=_dimBits(sa,_epOf(si));if(sb!==null&&sb!==1)mismatch='extra dim';}}
+        if(!sa){if(da){const db=_dimBits(da,_epOf(di));if(db===null)mismatch='unresolved';else if(db!==1)mismatch='extra dim';}}
+        else if(!da){if(sa){const sb=_dimBits(sa,_epOf(si));if(sb===null)mismatch='unresolved';else if(sb!==1)mismatch='extra dim';}}
         else{
           const sb=_dimBits(sa,_epOf(si)),db=_dimBits(da,_epOf(di));
           if(sb===null||db===null){if(sa!==da)mismatch='unresolved';}else if(sb!==db)mismatch='width';
@@ -378,8 +494,20 @@ function collectErrors(){
       const sd=sp.dimensions?.length?sp.dimensions.map(x=>'['+x+']').join(''):'';
       const dd=dp.dimensions?.length?dp.dimensions.map(x=>'['+x+']').join(''):'';
       const sb=portWidthBits(sp,_epOf(si)),db=portWidthBits(dp,_epOf(di));
-      const label=mismatch==='unpacked'?'Unpacked dim mismatch':(mismatch==='extra dim'?'Dim count mismatch':'Width mismatch');
-      errors.push({type:'width',msg:`${label}: ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
+      if(mismatch==='unresolved'||(mismatch==='unpacked'&&(sb===null||db===null))){
+        const macs=[...new Set([
+          ..._findUnexpandedMacros(sw,_epOf(si)),..._findUnexpandedMacros((sp.dimensions||[]).join(' '),_epOf(si)),
+          ..._findUnexpandedMacros(dw,_epOf(di)),..._findUnexpandedMacros((dp.dimensions||[]).join(' '),_epOf(di)),
+        ])];
+        if(macs.length>0){
+          errors.push({type:'macro-width',severity:'warning',undefinedMacros:macs,msg:`Unresolved width (external macro not loaded: ${macs.map(x=>'`'+x).join(', ')}): ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c});
+        }else{
+          errors.push({type:'width-unresolved',severity:'warning',msg:`Unresolved width: ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c});
+        }
+      }else{
+        const label=(mismatch==='unpacked'||mismatch==='unpacked_count')?'Unpacked dim mismatch':(mismatch==='extra dim'?'Dim count mismatch':'Width mismatch');
+        errors.push({type:'width',msg:`${label}: ${c.srcPort}${sl}${sd} ↔ ${c.dstPort}${dl}${dd} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c,srcBits:sb,dstBits:db});
+      }
     }
   }
   // 3.5b [mica3 #6 + v3.6 P1-19] Validate _constSlices and _sliceTopTies syntax and bounds
@@ -392,7 +520,9 @@ function collectErrors(){
       for(const cs of list){
         if(!cs||!cs.slice)continue;
         const parsed=_parseMultiSlice(port,cs.slice,ep);
-        if(!parsed||!parsed.valid){
+        if(parsed?.unresolvedMacro){
+          errors.push({type:'macro-width',severity:'warning',undefinedMacros:parsed.unresolvedMacro,msg:`Macro-dependent constSlice "${cs.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
+        }else if(!parsed||!parsed.valid){
           errors.push({type:'width',msg:`Invalid constSlice "${cs.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
         }else if(parsed.outOfBounds){
           errors.push({type:'width',msg:`Out-of-bounds constSlice ${cs.slice} on ${inst.instanceName}.${pn} (${port.width||fullB+'b'})`,instId:iid,portName:pn});
@@ -406,7 +536,9 @@ function collectErrors(){
       for(const st of list){
         if(!st||!st.slice)continue;
         const parsed=_parseMultiSlice(port,st.slice,ep);
-        if(!parsed||!parsed.valid){
+        if(parsed?.unresolvedMacro){
+          errors.push({type:'macro-width',severity:'warning',undefinedMacros:parsed.unresolvedMacro,msg:`Macro-dependent sliceTopTie "${st.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
+        }else if(!parsed||!parsed.valid){
           errors.push({type:'width',msg:`Invalid sliceTopTie "${st.slice}" on ${inst.instanceName}.${pn}`,instId:iid,portName:pn});
         }else if(parsed.outOfBounds){
           errors.push({type:'width',msg:`Out-of-bounds sliceTopTie ${st.slice} on ${inst.instanceName}.${pn} (${port.width||fullB+'b'})`,instId:iid,portName:pn});
@@ -434,32 +566,23 @@ function collectErrors(){
     const sv=_resolveExpr(dim,params);
     return (sv!==null&&sv>=0)?sv:null;
   }
-  // 3.6 Type mismatch ([mica4 P1-18 + v3.7.1 P2-12 + micasoc2 P1-5] canonicalize struct pkg::name; packed struct bit-slices degrade to packed vector)
-  const _canonType=raw=>{
-    const nt=String(raw||'').replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
-    if(!nt)return '';
-    const st=typeof parser!=='undefined'&&typeof parser.getStruct==='function'?parser.getStruct(nt):null;
-    return st?(st.pkgName?`${st.pkgName}::${st.name}`:st.name):nt;
-  };
-  const _effType=(port,sliceStr)=>{
-    const nt=_canonType(port?.type);
-    if(!nt||!sliceStr)return nt;
-    if(typeof parser!=='undefined'&&typeof parser.getStruct==='function'&&parser.getStruct(port.type)){
-      const segs=typeof _extractTopBrackets==='function'?_extractTopBrackets(String(sliceStr)).length:0;
-      const wBrs=port?.width&&typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width).length:0;
-      const dimCnt=(port?.dimensions?.length||0)+wBrs;
-      if(segs>dimCnt)return '';
-    }
-    return nt;
-  };
+  // 3.6 Type mismatch (SSOT _effectiveSlicedType)
   for(const c of connections){
     const si=instances[c.srcInst],di=instances[c.dstInst];
     const sp=si?.getPort(c.srcPort),dp=di?.getPort(c.dstPort);
     if(!sp||!dp)continue;
-    const st=_effType(sp,c.srcSlice),dt=_effType(dp,c.dstSlice);
+    const st=_effectiveSlicedType(sp,c.srcSlice),dt=_effectiveSlicedType(dp,c.dstSlice);
     if(st!==dt){
       errors.push({type:'type',msg:`Type mismatch: ${c.srcPort} ${st||'wire'} ↔ ${c.dstPort} ${dt||'wire'} (${si?.instanceName||'?'}→${di?.instanceName||'?'})`,conn:c});
     }
+  }
+  // [v3.7.2 Phase 2.2] Pre-index connections by instId::portName for O(1) Check 4 & Check 5 lookups
+  const connsByInstPort=new Map();
+  for(const c of connections){
+    const ks=`${c.srcInst}::${c.srcPort}`;
+    let ls=connsByInstPort.get(ks);if(!ls){ls=[];connsByInstPort.set(ks,ls);}ls.push(c);
+    const kd=`${c.dstInst}::${c.dstPort}`;
+    if(kd!==ks){let ld=connsByInstPort.get(kd);if(!ld){ld=[];connsByInstPort.set(kd,ld);}ld.push(c);}
   }
   // 4. Interface instance connection count check ([mica4 P2-16] count non-monitor connections)
   for(const [id,inst] of Object.entries(instances)){
@@ -470,13 +593,13 @@ function collectErrors(){
     if(isIfInst&&ifPorts.length>0){
       let connCnt=0,nonMonCnt=0;
       for(const p of uniqueIf){
-        const pConns=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name));
+        const pConns=connsByInstPort.get(`${id}::${p.name}`)||[];
         connCnt+=pConns.length;
         if(!/monitor/i.test(p.ifModport||p.name||''))nonMonCnt+=pConns.length;
       }
       if(nonMonCnt!==2){
         const mpDetails=uniqueIf.map(p=>{
-          const cnt=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name)).length;
+          const cnt=(connsByInstPort.get(`${id}::${p.name}`)||[]).length;
           return p.name+(cnt>0?`(${cnt})`:'');
         }).join(', ');
         errors.push({type:'if-count',severity:'warning',msg:`Interface instance has ${connCnt} connected modport connection(s) [${mpDetails}]: ${inst.instanceName} (${inst.moduleName}); 1-to-N monitor fanout is allowed`,instId:id,portName:uniqueIf[0]?.name});
@@ -488,7 +611,7 @@ function collectErrors(){
     const conned=inst.getConnectedPorts();
     for(const p of inst.ports){
       if(p.direction==='interface'){
-        const relIf=connections.filter(c=>(c.srcInst===id&&c.srcPort===p.name)||(c.dstInst===id&&c.dstPort===p.name));
+        const relIf=connsByInstPort.get(`${id}::${p.name}`)||[];
         const cnt=relIf.length;
         const isIfInst=!!parser.modules[inst.moduleKey]?.isInterface;
         const tieStr=inst._ties[p.name]||'';
@@ -564,6 +687,26 @@ function collectErrors(){
       errors.push({type:'include',severity:'warning',msg:`Missing \`include file: "${inc}"`});
     }
   }
+  // 8.5 [v3.7.2 P1-8 + rc2] Unexpanded macro summary warning (aggregated per macro name)
+  {
+    const byMacro=new Map();
+    for(const [iid,inst] of Object.entries(instances)){
+      const ep=_epOf(inst);
+      for(const p of (inst.ports||[])){
+        const ms=[...new Set([..._findUnexpandedMacros(p.width,ep),..._findUnexpandedMacros((p.dimensions||[]).join(' '),ep)])];
+        for(const mn of ms){
+          let refs=byMacro.get(mn);
+          if(!refs){refs=[];byMacro.set(mn,refs);}
+          refs.push({instId:iid,portName:p.name,label:`${inst.instanceName}.${p.name}`});
+        }
+      }
+    }
+    for(const [mName,refs] of byMacro.entries()){
+      const preview=refs.slice(0,5).map(r=>r.label).join(', ');
+      const more=refs.length>5?` + ${refs.length-5} more`:'';
+      errors.push({type:'macro',severity:'warning',undefinedMacros:[mName],msg:`External macro "\`${mName}" is not loaded (referenced by ${preview}${more}) — load its .vh/.svh header or define in Conf → Defines / +define+`,refs});
+    }
+  }
   // 9. [v3.7 P0-01] Parser skipped-declaration warnings
   if(typeof parser!=='undefined'&&Array.isArray(parser.parseWarnings)){
     for(const pw of parser.parseWarnings){
@@ -576,6 +719,13 @@ function scanErrors(){
   const errors=collectErrors();
   if(typeof window!=='undefined')window._scanErrorList=errors;
   if(typeof document==='undefined')return errors;
+  const errTab=document.querySelector?.('#bottom-tabs .btab[data-tab="errors"]');
+  if(errTab){
+    const blockUnconn=typeof confUnconnInput!=='undefined'&&confUnconnInput==='block';
+    const blockCnt=errors.filter(e=>e&&e.severity!=='warning'&&e.type!=='unconn-out'&&(e.type==='unconn-if'||blockUnconn||e.type!=='unconn-in')).length;
+    errTab.textContent=blockCnt>0?`🛑 Errors (${blockCnt})`:'🛑 Errors';
+  }
+  if(typeof window!=='undefined')window._scanErrOverflow={};
   const el=document.getElementById('bottom-errors');
   if(!el)return errors;
   if(errors.length===0){el.innerHTML='<span class="no-content">✅ No errors detected.</span>';return errors;}
@@ -588,17 +738,22 @@ function scanErrors(){
     {type:'if-top',icon:'⚠',label:'Top-Level Interface Warnings'},
     {type:'multidrv',icon:'⛔',label:'Multi-Driver'},
     {type:'width',icon:'📏',label:'Width Mismatch'},
+    {type:'macro-width',icon:'📏',label:'Macro Width Warnings'},
+    {type:'width-unresolved',icon:'❓',label:'Unresolved Widths'},
     {type:'polarity',icon:'⚡',label:'Polarity Warnings'},
     {type:'type',icon:'🔤',label:'Type Mismatch'},
     {type:'unconn-out',icon:'🔼',label:'Unconnected Outputs'},
     {type:'unconn-in',icon:'🔽',label:'Unconnected Inputs'},
     {type:'unconn-if',icon:'🔌',label:'Unconnected Interfaces'},
     {type:'include',icon:'📄',label:'Missing Includes'},
+    {type:'macro',icon:'🔖',label:'Unexpanded Macros'},
     {type:'parse',icon:'⚠',label:'Parser Warnings'},
     {type:'wrap',icon:'📦',label:'Wrapper Conflicts'}
   ];
+  errors.forEach((e,i)=>{e._scanIdx=i;});
   let h='';
   let total=0;
+  const _SCAN_CAP=100;
   for(const g of groups){
     const items=errors.filter(e=>e.type===g.type);
     if(items.length===0)continue;
@@ -608,8 +763,8 @@ function scanErrors(){
       ${g.icon} ${g.label} (${items.length})</div>
       <div id="${gid}" style="display:block">`;
     const roMode=typeof isReadOnlyView==='function'&&isReadOnlyView();
-    for(const e of items){
-      const idx=errors.indexOf(e);
+    const renderItem=e=>{
+      const idx=e._scanIdx;
       let fixBtns='';
       if(!roMode&&e.type==='polarity'&&e.conn){
         fixBtns=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixInvert('${e.conn.id}')">⚡ Invert (~)</button>`;
@@ -627,8 +782,16 @@ function scanErrors(){
           fixBtns+=` <button class="mica-btn sm" style="margin-left:4px" onclick="event.stopPropagation();_quickFixSplice('${e.conn.id}')">🎨 Splice Adapter</button>`;
         }
       }
-      h+=`<div style="padding:2px 0 2px 16px;font-size:10px;cursor:pointer;color:${e.severity==='warning'?'var(--warning)':''}" onclick="event.stopPropagation();_focusScanError(${idx})" title="Click to focus">
+      return `<div style="padding:2px 0 2px 16px;font-size:10px;cursor:pointer;color:${e.severity==='warning'?'var(--warning)':''}" onclick="event.stopPropagation();_focusScanError(${idx})" title="Click to focus">
         ${escHtml(e.msg)}${fixBtns}</div>`;
+    };
+    const shown=items.length>_SCAN_CAP?items.slice(0,_SCAN_CAP):items;
+    for(const e of shown)h+=renderItem(e);
+    if(items.length>_SCAN_CAP){
+      const moreId=gid+'_more';
+      window._scanErrOverflow=window._scanErrOverflow||{};
+      window._scanErrOverflow[moreId]=items.slice(_SCAN_CAP).map(renderItem).join('');
+      h+=`<div id="${moreId}" style="padding:2px 0 4px 16px"><button class="mica-btn sm" onclick="event.stopPropagation();const d=document.getElementById('${moreId}');d.outerHTML=window._scanErrOverflow['${moreId}']||'';delete window._scanErrOverflow['${moreId}'];window._scanErrOverflow=window._scanErrOverflow;">Show all ${items.length} (+${items.length-_SCAN_CAP} more)</button></div>`;
     }
     h+='</div>';
   }
@@ -637,7 +800,7 @@ function scanErrors(){
 }
 function _focusScanError(index){
   const e=window._scanErrorList?.[index];if(!e)return;
-  if((e.type==='conn'||e.type==='width'||e.type==='type'||e.type==='polarity')&&e.conn){
+  if((e.type==='conn'||e.type==='width'||e.type==='macro-width'||e.type==='width-unresolved'||e.type==='type'||e.type==='polarity')&&e.conn){
     selectConnection(e.conn.id,false);
   }else if(e.type==='topname'&&e.refs?.[0]){
     const ref=e.refs[0];
@@ -687,7 +850,7 @@ document.getElementById('bottom-resizer')?.addEventListener('mousedown',e=>{
 });
 document.addEventListener('mousemove',e=>{
   if(!bottomResizing)return;
-  const nh=Math.max(60,bottomStartH+(bottomStartY-e.clientY));
+  const nh=Math.max(60,Math.min((typeof window!=='undefined'?window.innerHeight-160:600),bottomStartH+(bottomStartY-e.clientY)));
   document.getElementById('bottom-panel').style.height=nh+'px';
 });
 document.addEventListener('mouseup',()=>{bottomResizing=false;});

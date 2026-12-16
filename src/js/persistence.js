@@ -8,13 +8,53 @@ function _computePortSignature(ports){
   const normT=t=>String(t||'').replace(/\b(?:wire|reg|logic|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
   return (ports||[]).map(p=>`${p.name}:${p.direction}:${normW(p.width)}:${(p.dimensions||[]).map(normW).join(',')}:${normT(p.type)}:${p.ifType||''}:${p.ifModport||''}`).sort().join('|');
 }
+function _collectWrapPortGroups(instIdSet,pinMap,wRenames={}){
+  const groupBuckets=new Map();
+  const revPinMap=new Map(); // "instName.port[::slice]" -> topNames[]
+  for(const [topNm,refs] of Object.entries(pinMap||{})){
+    for(const r of (refs||[])){
+      if(!revPinMap.has(r))revPinMap.set(r,[]);
+      revPinMap.get(r).push(topNm);
+    }
+  }
+  for(const iid of instIdSet){
+    const inst=instances[iid];if(!inst)continue;
+    for(const grp of (inst.portGroups||[])){
+      const portNames=[];
+      for(const pn of (grp.portNames||[])){
+        const sl=grp.slotMeta?.portSlices?.[pn]||null;
+        const refs=[`${inst.instanceName}.${pn}${sl||''}`];
+        if(sl)refs.push(`${inst.instanceName}.${pn}`);
+        for(const ref of refs){
+          for(const tn of (revPinMap.get(ref)||[])){
+            const mapped=wRenames[tn]||tn;
+            if(!portNames.includes(mapped))portNames.push(mapped);
+          }
+        }
+      }
+      if(portNames.length>=2){
+        groupBuckets.set(inst.id+'::'+grp.name,{name:grp.name,instName:inst.instanceName,protocol:grp.protocol||'',role:grp.role||'',portNames});
+      }
+    }
+  }
+  const usedGrpNames=new Set();
+  return [...groupBuckets.values()].map(g=>{
+    let nm=g.name;
+    if(usedGrpNames.has(nm))nm=`${g.instName}_${g.name}`;
+    let k=1;
+    while(usedGrpNames.has(nm)){nm=`${g.instName}_${g.name}_${++k}`;}
+    usedGrpNames.add(nm);
+    return {name:nm,protocol:g.protocol,role:g.role,portNames:g.portNames};
+  });
+}
 function _collectWrapMeta(){
   const portsMap=new Map();
   const pinMap={};
-  const groupBuckets=new Map();
   const topParamList=typeof confTopParams!=='undefined'&&Array.isArray(confTopParams)?confTopParams:[];
   const exposedSet=new Set(topParamList.map(p=>p.name));
-  for(const [id,inst] of Object.entries(instances||{})){
+  const instIds=Object.keys(instances||{});
+  for(const id of instIds){
+    const inst=instances[id];
     const ep=inst.getEvalParams?inst.getEvalParams():{};
     for(const p of (inst.ports||[])){
       const tie=inst._ties?.[p.name]||'';
@@ -36,32 +76,16 @@ function _collectWrapMeta(){
           const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(rp,slice,ep):rp;
           portsMap.set(tn,{name:tn,direction:dir,width:sh.width||'',dimensions:[...(sh.dimensions||[])],type:rp.type||'',ifType:rp.ifType||'',ifModport:rp.ifModport||'',isClk:!!p.isClk,isRst:!!p.isRst});
         }
-        const grp=(inst.portGroups||[]).find(g=>g.portNames.includes(p.name)&&(!slice||!g.slotMeta||g.slotMeta.portSlices?.[p.name]===slice));
-        if(grp){
-          const gk=inst.id+'::'+grp.name;
-          if(!groupBuckets.has(gk))groupBuckets.set(gk,{name:grp.name,instName:inst.instanceName,protocol:grp.protocol||'',role:grp.role||'',portNames:[]});
-          const gb=groupBuckets.get(gk);
-          if(!gb.portNames.includes(tn))gb.portNames.push(tn);
-        }
       }
     }
   }
   const ports=[...portsMap.values()].sort((a,b)=>a.name.localeCompare(b.name));
-  // [micanew P1 #15] Deduplicate group names across multiple child instances
-  const usedGrpNames=new Set();
-  const portGroups=[...groupBuckets.values()].filter(g=>g.portNames.length>=2).map(g=>{
-    let nm=g.name;
-    if(usedGrpNames.has(nm))nm=`${g.instName}_${g.name}`;
-    let k=1;
-    while(usedGrpNames.has(nm)){nm=`${g.instName}_${g.name}_${++k}`;}
-    usedGrpNames.add(nm);
-    return {name:nm,protocol:g.protocol,role:g.role,portNames:g.portNames};
-  });
+  const portGroups=_collectWrapPortGroups(instIds,pinMap);
   const params=topParamList.map(p=>({name:p.name,default:p.default??p.value??'1',value:p.default??p.value??'1'}));
   const imports=[];
   for(const inst of Object.values(instances||{})){
     const md=typeof parser!=='undefined'?parser.getModule?.(inst.moduleKey):null;
-    for(const imp of (md?.imports||[]))if(!imports.includes(imp))imports.push(imp);
+    for(const imp of [...(md?.unitImports||[]),...(md?.imports||[])])if(!imports.includes(imp))imports.push(imp);
   }
   imports.sort();
   return {
@@ -131,6 +155,7 @@ function _buildWorkspacePayload(includeSourceFiles=true){
           params:m.params||[],
           ports:(m.ports||[]).map(_stripPortLight),
           imports:m.imports||[],
+          unitImports:m.unitImports||[],packageRefs:m.packageRefs,
         };
         if(m.isInterface)stub.isInterface=true;
         if(m.modports)stub.modports=m.modports;
@@ -141,6 +166,7 @@ function _buildWorkspacePayload(includeSourceFiles=true){
         if(m.wrapData)stub.wrapData=_stripNestedWrapSources({wrapData:m.wrapData}).wrapData;
         if(m.layoutStyle)stub.layoutStyle=m.layoutStyle;
         if(m._savedGroupTemplate)stub._savedGroupTemplate=m._savedGroupTemplate;
+        if(m._savedGroupTemplates)stub._savedGroupTemplates=m._savedGroupTemplates;
         if(Array.isArray(m.subModules)&&m.subModules.length)stub.subModules=[...m.subModules];
         cleanMods[k]=stub;
       }
@@ -153,13 +179,27 @@ function _buildWorkspacePayload(includeSourceFiles=true){
     }
   }
   st.modules=JSON.parse(JSON.stringify(cleanMods));
+  const unresolved={};
+  for(const d of Object.values(st.instances)){
+    const md=parser.unresolvedModules?.[d.moduleKey];
+    if(md)unresolved[d.moduleKey]=md;
+  }
+  if(Object.keys(unresolved).length)st.unresolvedModules=JSON.parse(JSON.stringify(unresolved));
   st.sourceFiles=includeSourceFiles?JSON.parse(JSON.stringify(parser.sourceFiles)):{};
   if(!includeSourceFiles){
     st.sourceFileRefs=Object.keys(parser.sourceFiles||{}).filter(f=>f&&f!=='__user__');
   }
+  if(parser.externalRefs?.length){
+    st.sourceFileRefs=[...new Set([...(st.sourceFileRefs||[]),...parser.externalRefs.filter(f=>!Object.hasOwn(st.sourceFiles,f))])];
+  }
   st.parserDefines=JSON.parse(JSON.stringify(parser.defines));
   st.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
   st.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
+  st.parserUnitParams=JSON.parse(JSON.stringify(parser.unitParams||{}));
+  st.parserFileUnitParams=JSON.parse(JSON.stringify(parser.fileUnitParams||{}));
+  st.parserFileUnitImports=JSON.parse(JSON.stringify(parser.fileUnitImports||{}));
+  st.parserUnitParamFiles=JSON.parse(JSON.stringify(parser._unitParamFiles||{}));
+  st.fileMissingIncludes=JSON.parse(JSON.stringify(parser.fileMissingIncludes||{}));
   st.missingIncludes=[...(parser.missingIncludes||[])];
   st.parseWarnings=JSON.parse(JSON.stringify(parser.parseWarnings||[]));
   st.fileIncludes=JSON.parse(JSON.stringify(parser.fileIncludes||{}));
@@ -174,11 +214,30 @@ function _buildWorkspacePayload(includeSourceFiles=true){
   st.wrapMeta=_collectWrapMeta();
   return st;
 }
+let _autoSaveEpoch=0;
+function _cancelAutoSave(discard=false){
+  ++_autoSaveEpoch;
+  clearTimeout(_autoSaveTimer);
+  _autoSaveTimer=null;
+  if(discard)try{localStorage.removeItem(_AUTOSAVE_KEY);}catch(_){}
+}
+function _flushAutoSave(){
+  if(_autoSaveTimer===null)return;
+  _cancelAutoSave();
+  if(!isReadOnlyView())_writeAutoSave();
+}
 function _scheduleAutoSave(){
   if(typeof localStorage==='undefined')return;
   if(typeof isReadOnlyView==='function'&&isReadOnlyView())return;
-  clearTimeout(_autoSaveTimer);
+  _cancelAutoSave();
+  const epoch=_autoSaveEpoch;
   _autoSaveTimer=setTimeout(()=>{
+    if(epoch!==_autoSaveEpoch)return;
+    _autoSaveTimer=null;
+    if(!isReadOnlyView())_writeAutoSave();
+  },2000);
+}
+function _writeAutoSave(){
     try{
       if(Object.keys(instances).length===0){
         localStorage.removeItem(_AUTOSAVE_KEY);
@@ -190,12 +249,91 @@ function _scheduleAutoSave(){
       if(srcBytes<=3*1024*1024&&json.length>4*1024*1024)json=JSON.stringify(_buildWorkspacePayload(false));
       if(json.length<=4.5*1024*1024)localStorage.setItem(_AUTOSAVE_KEY,json);
     }catch(_){}
-  },2000);
 }
-function loadWorkspaceFromObject(s){
-  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
+function _checkWorkspace(s){
+  const record=v=>v&&typeof v==='object'&&!Array.isArray(v);
+  if(!record(s)||!record(s.instances)||!record(s.modules))throw new Error('Expected workspace instances and modules');
+  if(s.formatVersion!=null&&![1,2].includes(Number(s.formatVersion)))throw new Error('Unsupported workspace version');
+  for(const key of ['connections','wrappers','sourceFileRefs']){
+    if(s[key]!==undefined&&!Array.isArray(s[key]))throw new Error('Invalid workspace '+key);
+  }
+  for(const key of ['configuration','sourceFiles']){
+    if(s[key]!==undefined&&!record(s[key]))throw new Error('Invalid workspace '+key);
+  }
+  const checkParams=(name,list)=>{
+    if(list===undefined)return;
+    if(!Array.isArray(list)||new Set(list.map(p=>p.name)).size!==list.length)throw new Error('Invalid or duplicate parameters in '+name);
+  };
+  checkParams('top',s.configuration?.topParams);
+  if(s.unresolvedModules!==undefined&&!record(s.unresolvedModules))throw new Error('Invalid unresolved module list');
+  for(const [key,m] of Object.entries(s.unresolvedModules||{})){
+    if(!m||m.key!==key||!m.name||!Array.isArray(m.ports)||!Array.isArray(m.params)||Object.hasOwn(s.modules,key))throw new Error('Invalid unresolved module '+key);
+  }
+  for(const [key,m] of Object.entries(s.modules)){
+    if(!record(m)||!Array.isArray(m.ports)||!m.name)throw new Error('Invalid workspace module '+key);
+    m.key??=key;m.params??=[];
+    if(m.key!==key||!Array.isArray(m.params))throw new Error('Invalid module metadata '+key);
+    if(key.startsWith('__user__::'))checkParams(key,m.params);
+  }
+  for(const [id,d] of Object.entries(s.instances)){
+    if(!record(d)||typeof d.moduleKey!=='string'||(!Object.hasOwn(s.modules,d.moduleKey)&&!Object.hasOwn(s.unresolvedModules||{},d.moduleKey))||d.id!==id)throw new Error('Invalid instance or missing module for '+id);
+    const m=s.modules[d.moduleKey]??s.unresolvedModules[d.moduleKey];
+    if(d.moduleKey.startsWith('__user__::')&&m.userContent===undefined&&typeof d._userContent==='string')m.userContent=d._userContent;
+  }
+  const portSets=new Map();
+  for(const c of s.connections||[]){
+    if(!c||!Object.hasOwn(s.instances,c.srcInst)||!Object.hasOwn(s.instances,c.dstInst))throw new Error('Unknown connection endpoint');
+    for(const [id,pn] of [[c.srcInst,c.srcPort],[c.dstInst,c.dstPort]]){
+      const d=s.instances[id];
+      const m=s.modules[d.moduleKey]??s.unresolvedModules[d.moduleKey];
+      if(!portSets.has(id))portSets.set(id,new Set((d.ports||m.ports).map(p=>p.name)));
+      if(!portSets.get(id).has(pn)&&!Object.hasOwn(m.modports||{},pn))throw new Error('Missing connection port: '+pn);
+    }
+  }
+  const parents=new Map((s.wrappers||[]).map(w=>[w.id,w.parent]));
+
+  for(const w of s.wrappers||[]){
+    if(!w.id||parents.size!==s.wrappers.length||!Array.isArray(w.instances)||w.instances.some(id=>!Object.hasOwn(s.instances,id))||
+      (w.parent&&!parents.has(w.parent)))throw new Error('Invalid wrapper '+w.id);
+    const ancestors=new Set();
+    for(let id=w.id;id;id=parents.get(id)){
+      if(ancestors.has(id))throw new Error('Cyclic wrapper hierarchy');
+      ancestors.add(id);
+    }
+    checkParams(w.name,w.params);
+  }
+}
+function loadWorkspaceFromObject(input,opts={}){
+  const s=JSON.parse(JSON.stringify(input));
+  _checkWorkspace(s);
+  const before=captureState({includeParser:true});
+  const saved={zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack};
+  try{
+    if(opts.enterFrame)_viewStack=[..._viewStack,opts.enterFrame];
+    if(opts.exitFrame)_viewStack=_viewStack.slice(0,-1);
+    if(opts.fromFile)_viewStack=[];
+    _installWorkspace(s);
+    _renderDrillBreadcrumb();
+    _cancelAutoSave();
+  }catch(err){
+    parser.clearBatch();
+    ({zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack}=saved);
+    _restoreSnapshot(before);
+    if(typeof applyTransform==='function')applyTransform();
+    updateUndoButtons();
+    throw err;
+  }
+}
+function _installWorkspace(s){
+  parser.clearBatch();
+  parser.unresolvedModules=s.unresolvedModules||{};
+  parser.userDefines={};
+  parser.fileMissingIncludes={};
+  parser.externalRefs=(s.sourceFileRefs||[]).map(f=>typeof f==='string'?f:f.name).filter(fn=>fn&&!/\.json$/i.test(fn));
+  parser.modules={};parser.sourceFiles={};parser.defines={};parser.packages={};parser.structs={};parser.unitParams={};parser.fileUnitParams={};parser.fileUnitImports={};parser.missingIncludes=[];parser.parseWarnings=[];parser.fileIncludes={};
+  parser._unitParamFiles={};
   if(s.configuration?.topName)confTopName=s.configuration.topName;
-  if(s.configuration?.defines!==undefined){confDefines=s.configuration.defines;parser.setDefines(confDefines);}
+  confDefines=s.configuration?.defines??'';parser.setDefines(confDefines);
   if(typeof confTopParams!=='undefined')confTopParams=Array.isArray(s.configuration?.topParams)?JSON.parse(JSON.stringify(s.configuration.topParams)):[];
   if(typeof confUnconnInput!=='undefined'&&s.configuration?.unconnInput)confUnconnInput=s.configuration.unconnInput;
   if(typeof confExportPortOrder!=='undefined'&&s.configuration?.exportPortOrder)confExportPortOrder=s.configuration.exportPortOrder;
@@ -204,12 +342,16 @@ function loadWorkspaceFromObject(s){
     confCustomProto=savedCustomProto;
     if(typeof grouper!=='undefined'&&typeof grouper.addCustomProtocols==='function')grouper.addCustomProtocols(confCustomProto);
   }
-  for(const [k,m] of Object.entries(s.modules||{}))parser.modules[k]=m;
+  for(const [k,m] of Object.entries(s.modules||{}))parser.modules[k]=JSON.parse(JSON.stringify(m));
   if(s.sourceFiles)Object.assign(parser.sourceFiles,s.sourceFiles);
   if(s.parserDefines)Object.assign(parser.defines,s.parserDefines);
   [typeof instancesLayer!=='undefined'?instancesLayer:null,typeof selectedOverlay!=='undefined'?selectedOverlay:null].forEach(l=>l?.querySelectorAll('.instance').forEach(d=>d.remove()));
   instances={};connections=(s.connections||[]).map(c=>({...c}));
   const hasRecoveredLightSrc=Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0&&Object.keys(parser.sourceFiles).some(fn=>!/\.json$/i.test(fn)&&!!parser.sourceFiles[fn]);
+  if(s.parserUnitParams)Object.assign(parser.unitParams,JSON.parse(JSON.stringify(s.parserUnitParams)));
+  if(s.parserFileUnitParams)Object.assign(parser.fileUnitParams,JSON.parse(JSON.stringify(s.parserFileUnitParams)));
+  if(s.parserFileUnitImports)Object.assign(parser.fileUnitImports,JSON.parse(JSON.stringify(s.parserFileUnitImports)));
+  if(s.parserUnitParamFiles)Object.assign(parser._unitParamFiles,JSON.parse(JSON.stringify(s.parserUnitParamFiles)));
   if(hasRecoveredLightSrc){
     if(s.parserPackages)Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
     if(s.parserStructs)Object.assign(parser.structs,JSON.parse(JSON.stringify(s.parserStructs)));
@@ -219,7 +361,8 @@ function loadWorkspaceFromObject(s){
     const prevReloadOpts=parser._reloadOpts;
     parser._reloadOpts={silent:true};
     try{
-      for(const [fn,code] of orderedSrc)parser.parseFile(fn,code);
+      for(const [fn,code] of orderedSrc)parser.parseFile(fn,code,{deferBackfill:true,deferRefresh:true});
+      if(typeof parser.finishBatchParse==='function')parser.finishBatchParse({skipRefresh:true});
     }finally{
       parser._reloadOpts=prevReloadOpts||null;
     }
@@ -229,6 +372,7 @@ function loadWorkspaceFromObject(s){
         parser.modules[k]=stub;
       }else{
         if(stub._savedGroupTemplate&&!parser.modules[k]._savedGroupTemplate)parser.modules[k]._savedGroupTemplate=stub._savedGroupTemplate;
+        if(stub._savedGroupTemplates&&!parser.modules[k]._savedGroupTemplates)parser.modules[k]._savedGroupTemplates=stub._savedGroupTemplates;
         if(stub.wrapData&&!parser.modules[k].wrapData){
           parser.modules[k].wrapData=stub.wrapData;
           parser.modules[k].wrapMeta=stub.wrapMeta;
@@ -238,7 +382,7 @@ function loadWorkspaceFromObject(s){
     }
   }else{
     if(s.parserPackages){
-      Object.assign(parser.packages,s.parserPackages);
+      Object.assign(parser.packages,JSON.parse(JSON.stringify(s.parserPackages)));
     }else if(s.sourceFiles&&typeof parser._parsePackages==='function'){
       for(const code of Object.values(s.sourceFiles)){
         parser._parsePackages(parser._stripCommentsPreserve(parser._preprocess(code||'')));
@@ -254,6 +398,7 @@ function loadWorkspaceFromObject(s){
         parser._parseStructs(noPkg,null,{});
       }
     }
+    parser.fileMissingIncludes=s.fileMissingIncludes||{};
     if(Array.isArray(s.missingIncludes))parser.missingIncludes=[...s.missingIncludes];
     if(Array.isArray(s.parseWarnings))parser.parseWarnings=JSON.parse(JSON.stringify(s.parseWarnings));
     if(s.fileIncludes&&typeof s.fileIncludes==='object')parser.fileIncludes=JSON.parse(JSON.stringify(s.fileIncludes));
@@ -270,7 +415,8 @@ function loadWorkspaceFromObject(s){
   undoStack=[];redoStack=[];updateUndoButtons();
   if(typeof clearAllWaypoints==='function')clearAllWaypoints();
   for(const [id,d] of Object.entries(s.instances||{})){
-    const md=parser.modules[d.moduleKey];if(!md)continue;
+    const md=parser.modules[d.moduleKey]||parser.unresolvedModules[d.moduleKey];
+    if(!md)throw new Error('Missing module: '+d.moduleKey);
     const inst=new Instance(md,d.x,d.y);
     Object.assign(inst,{id:d.id,moduleKey:d.moduleKey,moduleName:d.moduleName||md.name,
       instanceName:d.instanceName,params:d.params||{},portGroups:d.portGroups||[],
@@ -281,7 +427,7 @@ function loadWorkspaceFromObject(s){
       _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
       _sliceTopTies:JSON.parse(JSON.stringify(d._sliceTopTies||{})),
       _portOverrides:JSON.parse(JSON.stringify(d._portOverrides||{})),
-      _userContent:d._userContent,
+      _userContent:md.userContent??d._userContent,
       _tieTopPat:d._tieTopPat,_tieTopPatOut:d._tieTopPatOut,
       _tieRegex:d._tieRegex,_tieRegexOut:d._tieRegexOut,
       _clkOpen:d._clkOpen,_rstOpen:d._rstOpen,_clkCollapsed:d._clkCollapsed,_rstCollapsed:d._rstCollapsed});
@@ -289,6 +435,9 @@ function loadWorkspaceFromObject(s){
     if(Array.isArray(d.ports))inst.ports=JSON.parse(JSON.stringify(d.ports));
     inst.invalidateMeta?.(); // [v3 #9] Rebuild PortMeta & diff-pair protection after load
     instances[id]=inst;
+  }
+  for(const c of connections){
+    if(!instances[c.srcInst]?.getPort(c.srcPort)||!instances[c.dstInst]?.getPort(c.dstPort))throw new Error('Missing connection port: '+c.id);
   }
   if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
   if(typeof matcher!=='undefined'&&matcher)matcher.restoreRules(null);
@@ -303,15 +452,14 @@ function loadWorkspaceFromObject(s){
     if(typeof toast==='function')toast(msg,'info',3500);
   }
   _isDirty=false;
+  if(typeof updateUndoButtons==='function')updateUndoButtons();
 }
 function loadWorkspaceFromFile(f){
   if(!f)return;
   const r=new FileReader();
   r.onload=()=>{
     try{
-      if(typeof _viewStack!=='undefined')_viewStack=[];
-      if(typeof _renderDrillBreadcrumb==='function')_renderDrillBreadcrumb();
-      loadWorkspaceFromObject(JSON.parse(r.result));
+      loadWorkspaceFromObject(JSON.parse(r.result),{fromFile:true});
       toast('Workspace loaded','success');logMsg('Workspace loaded from JSON');
     }catch(err){toast('Failed: '+err.message,'error');}
   };
@@ -353,7 +501,8 @@ document.getElementById('btn-save-state')?.addEventListener('click',()=>{
   const u=URL.createObjectURL(b);const a=document.createElement('a');
   a.href=u;a.download='soc_workspace.json';a.click();URL.revokeObjectURL(u);
   _isDirty=false;
-  try{localStorage.removeItem(_AUTOSAVE_KEY);}catch(_){}
+  if(typeof updateUndoButtons==='function')updateUndoButtons();
+  _cancelAutoSave(true);
   toast('Workspace saved','success');logMsg('Workspace saved to JSON');
 });
 document.getElementById('btn-load-state')?.addEventListener('click',()=>document.getElementById('load-state-input')?.click());

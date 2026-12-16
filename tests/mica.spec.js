@@ -711,9 +711,9 @@ module slv (input logic aclk, input logic aresetn, input logic [31:0] s_data, ou
   expect(layoutCheck.svValid).toBe(true);
 
   // 3. Hovering a Clk/Rst stub reveals peek overlay; selecting an instance enables spotlight focus-dim
-  await page.locator('.net-stub-group').first().dispatchEvent('mouseenter');
+  await page.locator('.net-stub-group').first().dispatchEvent('mouseover');
   expect(await page.locator('#selected-conn-svg .stub-peek-overlay path').count()).toBeGreaterThan(0);
-  await page.locator('.net-stub-group').first().dispatchEvent('mouseleave');
+  await page.locator('.net-stub-group').first().dispatchEvent('mouseout');
   expect(await page.locator('#selected-conn-svg .stub-peek-overlay').count()).toBe(0);
 
   const focusCheck = await page.evaluate(() => {
@@ -1428,4 +1428,160 @@ test('v3.7.1 second-pass P1-2: collapsed clockGroups sub-group wire rendering an
   expect(res.dstStubsOnFilteredIp).toBe(0);
   expect(res.clkSecHdrWhenWired).toBe(true);
   expect(res.wiresWhenClkCollapsedWired).toBe(1);
+});
+
+test('v3.7.2 Phase 3 UI/UX: resizable/collapsible sidebars, zoom %, Errors(N) badge, ctx-menu clamp, minimap drag', async ({ page }) => {
+  await page.goto('file://' + path.resolve(__dirname, '../dist/MICA.html'));
+
+  // 1. Sidebar collapse & width persistence
+  await page.locator('#btn-collapse-left').click();
+  expect(await page.locator('#left-panel').evaluate(el => el.classList.contains('collapsed'))).toBe(true);
+  await page.locator('#left-resizer').dblclick();
+  expect(await page.locator('#left-panel').evaluate(el => el.classList.contains('collapsed'))).toBe(false);
+
+  // 2. Zoom % label & resetZoom100
+  await page.locator('#btn-zoom-in').click();
+  const zTxt = await page.locator('#btn-zoom-pct').textContent();
+  expect(zTxt).not.toBe('100%');
+  await page.locator('#btn-zoom-pct').click();
+  expect(await page.locator('#btn-zoom-pct').textContent()).toBe('100%');
+
+  // 3. Errors(N) badge & context menu viewport clamping & minimap drag
+  const uiRes = await page.evaluate(() => {
+    parser.parseFile('p3.sv', 'module m3(input logic [7:0] a, output logic [3:0] b); endmodule');
+    const md = parser.getModule('p3.sv::m3');
+    const i1 = new Instance(md, 100, 100); i1.instanceName = 'u_1';
+    const i2 = new Instance(md, 400, 100); i2.instanceName = 'u_1'; // duplicate name -> blocking error
+    instances[i1.id] = i1; instances[i2.id] = i2;
+    renderAllInstances();
+    scanErrors();
+    const errTabText = document.querySelector('#bottom-tabs .btab[data-tab="errors"]')?.textContent || '';
+
+    const menu = showContextMenu(window.innerWidth - 5, window.innerHeight - 5, [{ label: 'Test', action: () => {} }]);
+    const mr = menu.getBoundingClientRect();
+    const clamped = mr.right <= window.innerWidth && mr.bottom <= window.innerHeight && mr.left >= 0 && mr.top >= 0;
+    menu.remove();
+    return { errTabText, clamped };
+  });
+
+  expect(uiRes.errTabText).toMatch(/Errors \(\d+\)/);
+  expect(uiRes.clamped).toBe(true);
+});
+
+test('v3.7.2-rc2 UI/UX: sidebar click-expand, props-header-title, Tie filter >60, Escape guards, auto-connect cat-cb', async ({ page }) => {
+  await page.goto('file://' + path.resolve(__dirname, '../dist/MICA.html'));
+
+  // 1. Sidebar collapse + click resizer to expand
+  await page.locator('#btn-collapse-left').click();
+  expect(await page.locator('#left-panel').evaluate(el => el.classList.contains('collapsed'))).toBe(true);
+  await page.locator('#left-resizer').click();
+  expect(await page.locator('#left-panel').evaluate(el => el.classList.contains('collapsed'))).toBe(false);
+
+  // 2. #props-header-title preserves #btn-collapse-right + Tie filter hits port #75 (>60)
+  await page.evaluate(() => {
+    const ports = Array.from({ length: 85 }, (_, i) => `input logic sig_${i}`).join(', ');
+    parser.parseFile('many.sv', `module many(${ports}); endmodule`);
+    const md = parser.getModule('many.sv::many');
+    const inst = new Instance(md, 120, 120);
+    instances[inst.id] = inst;
+    renderAllInstances();
+    selectInstance(inst.id);
+    inst._tieInCollapsed = false;
+    inst._tieRegex = 'sig_75';
+    inst._tieRegexOpen = true;
+    updateProps();
+  });
+  expect(await page.locator('#btn-collapse-right').count()).toBe(1);
+  expect(await page.locator('#props-body .tie-row[data-signal="sig_75"]').count()).toBe(1);
+
+  // 3. Escape closes .ctx-menu first & does not clear waypoints while typing
+  const escRes = await page.evaluate(() => {
+    const inp = document.getElementById('tie-regex');
+    inp.focus();
+    placeWaypoint(Object.keys(instances)[0], 'sig_0', 300, 300, null);
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const wpAfterInputEsc = waypoints.length;
+    showContextMenu(100, 100, [{ label: 'Demo', action: () => {} }]);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const menuAfterEsc = document.querySelectorAll('.ctx-menu').length;
+    return { wpAfterInputEsc, menuAfterEsc };
+  });
+  expect(escRes.wpAfterInputEsc).toBe(1);
+  expect(escRes.menuAfterEsc).toBe(0);
+
+  // 4. auto-connect category checkbox uncheck updates Confirm (N)
+  await page.evaluate(() => {
+    showAutoConnectConfirmModal([
+      { srcInstId: 'i1', srcInstName: 'u_a', srcPort: 'clk', dstInstId: 'i2', dstInstName: 'u_b', dstPort: 'clk', score: 95, category: 'clkrst', reasons: ['clk'], warnings: [] },
+      { srcInstId: 'i1', srcInstName: 'u_a', srcPort: 'data', dstInstId: 'i2', dstInstName: 'u_b', dstPort: 'data', score: 85, category: 'ungrouped', reasons: ['name'], warnings: [] },
+    ]);
+  });
+  expect(await page.locator('#ac-confirm-btn').textContent()).toBe('Confirm (2)');
+  await page.locator('.ac-cat-cb[data-cat="clkrst"]').uncheck();
+  expect(await page.locator('#ac-confirm-btn').textContent()).toBe('Confirm (1)');
+});
+
+test('v3.7.2 compact toolbar, workspace reload, sidebar expansion and read-only search', async ({page}) => {
+  await page.goto('');
+  await page.setViewportSize({width:360,height:720});
+  await page.evaluate(() => { _isDirty=true; updateUndoButtons(); });
+  await expect(page.locator('#dirty-dot')).toBeVisible();
+  await page.evaluate(() => loadWorkspaceFromObject(_buildWorkspacePayload()));
+  await expect(page.locator('#dirty-dot')).toHaveCSS('display','none');
+  const expanded = await page.evaluate(() => {
+    if(!confLeftCollapsed)toggleSidebar('left');
+    const bar=document.getElementById('left-resizer');
+    for(const type of ['mousedown','mouseup','mousedown','mouseup','dblclick']){
+      bar.dispatchEvent(new MouseEvent(type,{bubbles:true}));
+    }
+    return !confLeftCollapsed;
+  });
+  expect(expanded).toBe(true);
+  await page.evaluate(() => _viewStack.push({}));
+  await page.locator('#module-search').dispatchEvent('keydown',{key:'Escape',bubbles:true});
+  expect(await page.evaluate(() => isReadOnlyView())).toBe(true);
+});
+
+test('v3.7.2 Safe High respects hidden categories', async ({page}) => {
+  await page.goto('');
+  await page.evaluate(() => showAutoConnectConfirmModal(['protocol','ungrouped'].map(category=>({
+    srcInstName:'a',dstInstName:'b',srcPort:'tx',dstPort:'rx',score:99,category
+  }))));
+  await page.locator('.ac-cat-cb[data-cat="protocol"]').uncheck();
+  await page.getByRole('button',{name:'Safe High'}).click();
+  await expect(page.locator('.ac-cand-cb[data-cat="protocol"]')).not.toBeChecked();
+  await expect(page.locator('#ac-confirm-btn')).toHaveText('Confirm (1)');
+});
+
+test('v3.7.2 audit: queued autosaves cannot replace parent drafts or revive a saved draft',async({page})=>{
+  await page.clock.install();
+  await page.goto('');
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.evaluate(()=>{
+    const result=window.MICA.apply([
+      {op:'create_user_module',name:'bridge',instanceName:'u_bridge',ports:[{name:'y',direction:'output'}]},
+      {op:'set_top_config',topName:'parent_design'}
+    ]);
+    if(!result.ok)throw new Error(result.error);
+    const child=_buildWorkspacePayload(true);
+    child.configuration.topName='child_design';
+    const inst=Object.values(instances)[0];
+    parser.modules[inst.moduleKey].wrapData=child;
+    enterWrapDrillDown(inst.id);
+  });
+  await page.clock.fastForward(2500);
+  expect(await page.evaluate(()=>[isReadOnlyView(),confTopName,JSON.parse(localStorage.getItem(_AUTOSAVE_KEY)).configuration.topName]))
+    .toEqual([true,'child_design','parent_design']);
+  await page.locator('#load-state-input').setInputFiles({name:'broken.json',mimeType:'application/json',buffer:Buffer.from('{')});
+  await expect(page.getByText(/Failed:.*JSON|Failed:.*property name/).first()).toBeVisible();
+  expect(await page.evaluate(()=>isReadOnlyView())).toBe(true);
+  await page.evaluate(()=>{
+    exitWrapDrillDown();
+    window.MICA.apply([{op:'rename_instance',name:'u_bridge',newName:'u_renamed'}]);
+    document.getElementById('btn-save-state').click();
+  });
+  await page.clock.fastForward(2500);
+  expect(await page.evaluate(()=>[confTopName,_isDirty,localStorage.getItem(_AUTOSAVE_KEY)])).toEqual(['parent_design',false,null]);
+  expect(errors).toEqual([]);
 });

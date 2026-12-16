@@ -2,6 +2,32 @@
 // ============================================================
 function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function _escJsAttr(s){return escHtml(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"));}
+// [v3.7.2 P1-3] SSOT port type & built-in integer width helpers
+const _SV_ID_RE=/^[A-Za-z_][A-Za-z0-9_$]*$/;
+const _SV_NET_TYPE_KW_RE=/\b(?:wire|reg|logic|bit|byte|shortint|int|integer|longint|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi;
+const _SV_BUILTIN_INT_BITS={byte:8,shortint:16,int:32,integer:32,longint:64};
+function _builtinTypeBits(raw){
+  if(!raw)return null;
+  const clean=String(raw).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi,' ').replace(/\s+/g,' ').trim();
+  return _SV_BUILTIN_INT_BITS[clean]||null;
+}
+function _normalizePortType(raw){
+  const nt=String(raw||'').replace(_SV_NET_TYPE_KW_RE,' ').replace(/\s+/g,' ').trim();
+  if(!nt)return '';
+  const st=typeof parser!=='undefined'&&typeof parser.getStruct==='function'?parser.getStruct(nt):null;
+  return st?(st.pkgName?`${st.pkgName}::${st.name}`:st.name):nt;
+}
+function _effectiveSlicedType(port,sliceStr){
+  const nt=_normalizePortType(port?.type);
+  if(!nt||!sliceStr)return nt;
+  if(typeof parser!=='undefined'&&typeof parser.getStruct==='function'&&parser.getStruct(port.type)){
+    const segs=typeof _extractTopBrackets==='function'?_extractTopBrackets(String(sliceStr)).length:0;
+    const wBrs=port?.width&&typeof _extractTopBrackets==='function'?_extractTopBrackets(port.width).length:0;
+    const dimCnt=(port?.dimensions?.length||0)+wBrs;
+    if(segs>dimCnt)return '';
+  }
+  return nt;
+}
 // [v3.6 2.1 + P0-03] Queued IP Reload Diff & Re-bind Modal (defers cleanup until Apply/Skip)
 const _reloadDiffQueue=[];
 let _reloadDiffActive=false;
@@ -42,7 +68,18 @@ function _drainReloadDiffQueue(){
   document.getElementById('btn-rebind-apply')?.addEventListener('click',function(){
     const overlay=this.closest('.modal-overlay');
     const rmap={};
-    overlay?.querySelectorAll('select[data-rebind-old]').forEach(sel=>{if(sel.value)rmap[sel.dataset.rebindOld]=sel.value;});
+    const seenNew=new Set();
+    let dupTarget=null;
+    overlay?.querySelectorAll('select[data-rebind-old]').forEach(sel=>{
+      if(!sel.value)return;
+      if(seenNew.has(sel.value))dupTarget=sel.value;
+      seenNew.add(sel.value);
+      rmap[sel.dataset.rebindOld]=sel.value;
+    });
+    if(dupTarget){
+      if(typeof toast==='function')toast(`Multiple removed ports cannot re-bind to the same target "${dupTarget}"`,'error');
+      return;
+    }
     const cnt=Object.keys(rmap).length;
     overlay?.remove();
     finish(cnt>0?rmap:null,cnt);
@@ -152,9 +189,11 @@ function _micaFileOrder(nm,txt){
   const s=(typeof parser!=='undefined'&&typeof parser._stripCommentsPreserve==='function')
     ?parser._stripCommentsPreserve(raw)
     :raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>(m[0]==='"'?m:' '));
-  const hasMod=/^\s*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
-  const hasIf=/^\s*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
-  if(!hasMod&&!hasIf&&(/^\s*`define\b/m.test(s)||/^\s*package\s+(?:(?:automatic|static)\s+)?\w+/m.test(s)))return 1;
+  // Keep leading whitespace on one line: comment masking can leave megabytes
+  // of blank lines, where multiline ^\s* would repeatedly scan the suffix.
+  const hasMod=/^[ \t]*(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+  const hasIf=/^[ \t]*interface\s+(?:(?:automatic|static)\s+)?\w+/m.test(s);
+  if(!hasMod&&!hasIf&&(/^[ \t]*`define\b/m.test(s)||/^[ \t]*package\s+(?:(?:automatic|static)\s+)?\w+/m.test(s)||/^[ \t]*(?:parameter|localparam)\b/m.test(s)))return 1;
   if(!hasMod&&hasIf)return 2;
   return 3;
 }
@@ -163,13 +202,16 @@ function highlightSV(el,code){
   if(!code){el.innerHTML='<span class="no-content">No source available.</span>';return;}
   if(el.dataset.needsHighlight==='0'&&el.textContent===code)return;
   delete el.dataset.needsHighlight;
+  const seq=(el._hlSeq=(el._hlSeq||0)+1);
   el.textContent=code;
-  if(code.length>200000)return;
+  if(code.length>200000){el.dataset.needsHighlight='0';return;}
   requestAnimationFrame(()=>{
     requestAnimationFrame(()=>{
+      if(el._hlSeq!==seq)return;
       if(typeof Prism==='undefined')return;
       const lang=Prism.languages.verilog||Prism.languages.clike;
       el.innerHTML=Prism.highlight(code,lang,'verilog');
+      el.dataset.needsHighlight='0';
     });
   });
 }
@@ -237,31 +279,43 @@ function nextTip(){
   _tipIdx=(_tipIdx+1)%_TIPS.length;
   showTip();
 }
+let _logScrollRaf=null;
 function logMsg(msg){
   if(typeof document==='undefined')return;
   const el=document.getElementById('bottom-log');
   if(!el)return;
   const time=new Date().toLocaleTimeString();
-  if(el.querySelector('.no-content'))el.innerHTML='';
-  el.innerHTML+=`[${time}] ${escHtml(msg)}\n`;
-  el.scrollTop=el.scrollHeight;
+  if(el.querySelector('.no-content'))el.textContent='';
+  el.appendChild(document.createTextNode(`[${time}] ${msg}\n`));
+  while(el.childNodes.length>2000)el.removeChild(el.firstChild);
+  if(!_logScrollRaf&&typeof requestAnimationFrame==='function'){
+    _logScrollRaf=requestAnimationFrame(()=>{_logScrollRaf=null;el.scrollTop=el.scrollHeight;});
+  }
 }
 // File loading - placed early for inline handler access
 function _deriveLegacyWrapMeta(data,filename){
-  const portsMap=new Map(),pinMap={};
+  const portsMap=new Map(),pinMap={},imports=new Set();
   for(const d of Object.values(data.instances||{})){
+    const md=data.modules?.[d.moduleKey];
+    for(const imp of [...(md?.unitImports||[]),...(md?.imports||[])])if(imp)imports.add(imp);
     for(const p of (d.ports||[])){
       const tie=d._ties?.[p.name]||'';
       const exp=d._exposeTop?.[p.name]||'';
       const list=[];
-      if(tie.startsWith('top:'))list.push({tn:tie.slice(4),dir:p.direction});
-      if(exp)list.push({tn:exp,dir:'output'});
-      for(const {tn,dir} of list){
+      if(tie.startsWith('top:'))list.push({tn:tie.slice(4),dir:p.direction,slice:null});
+      if(exp)list.push({tn:exp,dir:'output',slice:null});
+      for(const st of (d._sliceTopTies?.[p.name]||[])){
+        if(st?.topName)list.push({tn:st.topName,dir:p.direction,slice:st.slice||null});
+      }
+      for(const {tn,dir,slice} of list){
         if(!tn)continue;
         if(!pinMap[tn])pinMap[tn]=[];
-        const ref=`${d.instanceName}.${p.name}`;
+        const ref=`${d.instanceName}.${p.name}${slice||''}`;
         if(!pinMap[tn].includes(ref))pinMap[tn].push(ref);
-        if(!portsMap.has(tn))portsMap.set(tn,{name:tn,direction:dir,width:p.width||'',dimensions:[...(p.dimensions||[])],type:p.type||'',ifType:p.ifType||'',ifModport:p.ifModport||''});
+        if(!portsMap.has(tn)){
+          const sh=(slice&&typeof _slicePortShape==='function')?_slicePortShape(p,slice,{}):p;
+          portsMap.set(tn,{name:tn,direction:dir,width:sh?.width||'',dimensions:[...(sh?.dimensions||[])],type:p.type||'',ifType:p.ifType||'',ifModport:p.ifModport||''});
+        }
       }
     }
   }
@@ -269,7 +323,7 @@ function _deriveLegacyWrapMeta(data,filename){
   const params=(data.configuration?.topParams||[]).map(p=>({name:p.name,default:p.default??p.value??'1',value:p.default??p.value??'1'}));
   return {
     moduleName:data.configuration?.topName||filename.replace(/\.mica\.json$/i,'').replace(/\.json$/i,''),
-    params,ports,portGroups:[],pinMap,
+    imports:[...imports].sort(),params,ports,portGroups:[],pinMap,
     portSignature:typeof _computePortSignature==='function'?_computePortSignature(ports):''
   };
 }
@@ -304,6 +358,7 @@ function loadWrapJsonObject(data,filename){
     source:`// Wrap JSON: ${filename} (${modName})\n`
   };
   if(prevMod?._savedGroupTemplate)mod._savedGroupTemplate=prevMod._savedGroupTemplate;
+  if(prevMod?._savedGroupTemplates)mod._savedGroupTemplates=prevMod._savedGroupTemplates;
   parser.modules[key]=mod;
   parser.sourceFiles[filename]=JSON.stringify(wm,null,2);
   if(typeof corpus!=='undefined'&&corpus)corpus.updateModule(key,mod);
@@ -444,10 +499,11 @@ function loadFiles(files){
           okCount++;
         }catch(err){failCount++;toast('Wrap JSON failed: '+err.message,'error');}
       }else{
-        try{parser.parseFile(name,text);okCount++;}catch(e){failCount++;console.error(e);toast(`Parse failed (${name}): ${e.message||e}`,'error');}
+        try{parser.parseFile(name,text,{deferBackfill:true,deferRefresh:true});okCount++;}catch(e){failCount++;console.error(e);toast(`Parse failed (${name}): ${e.message||e}`,'error');}
       }
     }
-    refreshModuleList();updateBottomSource();_deferHighlight();
+    if(typeof parser.finishBatchParse==='function')parser.finishBatchParse();
+    refreshModuleList();updateBottomSource();
     if(typeof renderAllInstances==='function')renderAllInstances();
     if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
     if(typeof updateProps==='function')updateProps();
@@ -559,20 +615,25 @@ function filterModuleList(){
 }
 function removeFile(fn){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  const ks=Object.keys(parser.modules).filter(k=>k.startsWith(fn+'::'));
+  const ks=[...Object.keys(parser.modules),...Object.keys(parser.unresolvedModules||{})].filter(k=>k.startsWith(fn+'::'));
   const affected=Object.values(instances).filter(inst=>ks.includes(inst.moduleKey));
   if(affected.length>0&&!confirm(`Remove ${fn} and delete ${affected.length} instance(s) that reference it from the canvas?`))return;
   saveSnapshot({includeParser:true});
-  const affectedKeys=new Set(ks);
-  for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true});
-  for(const k of ks){delete parser.modules[k];if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);}delete parser.sourceFiles[fn];
+  for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true,deferRender:true});
+  if(affected.length>0&&typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
+  for(const k of ks){delete parser.unresolvedModules[k];delete parser.modules[k];if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);}delete parser.sourceFiles[fn];
+  parser.externalRefs=(parser.externalRefs||[]).filter(f=>f!==fn);
   for(const m of Object.values(parser.modules||{})){
     if(m.wrapFilename===fn){delete m.wrapData;delete m.wrapMeta;delete m.wrapFilename;}
   }
   parser.defines={};
   parser.packages={};
   parser.structs={};
-  parser.missingIncludes=[];
+  parser.fileUnitParams={};
+  parser.fileUnitImports={};
+  parser.unitParams={};
+  parser._unitParamFiles={};
+  parser.fileMissingIncludes={};parser.missingIncludes=[];
   parser.parseWarnings=[];
   parser.fileIncludes={};
   for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
@@ -581,13 +642,18 @@ function removeFile(fn){
     parser.fileIncludes[fName]=[];
     const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
     if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
+    let uCtx={};
+    if(typeof parser._parseUnitDecls==='function')uCtx=parser._parseUnitDecls(fName,pre).unitEvalCtx||{};
     if(typeof parser._parseStructs==='function'){
       const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
-      parser._parseStructs(noPkg,null,{});
+      parser._parseStructs(noPkg,null,uCtx);
     }
   }
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  if(typeof updateProps==='function')updateProps();
+  if(typeof scanErrors==='function')scanErrors();
   toast(`Removed ${fn}${affected.length?` and ${affected.length} instance(s)`:''}`,'info');
   logMsg(`Removed file: ${fn}${affected.length?`, deleted ${affected.length} instance(s)`:''}`);
 }
@@ -600,18 +666,20 @@ function clearAllFiles(){
   ])];
   if(!files.length){toast('No imported files to clear','info');return;}
   const fileSet=new Set(files);
-  const ks=Object.keys(parser.modules||{}).filter(k=>!k.startsWith('__user__::')&&(fileSet.has(parser.modules[k]?.filename)||files.some(f=>k.startsWith(f+'::'))));
+  const ks=[...Object.keys(parser.modules||{}),...Object.keys(parser.unresolvedModules||{})].filter(k=>!k.startsWith('__user__::')&&(fileSet.has(parser.modules[k]?.filename)||files.some(f=>k.startsWith(f+'::'))));
   const affected=Object.values(instances).filter(inst=>ks.includes(inst.moduleKey));
   const msg=affected.length>0
     ?`Clear all ${files.length} imported file(s) and delete ${affected.length} instance(s) that reference them from the canvas?`
     :`Clear all ${files.length} imported file(s)?`;
   if(!confirm(msg))return;
   saveSnapshot({includeParser:true});
-  for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true});
+  for(const inst of affected)deleteInstance(inst.id,{skipSnapshot:true,deferRender:true});
+  if(affected.length>0&&typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
   for(const k of ks){
     delete parser.modules[k];
     if(typeof corpus!=='undefined'&&corpus)corpus.removeModule(k);
   }
+  parser.externalRefs=[];parser.unresolvedModules={};
   for(const f of files)delete parser.sourceFiles[f];
   for(const m of Object.values(parser.modules||{})){
     if(m.wrapFilename&&fileSet.has(m.wrapFilename)){delete m.wrapData;delete m.wrapMeta;delete m.wrapFilename;}
@@ -620,7 +688,11 @@ function clearAllFiles(){
   parser.defines={};
   parser.packages={};
   parser.structs={};
-  parser.missingIncludes=[];
+  parser.fileUnitParams={};
+  parser.fileUnitImports={};
+  parser.unitParams={};
+  parser._unitParamFiles={};
+  parser.fileMissingIncludes={};parser.missingIncludes=[];
   parser.parseWarnings=[];
   parser.fileIncludes={};
   for(const [fName,code] of Object.entries(parser.sourceFiles||{}).sort((a,b)=>_micaFileOrder(a[0],a[1])-_micaFileOrder(b[0],b[1]))){
@@ -629,13 +701,18 @@ function clearAllFiles(){
     parser.fileIncludes[fName]=[];
     const pre=parser._preprocess(code||'',new Set(),null,{headerOnly:(code||'').length>2*1024*1024});
     if(typeof parser._parsePackages==='function')parser._parsePackages(pre);
+    let uCtx={};
+    if(typeof parser._parseUnitDecls==='function')uCtx=parser._parseUnitDecls(fName,pre).unitEvalCtx||{};
     if(typeof parser._parseStructs==='function'){
       const noPkg=pre.replace(/(?<!end)\bpackage\s+(?:automatic\s+|static\s+)?\w+\s*;[\s\S]*?endpackage\b/g,s=>parser._blankPreserve(s));
-      parser._parseStructs(noPkg,null,{});
+      parser._parseStructs(noPkg,null,uCtx);
     }
   }
   for(const inst of Object.values(instances))inst.invalidateMeta?.();
   refreshModuleList();updateBottomSource();renderAllInstances();
+  if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+  if(typeof updateProps==='function')updateProps();
+  if(typeof scanErrors==='function')scanErrors();
   toast(`Cleared ${files.length} file(s)${affected.length?` and ${affected.length} instance(s)`:''}`,'info');
   logMsg(`Cleared all ${files.length} file(s)${affected.length?`, deleted ${affected.length} instance(s)`:''}`);
 }
@@ -673,8 +750,13 @@ function showModuleSource(modDef){
     });
   }
 }
+let _bottomSourceDirty=false;
+let _pendingSourceMod=null;
 function showModuleSourceQuiet(modDef){
-  const el=document.getElementById('bottom-source');
+  _pendingSourceMod=modDef||null;
+  const el=typeof document!=='undefined'?document.getElementById('bottom-source'):null;
+  if(!el||el.style.display==='none'){_bottomSourceDirty=true;return;}
+  _bottomSourceDirty=false;
   const fullSrc=parser.sourceFiles[modDef.filename];
   highlightSV(el.querySelector('code'),fullSrc||'');
   if(fullSrc&&modDef.srcPos!=null){
@@ -686,38 +768,25 @@ function showModuleSourceQuiet(modDef){
     });
   }
 }
-let _highlightTimer=null;
-function _deferHighlight(){
-  clearTimeout(_highlightTimer);
-  _highlightTimer=setTimeout(()=>{
-    const code=document.querySelector('#bottom-source code');
-    if(code&&code.dataset.needsHighlight==='1'){
-      const txt=code.textContent;
-      if(txt&&txt.length<=200000&&typeof Prism!=='undefined'){
-        const lang=Prism.languages.verilog||Prism.languages.clike;
-        code.innerHTML=Prism.highlight(txt,lang,'systemverilog');
-        code.dataset.needsHighlight='0';
-      }
-    }
-  },500);
-}
 function updateBottomSource(){
   if(typeof document==='undefined')return;
+  const srcEl=document.getElementById('bottom-source');
   const code=document.querySelector('#bottom-source code');
   if(!code)return;
+  const srcTab=document.querySelector('#bottom-tabs .btab[data-tab="source"]');
+  const isVisible=(srcTab&&srcTab.classList.contains('active'))||(srcEl&&srcEl.style.display!=='none');
+  if(!isVisible){_bottomSourceDirty=true;_pendingSourceMod=null;return;}
+  _bottomSourceDirty=false;
+  if(_pendingSourceMod&&parser.sourceFiles[_pendingSourceMod.filename]){
+    const m=_pendingSourceMod;_pendingSourceMod=null;
+    showModuleSourceQuiet(m);return;
+  }
+  _pendingSourceMod=null;
   const fns=Object.keys(parser.sourceFiles);
   if(fns.length===0){code.innerHTML='<span class="no-content">No files loaded.</span>';return;}
-  // Only highlight if source tab is visible; otherwise just store text
-  const srcTab=document.querySelector('#bottom-tabs .btab[data-tab="source"]');
-  const isVisible=srcTab&&srcTab.classList.contains('active');
   let txt='';
   for(const fn of fns){txt+=`// ========== ${fn} ==========\n${parser.sourceFiles[fn]}\n\n`;}
-  if(isVisible){
-    highlightSV(code,txt);
-  }else{
-    code.textContent=txt;
-    code.dataset.needsHighlight='1';
-  }
+  highlightSV(code,txt);
 }
 // [v3.1 1.4] OS File Drag-and-Drop Import (.v/.sv/.vh/.svh RTL & .json Workspace)
 (function _initOsFileDrop(){

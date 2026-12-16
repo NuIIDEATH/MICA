@@ -28,8 +28,11 @@ function deleteInstance(id,opts={}){
   if(inst.moduleKey&&inst.moduleKey.startsWith('__user__::')&&!Object.values(instances).some(x=>x.moduleKey===inst.moduleKey)){
     delete parser.modules[inst.moduleKey];
   }
-  rebuildWrapperHierarchy();
-  renderAllInstances();renderAllConnectionsRaf();updateProps();logMsg(`Deleted instance: ${inst.instanceName}`);
+  if(!opts.deferRender){
+    rebuildWrapperHierarchy();
+    renderAllInstances();renderAllConnectionsRaf();updateProps();
+  }
+  logMsg(`Deleted instance: ${inst.instanceName}`);
 }
 function duplicateInstance(id){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
@@ -77,8 +80,10 @@ function duplicateInstance(id){
           copied++;
         }
       }else if(dstInSel){
-        // Destination in selected set → copy incoming connection to new copy
+        // Destination in selected set → copy incoming connection to new copy (skip scalar interface ports)
         const ndid=oldToNew[c.dstInst];
+        const dpObj=instances[ndid]?.getPort(c.dstPort);
+        if(dpObj?.direction==='interface'&&!/monitor/i.test(dpObj.ifModport||''))continue;
         if(ndid){
           connections.push({id:'c'+(connIdCounter++),srcInst:c.srcInst,srcPort:c.srcPort,dstInst:ndid,dstPort:c.dstPort,warn:c.warn,srcSlice:c.srcSlice??null,dstSlice:c.dstSlice??null,netName:null,invert:!!c.invert});
           copied++;
@@ -122,6 +127,8 @@ function duplicateInstance(id){
   let copied=0;
   for(const c of [...connections]){
     if(c.dstInst===id){
+      const dpObj=inst.getPort(c.dstPort);
+      if(dpObj?.direction==='interface'&&!/monitor/i.test(dpObj.ifModport||''))continue;
       // Direct push to avoid double snapshot; remap self-loop srcInst to new copy
       const newSrcInst=c.srcInst===id?inst.id:c.srcInst;
       const ex=connections.find(x=>x.srcInst===newSrcInst&&x.srcPort===c.srcPort&&x.dstInst===inst.id&&x.dstPort===c.dstPort&&(x.srcSlice??null)===(c.srcSlice??null)&&(x.dstSlice??null)===(c.dstSlice??null));
@@ -132,7 +139,7 @@ function duplicateInstance(id){
     }
   }
   refreshConnectionWarnings();
-  renderAllInstances();selectInstance(inst.id);
+  renderAllInstances();if(typeof document!=='undefined'&&typeof selectInstance==='function')selectInstance(inst.id);
   toast(`Duplicated → ${inst.instanceName}${copied>0?`, ${copied} connection(s) copied`:''}`,'success');
   logMsg(`Duplicated ${src.instanceName} → ${inst.instanceName} + ${copied} connections`);
 }

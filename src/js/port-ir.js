@@ -183,15 +183,19 @@ function _evalPortBitsFallback(port, params) {
     return (hi !== null && lo !== null) ? Math.abs(hi - lo) + 1 : null;
   };
   let bits = 1;
-  const _BUILTIN_TYPE_BITS = { byte: 8, shortint: 16, int: 32, integer: 32, longint: 64 };
   if (port.type) {
-    const cleanT = String(port.type).replace(/\b(?:wire|reg|logic|bit|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-    if (_BUILTIN_TYPE_BITS[cleanT]) {
-      bits = _BUILTIN_TYPE_BITS[cleanT];
-    } else if (cleanT) {
-      const st = typeof parser !== 'undefined' && typeof parser.getStruct === 'function' ? parser.getStruct(cleanT) : null;
-      if (st && typeof st.totalBits === 'number' && st.totalBits > 0) bits = st.totalBits;
-      else return null;
+    const intBits = typeof _builtinTypeBits === 'function' ? _builtinTypeBits(port.type) : null;
+    if (intBits) {
+      bits = intBits;
+    } else {
+      const cleanT = typeof _normalizePortType === 'function'
+        ? _normalizePortType(port.type)
+        : String(port.type).replace(/\b(?:wire|reg|logic|bit|byte|shortint|int|integer|longint|tri|wand|wor|supply0|supply1|signed|unsigned|var)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+      if (cleanT) {
+        const st = typeof parser !== 'undefined' && typeof parser.getStruct === 'function' ? parser.getStruct(cleanT) : null;
+        if (st && typeof st.totalBits === 'number' && st.totalBits > 0) bits = st.totalBits;
+        else return null;
+      }
     }
   }
   if (port.width) {

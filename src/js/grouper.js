@@ -282,6 +282,21 @@ class PortGrouper {
       if (_PROTO_STEM_ABBREV[lower]) {
         addPat([_PROTO_STEM_ABBREV[lower]]);
       }
+      // [v3.7.2 P1-9] Split *chk / *chkN / *par suffixes for snake_case matching (e.g. paddrchk -> ['paddr','chk'], ['p','addr','chk'])
+      const pm = lower.match(/^([a-z0-9]+?)(chk\d*|par)$/);
+      if (pm) {
+        const [, base, sfx] = pm;
+        addPat([base, sfx]);
+        for (const ch of _PROTO_CH_PREFIXES) {
+          if (base.startsWith(ch) && base.length > ch.length) {
+            const stem = base.slice(ch.length);
+            if (_PROTO_KNOWN_STEMS.has(stem) || stem.length >= 2) {
+              addPat([ch, stem, sfx]);
+              break;
+            }
+          }
+        }
+      }
     } else {
       // Multi-part signal with underscore: try abbreviating last token
       const parts = lower.split('_');
@@ -299,6 +314,7 @@ class PortGrouper {
   _ensureCompiled() {
     if (this._compiled) return this._compiled;
     const compiled = {};
+    const lastTokenIndex = new Map();
     for (const [protoName, pdef] of Object.entries(this.protocols)) {
       const globalSet = new Set((pdef.global || []).map(s => s.toLowerCase()).filter(s => /clk|clock|rst|reset|por/i.test(s)));
       const nonGlobalSigs = (pdef.signals || []).filter(s => !globalSet.has(s.toLowerCase()));
@@ -308,6 +324,14 @@ class PortGrouper {
       }
       // Sort by character length descending, then token count descending
       allPatterns.sort((a, b) => b.charLen - a.charLen || b.tokens.length - a.tokens.length);
+      for (let patRank = 0; patRank < allPatterns.length; patRank++) {
+        const pat = allPatterns[patRank];
+        const lastTok = pat.tokens[pat.tokens.length - 1];
+        if (!lastTok) continue;
+        let arr = lastTokenIndex.get(lastTok);
+        if (!arr) { arr = []; lastTokenIndex.set(lastTok, arr); }
+        arr.push({ protoName, pat, patRank });
+      }
       compiled[protoName] = {
         pdef,
         globalSet,
@@ -316,6 +340,7 @@ class PortGrouper {
         patterns: allPatterns,
       };
     }
+    Object.defineProperty(compiled, '__lastTokenIndex', { value: lastTokenIndex, enumerable: false });
     this._compiled = compiled;
     return compiled;
   }
@@ -637,38 +662,65 @@ class PortGrouper {
     const _hasCanToken = e => e.meta.tokens.some(t => /^can(?:fd\d*|\d+|h|l|tx|rx)?$/.test(t)) || /^can(?:fd\d*|\d+|h|l|tx|rx)?(?:_|$)/i.test(e.p.name);
     const _hasI3cToken = e => e.meta.tokens.some(t => /^i3c\d*$/.test(t)) || /^i3c\d*(?:_|$)/i.test(e.p.name);
     const _hasIpiToken = e => e.meta.tokens.some(t => /^ipi\d*$/.test(t)) || /^ipi\d*(?:_|$)/i.test(e.p.name);
-    for (const [protoName, comp] of Object.entries(compiled)) {
+    const lastTokenIndex = compiled.__lastTokenIndex;
+    const _protoAllowedForEntry = (protoName, e, isParPort) => {
+      const comp = compiled[protoName];
       const isSingleEnded = _SINGLE_ENDED_PROTOS.has(protoName) || _SINGLE_ENDED_PROTOS.has(comp.pdef?.family);
-      const protoParitySigs = new Set((comp.pdef?.signals || []).filter(s => _isParityPort(s)));
-      const buckets = new Map();
-      for (const e of nonPragmaEntries) {
-        // [v3.7 P1-11 + micasoc2 P1-17] Exclude parity/check sideband ports unless explicitly part of protocol's official signals (e.g. UCIe-FDI lp_corrupt_crc)
-        const isParPort = _isParityPort(e.p.name);
-        if (isParPort && protoParitySigs.size === 0) continue;
-        // [v3.7.1 P1-8] Single-ended serial/GPIO protocols must never absorb differential pairs
-        if (isSingleEnded && e.meta.isDiffPair === true) continue;
-        // [v3.7.1 P1-8] Exclude CAN-prefixed ports from UART; require CAN token for CAN protocol
-        if (protoName === 'UART' && _hasCanToken(e)) continue;
-        if (protoName === 'CAN' && !_hasCanToken(e)) continue;
-        // [v3.7.1 Spec Alignment] Disambiguate I3C vs I2C_EXT, and MIPI-IPI vs DPI
-        if (protoName === 'I2C_EXT' && _hasI3cToken(e)) continue;
-        if (protoName === 'I3C' && !_hasI3cToken(e)) continue;
-        if (protoName === 'DPI' && _hasIpiToken(e)) continue;
-        let hit = this._matchTokensWithPatterns(e.meta.tokens, comp.patterns);
-        // Also try rawTokens when direction suffix (_in/_out) is part of the canonical signal name (e.g. I2C_INT scl_in/scl_out)
-        if (!hit && e.meta.rawTokens && e.meta.rawTokens.length !== e.meta.tokens.length) {
-          hit = this._matchTokensWithPatterns(e.meta.rawTokens, comp.patterns);
+      if (isSingleEnded && e.meta.isDiffPair === true) return false;
+      if (protoName === 'UART' && _hasCanToken(e)) return false;
+      if (protoName === 'CAN' && !_hasCanToken(e)) return false;
+      if (protoName === 'I2C_EXT' && _hasI3cToken(e)) return false;
+      if (protoName === 'I3C' && !_hasI3cToken(e)) return false;
+      if (protoName === 'DPI' && _hasIpiToken(e)) return false;
+      return true;
+    };
+    const _scanTokensIndexed = (toks, e, isParPort, bestByProto, skipProtos) => {
+      if (!toks || !toks.length) return;
+      for (let pos = toks.length - 1; pos >= 0; pos--) {
+        const cands = lastTokenIndex.get(toks[pos]);
+        if (!cands) continue;
+        for (let ci = 0; ci < cands.length; ci++) {
+          const { protoName, pat, patRank } = cands[ci];
+          if (skipProtos && skipProtos.has(protoName)) continue;
+          const prev = bestByProto.get(protoName);
+          if (prev && prev.patRank <= patRank) continue;
+          const plen = pat.tokens.length;
+          const i = pos - plen + 1;
+          if (i < 0) continue;
+          if (plen === 1 && pat.charLen <= 3 && i + 1 < toks.length) {
+            const tail = toks.slice(i + 1);
+            if (!tail.every(t => /^\d+$/.test(t) || /^[ms]\d*$/.test(t) || /^(?:in|out|i|o|n|b)$/.test(t))) continue;
+          }
+          let ok = true;
+          for (let k = 0; k < plen - 1; k++) {
+            if (toks[i + k] !== pat.tokens[k]) { ok = false; break; }
+          }
+          if (!ok) continue;
+          if (!_protoAllowedForEntry(protoName, e, isParPort)) continue;
+          if (isParPort && !/(?:chk\d*|par|parity|ecc|crc)$/i.test(pat.sig)) continue;
+          const rawResidual = [...toks.slice(0, i), ...toks.slice(i + plen)];
+          const residual = rawResidual.filter(t => !_BUSKEY_DIR_STOP.has(t));
+          bestByProto.set(protoName, { patRank, pos, sig: pat.sig, residualKey: residual.join('_') });
         }
-        if (!hit) continue;
-        if (isParPort && !protoParitySigs.has(hit.sig)) continue;
+      }
+    };
+    for (const e of nonPragmaEntries) {
+      const isParPort = _isParityPort(e.p.name);
+      const bestByProto = new Map();
+      _scanTokensIndexed(e.meta.tokens, e, isParPort, bestByProto, null);
+      if (e.meta.rawTokens && e.meta.rawTokens.length !== e.meta.tokens.length) {
+        const firstPassProtos = new Set(bestByProto.keys());
+        _scanTokensIndexed(e.meta.rawTokens, e, isParPort, bestByProto, firstPassProtos);
+      }
+      for (const [protoName, hit] of bestByProto.entries()) {
+        let buckets = protoRawBuckets.get(protoName);
+        if (!buckets) { buckets = new Map(); protoRawBuckets.set(protoName, buckets); }
         const rk = hit.residualKey;
         if (!buckets.has(rk)) buckets.set(rk, []);
         buckets.get(rk).push({ entry: e, sig: hit.sig, residualKey: rk });
-
         if (!allResidualSignals.has(rk)) allResidualSignals.set(rk, new Set());
         allResidualSignals.get(rk).add(hit.sig);
       }
-      if (buckets.size > 0) protoRawBuckets.set(protoName, buckets);
     }
 
     // For each protocol, perform cross-channel merge, 1D window split, and hardware scoring
@@ -1068,7 +1120,15 @@ class PortGrouper {
         if (p0 && p0.count === N) { divPorts.push({ p, w: 1, lo: p0.lo, mode: 'packed2d' }); continue; }
       }
       if (bits != null && bits >= N && bits % N === 0) {
-        divPorts.push({ p, w: bits / N, lo: 0, mode: 'packed1d' });
+        let lo = 0, asc = false;
+        if (packedBrackets.length >= 1) {
+          const parts = typeof _splitTopColon === 'function' ? _splitTopColon(packedBrackets[0]) : null;
+          if (parts && typeof _resolveExpr === 'function') {
+            const msb = _resolveExpr(parts[0], evalParams), lsb = _resolveExpr(parts[1], evalParams);
+            if (msb !== null && lsb !== null) { lo = Math.min(msb, lsb); asc = lsb > msb; }
+          }
+        }
+        divPorts.push({ p, w: bits / N, lo, asc, mode: 'packed1d' });
       } else {
         leftover.push(pn);
       }
@@ -1081,12 +1141,13 @@ class PortGrouper {
       const idx = order === 'msb' ? (N - 1 - i) : i;
       const portSlices = {};
       let sliceMode = 'packed1d';
-      for (const { p, w, lo, mode } of divPorts) {
+      for (const { p, w, lo, asc, mode } of divPorts) {
         if (mode === 'unpacked' || mode === 'packed2d') {
           sliceMode = mode;
           portSlices[p.name] = `[${(lo || 0) + idx}]`;
         } else {
-          portSlices[p.name] = w === 1 ? `[${idx}]` : `[${(idx + 1) * w - 1}:${idx * w}]`;
+          const baseLo = (lo || 0) + idx * w;
+          portSlices[p.name] = w === 1 ? `[${baseLo}]` : (asc ? `[${baseLo}:${baseLo + w - 1}]` : `[${baseLo + w - 1}:${baseLo}]`);
         }
       }
       const subSigMap = {};
@@ -1096,6 +1157,7 @@ class PortGrouper {
         role: grp.role || null,
         protocol: grp.protocol || null,
         family: grp.family || null,
+        ...(grp.channel ? { channel: grp.channel } : {}),
         origin: opts.origin || grp.origin || 'auto',
         locked: !!opts.locked,
         residualKey: grp.residualKey || '',

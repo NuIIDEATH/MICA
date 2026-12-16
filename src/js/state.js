@@ -147,9 +147,20 @@ function renderWrappers(){
     div.querySelector('.wrapper-type').addEventListener('blur',()=>{
       const nt=div.querySelector('.wrapper-type').textContent.trim();
       if(nt&&nt!==w.name){
+        if(typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(nt)){
+          div.querySelector('.wrapper-type').textContent=w.name;
+          if(typeof toast==='function')toast(`Invalid SV identifier: "${nt}"`,'error');
+          return;
+        }
         saveSnapshot();
+        const oldDefault='u_'+w.name.toLowerCase().replace(/[^a-z0-9_]/g,'_');
         w.name=nt;
-        w.instanceName='u_'+nt.toLowerCase().replace(/[^a-z0-9_]/g,'_');
+        if(w.instanceName===oldDefault){
+          let ni='u_'+nt.toLowerCase().replace(/[^a-z0-9_]/g,'_'),idx=1;
+          const used=new Set([...Object.values(instances||{}).map(x=>x.instanceName),...wrappers.filter(x=>x.id!==w.id).map(x=>x.instanceName)]);
+          while(used.has(ni))ni='u_'+nt.toLowerCase().replace(/[^a-z0-9_]/g,'_')+'_'+(++idx);
+          w.instanceName=ni;
+        }
         renderWrappers();updateProps();
       }
     });
@@ -186,6 +197,7 @@ function renderWrappers(){
     });
     instancesLayer.appendChild(div);
   }
+  if(typeof _notifyCanvasDirty==='function')_notifyCanvasDirty({minimap:true});
 }
 function selectAllInWrapper(wid,additive){
   const w=wrappers.find(wr=>wr.id===wid);if(!w||w.instances.size===0)return;
@@ -338,6 +350,8 @@ function applyWrapperDrag(dx,dy){
   for(const item of dragInfo._wrapperOrigins||[]){
     item.wrapper.x=item.x+dx;item.wrapper.y=item.y+dy;
     if(item.wrapper!==dragInfo.wrapper){item.wrapper._dragX=item.wrapper.x;item.wrapper._dragY=item.wrapper.y;}
+    const wEl=document.getElementById(item.wrapper.id);
+    if(wEl){wEl.style.left=item.wrapper.x+'px';wEl.style.top=item.wrapper.y+'px';}
   }
   for(const item of dragInfo._waypointOrigins||[]){
     item.wp.x=item.x+dx;item.wp.y=item.y+dy;
@@ -348,8 +362,6 @@ function applyWrapperDrag(dx,dy){
     item.dot.style.left=(item.left+dx)+'px';
     item.dot.style.top=(item.top+dy)+'px';
   }
-  resizeCanvasExtent();
-  renderWrappers();
   renderAllConnectionsRaf();
 }
 let connIdCounter=0; let bottomVisible=true; let instHueCounter=0;
@@ -365,6 +377,8 @@ function captureState(opts={}){
       x:w.x,y:w.y,w:w.w,h:w.h,instances:[...w.instances],
       collapsed:!!w.collapsed,portRenames:{...(w.portRenames||{})},params:JSON.parse(JSON.stringify(w.params||[]))})),
     confTopParams:typeof confTopParams!=='undefined'?JSON.parse(JSON.stringify(confTopParams||[])):[],
+    confLayoutDir:typeof confLayoutDir!=='undefined'?confLayoutDir:undefined,
+    confLayoutDensity:typeof confLayoutDensity!=='undefined'?confLayoutDensity:undefined,
     confTopName:typeof confTopName!=='undefined'?confTopName:undefined,
     confUnconnInput:typeof confUnconnInput!=='undefined'?confUnconnInput:undefined,
     confExportPortOrder:typeof confExportPortOrder!=='undefined'?confExportPortOrder:undefined,
@@ -387,9 +401,28 @@ function captureState(opts={}){
     snap.confDefines=typeof confDefines!=='undefined'?confDefines:'';
     snap.parserPackages=JSON.parse(JSON.stringify(parser.packages||{}));
     snap.parserStructs=JSON.parse(JSON.stringify(parser.structs||{}));
+    snap.parserUnitParams=JSON.parse(JSON.stringify(parser.unitParams||{}));
+    snap.parserFileUnitParams=JSON.parse(JSON.stringify(parser.fileUnitParams||{}));
+    snap.parserFileUnitImports=JSON.parse(JSON.stringify(parser.fileUnitImports||{}));
+    snap.parserUnitParamFiles=JSON.parse(JSON.stringify(parser._unitParamFiles||{}));
+    snap.unresolvedModules=JSON.parse(JSON.stringify(parser.unresolvedModules||{}));
+    snap.externalRefs=[...(parser.externalRefs||[])];
+    snap.fileMissingIncludes=JSON.parse(JSON.stringify(parser.fileMissingIncludes||{}));
     snap.missingIncludes=[...(parser.missingIncludes||[])];
     snap.parseWarnings=JSON.parse(JSON.stringify(parser.parseWarnings||[]));
     snap.fileIncludes=JSON.parse(JSON.stringify(parser.fileIncludes||{}));
+  }
+  if(!opts.includeParser&&typeof parser!=='undefined'&&parser?.modules){
+    const sgt={};
+    for(const [k,m] of Object.entries(parser.modules)){
+      if(m?._savedGroupTemplate||m?._savedGroupTemplates){
+        sgt[k]={
+          one:m._savedGroupTemplate?JSON.parse(JSON.stringify(m._savedGroupTemplate)):null,
+          map:m._savedGroupTemplates?JSON.parse(JSON.stringify(m._savedGroupTemplates)):null,
+        };
+      }
+    }
+    snap.savedGroupTemplates=sgt;
   }
   // [D8] Strip derived memory-only caches (_meta, _diffPair) from snapshots/exports
   const stripPortDerived=p=>{const c={...p};delete c._meta;delete c._diffPair;return c;};
@@ -464,6 +497,8 @@ function _restoreSnapshot(snap){
   if(typeof confTopParams!=='undefined'&&Array.isArray(snap.confTopParams)){
     confTopParams=JSON.parse(JSON.stringify(snap.confTopParams));
   }
+  if(snap.confLayoutDir!==undefined)confLayoutDir=snap.confLayoutDir;
+  if(snap.confLayoutDensity!==undefined)confLayoutDensity=snap.confLayoutDensity;
   if(typeof confTopName!=='undefined'&&snap.confTopName!==undefined)confTopName=snap.confTopName;
   if(typeof confUnconnInput!=='undefined'&&snap.confUnconnInput!==undefined)confUnconnInput=snap.confUnconnInput;
   if(typeof confExportPortOrder!=='undefined'&&snap.confExportPortOrder!==undefined)confExportPortOrder=snap.confExportPortOrder;
@@ -483,18 +518,38 @@ function _restoreSnapshot(snap){
     if(typeof confDefines!=='undefined'&&snap.confDefines!==undefined)confDefines=snap.confDefines;
     parser.packages=JSON.parse(JSON.stringify(snap.parserPackages||{}));
     parser.structs=JSON.parse(JSON.stringify(snap.parserStructs||{}));
+    parser.unitParams=JSON.parse(JSON.stringify(snap.parserUnitParams||{}));
+    parser.fileUnitParams=JSON.parse(JSON.stringify(snap.parserFileUnitParams||{}));
+    parser.fileUnitImports=JSON.parse(JSON.stringify(snap.parserFileUnitImports||{}));
+    parser._unitParamFiles=JSON.parse(JSON.stringify(snap.parserUnitParamFiles||{}));
+    parser.unresolvedModules=JSON.parse(JSON.stringify(snap.unresolvedModules||{}));
+    parser.externalRefs=[...(snap.externalRefs||[])];
+    parser.fileMissingIncludes=JSON.parse(JSON.stringify(snap.fileMissingIncludes||{}));
     parser.missingIncludes=[...(snap.missingIncludes||[])];
     parser.parseWarnings=JSON.parse(JSON.stringify(snap.parseWarnings||[]));
     parser.fileIncludes=JSON.parse(JSON.stringify(snap.fileIncludes||{}));
     if(typeof corpus!=='undefined'&&corpus)corpus.rebuild(parser.modules);
+  }else if(snap.savedGroupTemplates&&typeof parser!=='undefined'&&parser?.modules){
+    for(const [k,m] of Object.entries(parser.modules)){
+      if(!m)continue;
+      const saved=snap.savedGroupTemplates[k];
+      if(saved){
+        if(saved.one)m._savedGroupTemplate=JSON.parse(JSON.stringify(saved.one));
+        else delete m._savedGroupTemplate;
+        if(saved.map)m._savedGroupTemplates=JSON.parse(JSON.stringify(saved.map));
+        else delete m._savedGroupTemplates;
+      }else{
+        delete m._savedGroupTemplate;
+        delete m._savedGroupTemplates;
+      }
+    }
   }
   if(typeof matcher!=='undefined'&&matcher)matcher.restoreRules(snap.pbeRules||null);
   // Restore instances from snapshot
   instances={};connections=snap.connections.map(c=>({...c}));
   const restoreCounters={nextId:snap.nextId,connIdCounter:snap.connIdCounter,instHueCounter:snap.instHueCounter};
   for(const [id,idata] of Object.entries(snap.instances)){
-    const modDef=parser.getModule(idata.moduleKey);
-    if(!modDef)continue;
+    const modDef=parser.getModule(idata.moduleKey)||parser.unresolvedModules?.[idata.moduleKey]||{key:idata.moduleKey,name:idata.moduleName,ports:idata.ports||[],params:[]};
     const inst=new Instance(modDef,idata.x,idata.y);
     inst.id=idata.id;inst.instanceName=idata.instanceName;
     inst.params={...idata.params};inst.portGroups=JSON.parse(JSON.stringify(idata.portGroups));
@@ -530,6 +585,8 @@ function updateUndoButtons(){
   const ub=document.getElementById('btn-undo'),rb=document.getElementById('btn-redo');
 if(ub){ub.style.opacity=undoStack.length>0?'1':'0.4';ub.dataset.tip=`Undo (Ctrl+Z) — ${undoStack.length} steps`;}
 if(rb){rb.style.opacity=redoStack.length>0?'1':'0.4';rb.dataset.tip=`Redo (Ctrl+Y) — ${redoStack.length} steps`;}
+const dd=document.getElementById('dirty-dot');
+if(dd)dd.style.display=_isDirty?'inline':'none';
 }
 // ============================================================
 // [mica_wrap 2.4 & 2.5] READ-ONLY DRILL-DOWN & UNPACK TO LOCAL WRAPPER
@@ -564,8 +621,8 @@ function enterWrapDrillDown(instId){
     pbeRules:typeof matcher!=='undefined'&&matcher?.captureRules?matcher.captureRules():null,
     isDirty:_isDirty
   };
-  _viewStack.push(parentFrame);
-  loadWorkspaceFromObject(JSON.parse(JSON.stringify(mod.wrapData)));
+  if(!_viewStack.length)_flushAutoSave();
+  loadWorkspaceFromObject(mod.wrapData,{enterFrame:parentFrame});
   undoStack=[];redoStack=[];_isDirty=false;
   updateUndoButtons();
   _renderDrillBreadcrumb();
@@ -573,8 +630,8 @@ function enterWrapDrillDown(instId){
 }
 function exitWrapDrillDown(){
   if(_viewStack.length===0)return;
-  const frame=_viewStack.pop();
-  loadWorkspaceFromObject(frame.payload);
+  const frame=_viewStack[_viewStack.length-1];
+  loadWorkspaceFromObject(frame.payload,{exitFrame:true});
   undoStack=frame.undoStack;redoStack=frame.redoStack;_isDirty=frame.isDirty;
   if(frame.pbeRules&&typeof matcher!=='undefined'&&matcher?.restoreRules)matcher.restoreRules(frame.pbeRules);
   updateUndoButtons();
@@ -586,6 +643,12 @@ function unpackWrapToLocal(instId,opts={}){
   const mod=inst?parser.modules[inst.moduleKey]:null;
   if(!inst||!mod?.wrapData){if(typeof toast==='function')toast('Cannot unpack: no Wrap JSON','error');return null;}
   const wd=JSON.parse(JSON.stringify(mod.wrapData));
+  for(const d of Object.values(wd.instances||{})){
+    const child=wd.modules?.[d.moduleKey];
+    if(child&&d.moduleKey.startsWith('__user__::')&&child.userContent===undefined&&typeof d._userContent==='string'){
+      child.userContent=d._userContent;
+    }
+  }
   if(!opts.skipSnapshot)saveSnapshot({includeParser:true});
   // 1. Merge child modules, sourceFiles, defines & packages (remap colliding __user__:: keys)
   const modKeyRemap={};
@@ -604,6 +667,11 @@ function unpackWrapToLocal(instId,opts={}){
   if(wd.parserDefines)Object.assign(parser.defines,wd.parserDefines);
   if(wd.parserPackages)Object.assign(parser.packages||{},wd.parserPackages);
   if(wd.parserStructs)Object.assign(parser.structs||{},wd.parserStructs);
+  if(wd.unitParams)Object.assign(parser.unitParams||={},wd.unitParams);
+  if(wd.parserUnitParams)Object.assign(parser.unitParams||={},wd.parserUnitParams);
+  if(wd.parserFileUnitParams)for(const [fn,up] of Object.entries(wd.parserFileUnitParams))if(!parser.fileUnitParams[fn])parser.fileUnitParams[fn]={...up};
+  if(wd.parserFileUnitImports)for(const [fn,imps] of Object.entries(wd.parserFileUnitImports))if(!parser.fileUnitImports[fn])parser.fileUnitImports[fn]=[...imps];
+  if(wd.parserUnitParamFiles)Object.assign(parser._unitParamFiles||={},wd.parserUnitParamFiles);
   // 2. Instantiate child instances with remapped unique IDs and offset positions
   const idMap={};
   const newInstIds=[];
@@ -648,7 +716,7 @@ function unpackWrapToLocal(instId,opts={}){
       _constSlices:JSON.parse(JSON.stringify(d._constSlices||{})),
       _sliceTopTies:{},
       _portOverrides:JSON.parse(JSON.stringify(d._portOverrides||{})),
-      _userContent:d._userContent
+      _userContent:md.userContent??d._userContent
     });
     if(Array.isArray(d.ports))ni.ports=JSON.parse(JSON.stringify(d.ports));
     ni.invalidateMeta?.();
@@ -740,6 +808,78 @@ function unpackWrapToLocal(instId,opts={}){
       }
     }
   }
+  const _foldSlice1D=(baseSl,subSl,targetPort)=>{
+    const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+    const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+    if(!bm||!sm)return null;
+    const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
+    // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
+    if(bm[2]==null&&hasUnpacked)return `${baseSl.trim()}${subSl.trim()}`;
+    if(hasUnpacked)return null;
+    const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
+    const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
+    const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
+    const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
+    if(nHi>hi)return null;
+    return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
+  };
+  for(const [topPort,list] of Object.entries(inst._sliceTopTies||{})){
+    for(const item of (Array.isArray(list)?list:[])){
+      for(const ref of (pinMap[topPort]||[])){
+        const pr=_parsePinRef(ref);if(!pr)continue;
+        const targetId=oldInstNameMap.get(pr.cName);
+        if(!targetId||!pr.cPort||!instances[targetId])continue;
+        const tInst=instances[targetId];
+        if(pr.cSlice){
+          const folded=_foldSlice1D(pr.cSlice,item.slice,tInst.getPort(pr.cPort));
+          if(folded){
+            if(!tInst._sliceTopTies)tInst._sliceTopTies={};
+            if(!Array.isArray(tInst._sliceTopTies[pr.cPort]))tInst._sliceTopTies[pr.cPort]=[];
+            tInst._sliceTopTies[pr.cPort].push({slice:folded,topName:item.topName});
+          }else if(typeof logMsg==='function'){
+            logMsg(`[WARN] unpackWrapToLocal: skipped nested sliceTopTie ${topPort}${item.slice} -> ${ref}`);
+          }
+        }else{
+          if(!tInst._sliceTopTies)tInst._sliceTopTies={};
+          if(!Array.isArray(tInst._sliceTopTies[pr.cPort]))tInst._sliceTopTies[pr.cPort]=[];
+          tInst._sliceTopTies[pr.cPort].push({slice:item.slice,topName:item.topName});
+        }
+      }
+    }
+  }
+  for(const [topPort,list] of Object.entries(inst._constSlices||{})){
+    for(const item of (Array.isArray(list)?list:[])){
+      for(const ref of (pinMap[topPort]||[])){
+        const pr=_parsePinRef(ref);if(!pr)continue;
+        const targetId=oldInstNameMap.get(pr.cName);
+        if(!targetId||!pr.cPort||!instances[targetId])continue;
+        const tInst=instances[targetId];
+        if(pr.cSlice){
+          const folded=_foldSlice1D(pr.cSlice,item.slice,tInst.getPort(pr.cPort));
+          if(folded){
+            if(!tInst._constSlices)tInst._constSlices={};
+            if(!Array.isArray(tInst._constSlices[pr.cPort]))tInst._constSlices[pr.cPort]=[];
+            tInst._constSlices[pr.cPort].push({slice:folded,value:item.value});
+          }else if(typeof logMsg==='function'){
+            logMsg(`[WARN] unpackWrapToLocal: skipped nested constSlice ${topPort}${item.slice} -> ${ref}`);
+          }
+        }else{
+          if(!tInst._constSlices)tInst._constSlices={};
+          if(!Array.isArray(tInst._constSlices[pr.cPort]))tInst._constSlices[pr.cPort]=[];
+          tInst._constSlices[pr.cPort].push({slice:item.slice,value:item.value});
+        }
+      }
+    }
+  }
+  for(const [topPort,fillVal] of Object.entries(inst._dstDefaultFill||{})){
+    for(const ref of (pinMap[topPort]||[])){
+      const pr=_parsePinRef(ref);if(!pr||pr.cSlice)continue;
+      const targetId=oldInstNameMap.get(pr.cName);
+      if(!targetId||!pr.cPort||!instances[targetId])continue;
+      if(!instances[targetId]._dstDefaultFill)instances[targetId]._dstDefaultFill={};
+      instances[targetId]._dstDefaultFill[pr.cPort]=fillVal;
+    }
+  }
   // 5. Remove original Wrap instance, preserve outer wrapper membership, and create deduplicated local Wrapper
   const containingWrappers=wrappers.filter(ow=>ow.instances?.has(instId));
   let outerParentId=null;
@@ -758,7 +898,7 @@ function unpackWrapToLocal(instId,opts={}){
   delete instances[instId];
   if(selectedId===instId)selectedId=null;
   multiSelected.delete(instId);
-  const usedModNames=new Set([...Object.values(parser.modules||{}).map(m=>m.name),...wrappers.map(x=>x.name)]);
+  const usedModNames=new Set([...Object.values(parser.modules||{}).map(m=>m.name),...wrappers.map(x=>x.name),...(typeof confTopName!=='undefined'&&confTopName?[confTopName]:[])]);
   let wModName=mod.name;
   if(usedModNames.has(wModName)){wModName=mod.name+'_local';let k=1;while(usedModNames.has(wModName))wModName=mod.name+'_local'+(++k);}
   usedModNames.add(wModName);
@@ -800,12 +940,4 @@ function unpackWrapToLocal(instId,opts={}){
   if(typeof toast==='function')toast(`Unpacked "${inst.instanceName}" to local Wrapper "${wModName}" (${newInstIds.length} inst)`,'success');
   if(typeof logMsg==='function')logMsg(`Unpacked Wrap ${inst.instanceName} → local Wrapper ${wModName}`);
   return w;
-}
-if(typeof document!=='undefined'){
-  document.addEventListener('keydown',e=>{
-    if(e.key==='Escape'&&isReadOnlyView()){
-      if(document.getElementById('quick-find-bar')||document.querySelector('.modal-overlay'))return;
-      e.preventDefault();e.stopImmediatePropagation();exitWrapDrillDown();
-    }
-  },true);
 }

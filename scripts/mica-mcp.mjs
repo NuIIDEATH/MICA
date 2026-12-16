@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// MICA v3.7.1 Zero-Dependency Companion MCP Server (Pure Node.js Headless Kernel + optional --open Browser HTTP/SSE Bridge)
+// MICA v3.7.2 Zero-Dependency Companion MCP Server (Pure Node.js Headless Kernel + optional --open Browser HTTP/SSE Bridge)
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -267,7 +267,7 @@ function mergeDefinesByKey(existingStr, newList) {
 
 async function parseFilelistRecursive(flAbsPath, opts = {}) {
   const visited = opts.visited || new Set();
-  const acc = opts.acc || { files: [], incDirs: [], defines: [], missingEnv: [], skippedLibFlags: [] };
+  const acc = opts.acc || { files: [], incDirs: [], defines: [], missingEnv: [], skippedLibFlags: [], skippedIncDirs: [] };
   const envMap = opts.envMap || process.env;
   const relativeToFile = !!opts.relativeToFile;
   if (visited.has(flAbsPath)) return acc;
@@ -337,7 +337,10 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
       for (const dirPart of tok.slice('+incdir+'.length).split('+').filter(Boolean)) {
         const dAbs = resolveRel(dirPart);
         const realD = _safeRealpathSync(dAbs);
-        if (workspaceRoot && !isPathInsideDir(realD, realWorkspaceRoot) && !realRoRoots.some(r => isPathInsideDir(realD, r))) continue;
+        if (workspaceRoot && !isPathInsideDir(realD, realWorkspaceRoot) && !realRoRoots.some(r => isPathInsideDir(realD, r))) {
+          acc.skippedIncDirs.push(`${dirPart} (${path.basename(flAbsPath)}:${lineNo})`);
+          continue;
+        }
         acc.incDirs.push(dAbs);
       }
       continue;
@@ -355,6 +358,8 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
         const realD = _safeRealpathSync(dAbs);
         if (!workspaceRoot || isPathInsideDir(realD, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(realD, r))) {
           acc.incDirs.push(dAbs);
+        } else {
+          acc.skippedIncDirs.push(`${nextTok.text} (${path.basename(flAbsPath)}:${lineNo})`);
         }
       }
       continue;
@@ -364,6 +369,8 @@ async function parseFilelistRecursive(flAbsPath, opts = {}) {
       const realD = _safeRealpathSync(dAbs);
       if (!workspaceRoot || isPathInsideDir(realD, realWorkspaceRoot) || realRoRoots.some(r => isPathInsideDir(realD, r))) {
         acc.incDirs.push(dAbs);
+      } else {
+        acc.skippedIncDirs.push(`${tok.slice(2)} (${path.basename(flAbsPath)}:${lineNo})`);
       }
       continue;
     }
@@ -529,7 +536,13 @@ const srcRoot = path.join(projectRoot, 'src');
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', `http://127.0.0.1:${cliPort || 80}`);
-    const pathname = decodeURIComponent(url.pathname);
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch (_) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad Request');
+      return;
+    }
 
     // 1. SSE command stream
     if (req.method === 'GET' && pathname === '/events') {
@@ -538,7 +551,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (activeSse) {
-        try { activeSse.end(); } catch (_) {}
+        try { activeSse.write('event: superseded\ndata: {}\n\n'); activeSse.end(); } catch (_) {}
+        for (const [id, entry] of pendingRpcs.entries()) {
+          clearTimeout(entry.timer);
+          pendingRpcs.delete(id);
+          entry.reject(new Error('Browser SSE connection superseded before replying'));
+        }
       }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -706,7 +724,7 @@ const TOOLS = [
   },
   {
     name: 'mica_apply',
-    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Returns all blocking newErrors + warningSummary + up to 10 warning samples. Supported ops & key fields: instantiate({module,name?,params?}), delete_instance({name}), rename_instance({name,newName}), set_params({name,params}), set_port_meta({target:"inst.port",kind?:"clk"|"rst"|"normal",activeLow?:bool,syncPeers?:bool(default true)}), connect({src,dst,srcSlice?,dstSlice?,invert?,netName?}), edit_connection({src,dst,srcSlice?,dstSlice?,newSrcSlice?,newDstSlice?,invert?,netName?}), connect_pattern({srcInst,dstInst,srcPattern,dstTemplate,srcSlice?,dstSlice?,invert?}), connect_bus({src:"i.g",dst:"i.g",includeMedium?}), auto_connect({instances?,categories?,minScore?}), disconnect({src?,dst?,srcSlice?,dstSlice?,netName?}), tie({target,value}), tie_ports({pattern,value:"0"|"1"|"float"|"top"|"top:<sharedName>"|"",instances?}), set_const_slices({target,slices}), set_dst_fill({target,fill:"0"|"1"}), expose_top({target,topName}), add_custom_protocol({definition}), group_op({instance,action:"auto_group"|"set_role"|"create"|"rename"|"add_ports"|"remove_ports"|"delete"|"split_slots"|"merge_slots",targetKind?:"port"|"clk"|"rst",group?,newName?,protocol?,role?,ports?,slotCount?,order?,syncPeers?:bool(default true)}), tie_group({target,value}), promote_group_to_top({target,prefix?}), clear_group_conns({target}), expand_interface({mode:"single"|"dual",target?,src?,dst?,name?}), expand_struct({target,name?}), create_user_module({name,ports,content?,instanceName?} — auto-instantiates u_<name>), wrap({name,instanceName?,instances,params?,portRenames?}), edit_wrapper({name,newName?,newInstanceName?,collapsed?,params?,portRenames?}), delete_wrapper({name}), unpack_wrap({name}), set_top_config({topName?,topParams?,defines?,unconnInput?:"empty"|"tie"|"block",exportPortOrder?:"decl"|"group"}), layout({direction?,density?,scope?}).',
+    description: 'Atomically execute declarative canvas ops in a single undoable transaction (with optional dryRun). Returns all blocking newErrors + warningSummary + up to 10 warning samples. Supported ops & key fields: instantiate({module,name?,params?}), delete_instance({name}), rename_instance({name,newName}), set_params({name,params}), set_port_meta({target:"inst.port",kind?:"clk"|"rst"|"normal",activeLow?:bool,syncPeers?:bool(default true)}), connect({src,dst,srcSlice?,dstSlice?,invert?,netName?}), edit_connection({src,dst,srcSlice?,dstSlice?,newSrcSlice?,newDstSlice?,invert?,netName?}), connect_pattern({srcInst,dstInst,srcPattern,dstTemplate,srcSlice?,dstSlice?,invert?}), connect_bus({src:"i.g",dst:"i.g",includeMedium?}), auto_connect({instances?,categories?,minScore?}), disconnect({src?,dst?,srcSlice?,dstSlice?,netName?}), tie({target,value}), tie_ports({pattern,value:"0"|"1"|"float"|"top"|"top:<sharedName>"|"",instances?}), set_const_slices({target,slices}), set_dst_fill({target,fill:"0"|"1"}), expose_top({target,topName}), add_custom_protocol({definition}), group_op({instance,action:"auto_group"|"set_role"|"create"|"rename"|"add_ports"|"remove_ports"|"delete"|"split_slots"|"merge_slots",targetKind?:"port"|"clk"|"rst",group?,newName?,protocol?,role?,ports?,slotCount?,order?,syncPeers?:bool(default true)}), tie_group({target,value}), promote_group_to_top({target,prefix?}), clear_group_conns({target}), expand_interface({mode:"single"|"dual",target?,src?,dst?,name?}), expand_struct({target,name?}), create_user_module({name,ports,content?,instanceName?,params?,imports?} — auto-instantiates u_<name>), edit_user_module({name,content?,addPorts?,removePorts?,updatePorts?,imports?,params?}), wrap({name,instanceName?,instances,params?,portRenames?}), edit_wrapper({name,newName?,newInstanceName?,collapsed?,params?,portRenames?}), delete_wrapper({name}), unpack_wrap({name}), set_top_config({topName?,topParams?,defines?,unconnInput?:"empty"|"tie"|"block",exportPortOrder?:"decl"|"group"}), layout({direction?,density?,scope?}).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -753,7 +771,7 @@ const TOOLS = [
           enum: ['self', 'standalone'],
           description: 'Filelist (.f) export mode: "self" (default — MICA-generated .sv only, relative paths, no upstream IP/+incdir+/+define+) or "standalone" (+define+, +incdir+, instantiated upstream RTL + generated .sv)',
         },
-        force: { type: 'boolean', description: 'Bypass unconnInput="block" export gate when true' },
+        force: { type: 'boolean', description: 'Bypass all blocking lint errors during export when true' },
       },
       additionalProperties: false,
     },
@@ -832,6 +850,7 @@ async function executeTool(name, args = {}) {
         for (const d of parsed.incDirs) { flIncDirs.push(d); loadedIncDirs.add(d); }
         for (const def of parsed.defines) flDefines.push(def);
         for (const sf of (parsed.skippedLibFlags || [])) flWarnings.push(`Skipped library flag: ${sf}`);
+        for (const sd of (parsed.skippedIncDirs || [])) flWarnings.push(`Skipped out-of-root incdir: ${sd}`);
       } else {
         if (!resolvedList.includes(abs)) resolvedList.push(abs);
       }
@@ -1000,19 +1019,22 @@ async function executeTool(name, args = {}) {
         absPathMap[disp] = abs;
       }
     }
+    const _relWorkspacePath = p => {
+      if (!realWorkspaceRoot) return p;
+      const realP = _safeRealpathSync(p);
+      return isPathInsideDir(realP, realWorkspaceRoot) ? path.relative(realWorkspaceRoot, realP) : p;
+    };
     const getDiskMetaForWorkspace = () => {
       const meta = {};
       if (loadedDisplayToAbs.size > 0) {
         const pathMapOut = {};
         for (const [disp, absP] of loadedDisplayToAbs.entries()) {
-          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
-            ? path.relative(workspaceRoot, absP)
-            : absP;
+          pathMapOut[disp] = _relWorkspacePath(absP);
         }
         meta.sourceFilePaths = pathMapOut;
       }
       if (loadedIncDirs.size > 0) {
-        meta.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
+        meta.incDirs = [...loadedIncDirs].map(d => _relWorkspacePath(d));
       }
       return meta;
     };
@@ -1053,31 +1075,31 @@ async function executeTool(name, args = {}) {
       if (loadedDisplayToAbs.size > 0) {
         const pathMapOut = {};
         for (const [disp, absP] of loadedDisplayToAbs.entries()) {
-          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
-            ? path.relative(workspaceRoot, absP)
-            : absP;
+          pathMapOut[disp] = _relWorkspacePath(absP);
         }
         data.sourceFilePaths = pathMapOut;
       }
       if (loadedIncDirs.size > 0) {
-        data.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
+        data.incDirs = [...loadedIncDirs].map(d => _relWorkspacePath(d));
       }
       return data;
     };
+    const safeWriteExportFile = async (fp, content, enc) => {
+      const safeFp = await resolveSafeFilePath(fp, { forWrite: true });
+      await fs.writeFile(safeFp, content, enc);
+      return safeFp;
+    };
     if (format === 'zip') {
       if (!art.zipBase64) return { ok: false, error: 'ZIP payload unavailable (fflate not loaded)' };
-      const zp = path.join(outDir, `${safeTop}.zip`);
-      await fs.writeFile(zp, Buffer.from(art.zipBase64, 'base64'));
+      const zp = await safeWriteExportFile(path.join(outDir, `${safeTop}.zip`), Buffer.from(art.zipBase64, 'base64'));
       written.push(zp);
     } else if (format === 'sv') {
-      const svp = path.join(outDir, `${safeTop}.sv`);
-      await fs.writeFile(svp, art.sv || '', 'utf8');
+      const svp = await safeWriteExportFile(path.join(outDir, `${safeTop}.sv`), art.sv || '', 'utf8');
       written.push(svp);
       writtenSvAbs.push(svp);
       if (art.micaJson) {
         attachDiskMetaToWorkspace(art.micaJson);
-        const jp = path.join(outDir, `${safeTop}.mica.json`);
-        await fs.writeFile(jp, JSON.stringify(art.micaJson, null, 2), 'utf8');
+        const jp = await safeWriteExportFile(path.join(outDir, `${safeTop}.mica.json`), JSON.stringify(art.micaJson, null, 2), 'utf8');
         written.push(jp);
       }
     } else {
@@ -1086,31 +1108,30 @@ async function executeTool(name, args = {}) {
       if (fileEntries.length > 0) {
         for (const [fn, content] of fileEntries) {
           const safeFn = path.basename(fn);
-          const fp = path.join(outDir, safeFn);
-          await fs.writeFile(fp, content, 'utf8');
+          const fp = await safeWriteExportFile(path.join(outDir, safeFn), content, 'utf8');
           written.push(fp);
           writtenSvAbs.push(fp);
         }
       } else {
-        const svp = path.join(outDir, `${safeTop}.sv`);
-        await fs.writeFile(svp, art.sv || '', 'utf8');
+        const svp = await safeWriteExportFile(path.join(outDir, `${safeTop}.sv`), art.sv || '', 'utf8');
         written.push(svp);
         writtenSvAbs.push(svp);
       }
       if (art.micaJson) {
         attachDiskMetaToWorkspace(art.micaJson);
-        const jp = path.join(outDir, `${safeTop}.mica.json`);
-        await fs.writeFile(jp, JSON.stringify(art.micaJson, null, 2), 'utf8');
+        const jp = await safeWriteExportFile(path.join(outDir, `${safeTop}.mica.json`), JSON.stringify(art.micaJson, null, 2), 'utf8');
         written.push(jp);
       }
     }
     if (art.filelist !== undefined) {
       let finalFl;
       const zipNote = format === 'zip' ? [`// Generated SV bundled in: ${path.join(outDir, `${safeTop}.zip`)}`] : [];
+      const genSvNames = writtenSvAbs.length > 0
+        ? writtenSvAbs.map(p => path.basename(p))
+        : (Object.keys(art.files || {}).length > 0 ? Object.keys(art.files) : [`${safeTop}.sv`]);
       if (filelistMode !== 'standalone') {
-        const selfHeader = `// MICA v3.7.1 generated filelist (self) for ${art.topName || safeTop}`;
-        const relGenerated = writtenSvAbs.map(p => path.basename(p));
-        finalFl = [selfHeader, ...zipNote, ...relGenerated].join('\n') + '\n';
+        const selfHeader = `// MICA v3.7.2 generated filelist (self) for ${art.topName || safeTop}`;
+        finalFl = [selfHeader, ...zipNote, ...genSvNames].join('\n') + '\n';
       } else {
         // Standalone: emit +define+, +incdir+, absolute upstream RTL, and real written SV paths
         const flLines = art.filelist.split(/\r?\n/).filter(l => l.trim().length > 0);
@@ -1118,25 +1139,22 @@ async function executeTool(name, args = {}) {
         const headerAndSrc = loadedDisplayToAbs.size > 0
           ? flLines.filter(l => l.startsWith('//') || l.startsWith('+define+') || l.startsWith('+incdir+') || path.isAbsolute(l))
           : flLines.filter(l => !genRelSet.has(l));
-        finalFl = [...headerAndSrc, ...zipNote, ...writtenSvAbs].join('\n') + '\n';
+        const svEntries = writtenSvAbs.length > 0 ? writtenSvAbs : genSvNames;
+        finalFl = [...headerAndSrc, ...zipNote, ...svEntries].join('\n') + '\n';
       }
-      const fp = path.join(outDir, `${safeTop}.f`);
-      await fs.writeFile(fp, finalFl, 'utf8');
+      const fp = await safeWriteExportFile(path.join(outDir, `${safeTop}.f`), finalFl, 'utf8');
       written.push(fp);
     }
     if (art.connectivityMd !== undefined) {
-      const mp = path.join(outDir, `${safeTop}_connectivity.md`);
-      await fs.writeFile(mp, art.connectivityMd, 'utf8');
+      const mp = await safeWriteExportFile(path.join(outDir, `${safeTop}_connectivity.md`), art.connectivityMd, 'utf8');
       written.push(mp);
     }
     if (art.connectivityCsv !== undefined) {
-      const cp = path.join(outDir, `${safeTop}_connectivity.csv`);
-      await fs.writeFile(cp, art.connectivityCsv, 'utf8');
+      const cp = await safeWriteExportFile(path.join(outDir, `${safeTop}_connectivity.csv`), art.connectivityCsv, 'utf8');
       written.push(cp);
     }
     if (art.manifest !== undefined) {
-      const mfp = path.join(outDir, 'connectivity_manifest.json');
-      await fs.writeFile(mfp, JSON.stringify(art.manifest, null, 2), 'utf8');
+      const mfp = await safeWriteExportFile(path.join(outDir, 'connectivity_manifest.json'), JSON.stringify(art.manifest, null, 2), 'utf8');
       written.push(mfp);
     }
     return {
@@ -1226,6 +1244,11 @@ async function executeTool(name, args = {}) {
       const includeSrc = args.includeSourceFiles !== false;
       const res = await callEngine('workspace', { action: 'save', includeSourceFiles: includeSrc });
       if (!res?.ok) return res || { ok: false, error: 'Workspace save failed' };
+      const _wsRelPath = p => {
+        if (!realWorkspaceRoot) return p;
+        const realP = _safeRealpathSync(p);
+        return isPathInsideDir(realP, realWorkspaceRoot) ? path.relative(realWorkspaceRoot, realP) : p;
+      };
       if (!includeSrc && res.data && loadedDisplayToAbs.size > 0) {
         const rawRefs = Array.isArray(res.data.sourceFileRefs) && res.data.sourceFileRefs.length > 0
           ? res.data.sourceFileRefs
@@ -1234,25 +1257,20 @@ async function executeTool(name, args = {}) {
           const disp = typeof r === 'string' ? r : String(r?.name || '');
           const absP = loadedDisplayToAbs.get(disp);
           if (!absP) return typeof r === 'string' ? { name: disp, path: disp } : r;
-          const savedPath = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
-            ? path.relative(workspaceRoot, absP)
-            : absP;
-          return { name: disp, path: savedPath };
+          return { name: disp, path: _wsRelPath(absP) };
         });
       }
       // [v3.7.1 P1-11] Always persist disk path mapping so full workspaces also round-trip standalone .f absolute paths
       if (res.data && loadedDisplayToAbs.size > 0) {
         const pathMapOut = {};
         for (const [disp, absP] of loadedDisplayToAbs.entries()) {
-          pathMapOut[disp] = (workspaceRoot && isPathInsideDir(absP, workspaceRoot))
-            ? path.relative(workspaceRoot, absP)
-            : absP;
+          pathMapOut[disp] = _wsRelPath(absP);
         }
         res.data.sourceFilePaths = pathMapOut;
       }
       // [v3.7.1 P1-3] Persist loadedIncDirs into .mica.json for standalone .f round-trip
       if (res.data && loadedIncDirs.size > 0) {
-        res.data.incDirs = [...loadedIncDirs].map(d => (workspaceRoot && isPathInsideDir(d, workspaceRoot)) ? path.relative(workspaceRoot, d) : d);
+        res.data.incDirs = [...loadedIncDirs].map(d => _wsRelPath(d));
       }
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, JSON.stringify(res.data, null, 2), 'utf8');
@@ -1281,7 +1299,7 @@ async function handleJsonRpcMessage(req) {
         result: {
           protocolVersion: req.params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'mica-mcp', version: '3.7.1' },
+          serverInfo: { name: 'mica-mcp', version: '3.7.2' },
         },
       });
     }
@@ -1344,8 +1362,13 @@ async function handleJsonRpcMessage(req) {
 function openDefaultBrowser(url) {
   try {
     if (browserCmd) {
-      const parts = browserCmd.trim().split(/\s+/);
-      spawn(parts[0], [...parts.slice(1), url], { detached: true, stdio: 'ignore' }).unref();
+      const parts = [];
+      for (const m of browserCmd.trim().matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+        parts.push(m[1] ?? m[2] ?? m[3]);
+      }
+      if (parts.length > 0) {
+        spawn(parts[0], [...parts.slice(1), url], { detached: true, stdio: 'ignore' }).unref();
+      }
       return;
     }
     if (process.platform === 'darwin') {
