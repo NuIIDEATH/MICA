@@ -627,6 +627,7 @@ function enterWrapDrillDown(instId){
     label:_viewStack.length===0?(confTopName||'soc_top'):_viewStack[_viewStack.length-1].childLabel,
     childLabel:inst.instanceName,
     payload:_buildWorkspacePayload(true),
+    moduleSelection:[...selModKeys],
     undoStack:[...undoStack],
     redoStack:[...redoStack],
     pbeRules:typeof matcher!=='undefined'&&matcher?.captureRules?matcher.captureRules():null,
@@ -650,12 +651,111 @@ function exitWrapDrillDown(){
   updateUndoButtons();
   _renderDrillBreadcrumb();
 }
+// A direct top tie has nowhere to store a source slice or inversion. When the
+// boundary has no external driver, use an editable pass-through user module
+// and keep the original transformations on its outgoing connections.
+function _restoreBoundaryInputs(data,meta,parent=null){
+  const pins=Object.assign(Object.create(null),meta?.pinMap);
+  if(!meta?.pinTransforms)return pins;
+  const children=Object.values(data.instances);
+  const byName=new Map(children.map(d=>[d.instanceName,d]));
+  const used=new Set([data.configuration?.topName,...Object.values(data.modules||{}).map(m=>m.name),
+    ...(data.wrappers||[]).map(w=>w.name)]);
+  if(parent){
+    used.add(confTopName);
+    for(const m of [...Object.values(parser.modules),...wrappers])used.add(m.name);
+  }
+  for(const [name,transforms] of Object.entries(meta.pinTransforms)){
+    const port=meta.ports?.find(p=>p.name===name&&p.direction==='input');
+    if(!port||!pins[name]?.length)continue;
+    if(parent&&!parent._ties?.[name]&&!parent._sliceTopTies?.[name]?.length&&!parent._constSlices?.[name]?.length&&
+       !connections.some(c=>c.dstInst===parent.id&&c.dstPort===name&&c.dstSlice))continue;
+    const targets=pins[name].map(ref=>{
+      const parts=ref.match(/^([^.]+)\.([^[]+)(\[.+\])?$/);
+      const target=parts&&byName.get(parts[1]);
+      if(!target)throw new Error('Missing boundary target '+ref);
+      return {target,pn:parts[2],slice:parts[3]||null,transform:transforms[ref]};
+    });
+    const base='mica_input_'+name.replace(/\W/g,'_');
+    let modName=base,n=1;
+    while(used.has(modName)||byName.has('u_'+modName)||Object.hasOwn(data.instances,modName))modName=base+'_'+n++;
+    used.add(modName);
+    const key='__user__::'+modName;
+    const params=(meta.params||[]).map(p=>({...p,default:p.default??p.value??'1'}));
+    const ports=[{...port,name:'din',direction:'input'},{...port,name:'dout',direction:'output'}];
+    const userContent='assign dout = din;';
+    data.modules[key]={key,name:modName,filename:'__user__',ports,params,imports:meta.imports||[],userContent};
+    const input={id:modName,moduleKey:key,moduleName:modName,instanceName:'u_'+modName,
+      params:Object.fromEntries(params.map(p=>[p.name,p.name])),ports,ungroupedPorts:['din','dout'],
+      x:Math.min(...targets.map(t=>t.target.x??0))-300,y:targets[0].target.y??0,
+      _ties:{din:'top:'+name},_tiesKind:{din:'T'},_userContent:userContent};
+    data.instances[input.id]=input;
+    byName.set(input.instanceName,input);
+    for(const {target,pn,slice,transform} of targets){
+      if(slice){
+        const list=target._sliceTopTies?.[pn];
+        if(Array.isArray(list))target._sliceTopTies[pn]=list.filter(st=>st.slice!==slice||st.topName!==name);
+      }else if(target._ties?.[pn]==='top:'+name){
+        delete target._ties[pn];delete target._tiesKind?.[pn];
+      }
+      (data.connections??=[]).push({srcInst:input.id,srcPort:'dout',srcSlice:transform?.srcSlice||null,
+        dstInst:target.id,dstPort:pn,dstSlice:slice,invert:!!transform?.invert});
+    }
+    pins[name]=[input.instanceName+'.din'];
+  }
+  return pins;
+}
 function unpackWrapToLocal(instId,opts={}){
   if(guardReadOnly())return null;
   const inst=instances[instId];
   const mod=inst?parser.modules[inst.moduleKey]:null;
   if(!inst||!mod?.wrapData){if(typeof toast==='function')toast('Cannot unpack: no Wrap JSON','error');return null;}
   const wd=JSON.parse(JSON.stringify(mod.wrapData));
+  const fail=msg=>{
+    if(opts.skipSnapshot)throw new Error(msg);
+    toast(msg,'error');return null;
+  };
+  const children=Object.values(wd.instances||{});
+  if(!children.length)return fail('Cannot unpack a Wrap without its internal instances');
+  for(const child of children){
+    const childMod=wd.modules?.[child.moduleKey],local=parser.modules[child.moduleKey];
+    if(!childMod&&!local)return fail('Missing child module: '+child.moduleKey);
+    if(childMod&&local&&!child.moduleKey.startsWith('__user__::')&&
+       _computePortSignature(childMod.ports)!==_computePortSignature(local.ports)){
+      return fail('Conflicting child port definitions: '+child.moduleKey);
+    }
+  }
+  const childByName=new Map(children.map(d=>[d.instanceName,d]));
+  const childById=new Map(children.map(d=>[d.id,d]));
+  const hasPin=(child,pn)=>{
+    if(!child)return false;
+    const def=wd.modules?.[child.moduleKey]||parser.modules[child.moduleKey];
+    return (child.ports||def.ports||[]).some(p=>p.name===pn)||Object.hasOwn(def.modports||{},pn);
+  };
+  for(const c of wd.connections||[]){
+    if(!hasPin(childById.get(c.srcInst),c.srcPort)||!hasPin(childById.get(c.dstInst),c.dstPort)){
+      return fail('Invalid internal connection in Wrap: '+(c.id||c.srcPort));
+    }
+  }
+  const mappedPorts=new Set([...Object.keys(inst._ties||{}),...Object.keys(inst._exposeTop||{}),
+    ...Object.keys(inst._sliceTopTies||{}),...Object.keys(inst._constSlices||{})]);
+  for(const c of connections){
+    if(c.srcInst===instId)mappedPorts.add(c.srcPort);
+    if(c.dstInst===instId)mappedPorts.add(c.dstPort);
+  }
+  for(const pn of mappedPorts){
+    const refs=mod.wrapMeta?.pinMap?.[pn];
+    if(!Array.isArray(refs)||!refs.length)return fail('Missing pin map for '+pn);
+    for(const ref of refs){
+      const parts=String(ref).match(/^([^.]+)\.([^[]+)/);
+      if(!parts||!hasPin(childByName.get(parts[1]),parts[2])){
+        return fail('Invalid pin map target: '+ref);
+      }
+    }
+  }
+  wd.modules??={};
+  let pinMap;
+  try{pinMap=_restoreBoundaryInputs(wd,mod.wrapMeta,inst);}catch(err){return fail(err.message);}
   for(const d of Object.values(wd.instances||{})){
     const child=wd.modules?.[d.moduleKey];
     if(child&&d.moduleKey.startsWith('__user__::')&&child.userContent===undefined&&typeof d._userContent==='string'){
@@ -748,7 +848,6 @@ function unpackWrapToLocal(instId,opts={}){
   }
   // 4. Reconnect external connections & migrate parent _ties via wrapMeta.pinMap
   const extConns=connections.filter(c=>c.srcInst===instId||c.dstInst===instId);
-  const pinMap=mod.wrapMeta?.pinMap||{};
   const oldInstNameMap=new Map(childInsts.map(d=>[d.instanceName,idMap[d.id]]));
   const _parsePinRef=ref=>{
     const m=String(ref||'').match(/^([^.]+)\.([^\[]+)(\[.+\])?$/);

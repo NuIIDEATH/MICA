@@ -151,7 +151,7 @@ const _PROTO_SUPERSET_RANK = {
 
 class PortGrouper {
   constructor() {
-    this.protocols = Object.assign({}, PROTOCOL_DEFS);
+    this.protocols = Object.assign(Object.create(null), PROTOCOL_DEFS);
     for (const k of Object.keys(this.protocols)) {
       const p = this.protocols[k];
       if (!p.signals) p.signals = Object.keys(p.width || {});
@@ -176,20 +176,23 @@ class PortGrouper {
   }
 
   addCustomProtocols(text) {
-    for (const k of this._customKeys) delete this.protocols[k];
+    for (const k of this._customKeys) {
+      if (Object.hasOwn(PROTOCOL_DEFS, k)) this.protocols[k] = PROTOCOL_DEFS[k];
+      else delete this.protocols[k];
+    }
     this._customKeys = [];
     this._compiled = null;
     if (!text || !text.trim()) {
       this._rebuildGlobals();
       return;
     }
-    const blocks = text.split(/\n(?=\[)/);
+    const blocks = text.split(/\n(?=[ \t]*\[)/);
     for (const block of blocks) {
       const hm = block.match(/^\s*\[(\w+)\]\s*$/m);
       if (!hm) continue;
       const name = hm[1];
       const getVal = key => {
-        const m = block.match(new RegExp('^\\s*' + key + '\\s*=\\s*(.+)\\s*$', 'm'));
+        const m = block.match(new RegExp('^[ \\t]*' + key + '[ \\t]*=[ \\t]*(.*)$', 'm'));
         return m ? m[1].trim() : '';
       };
       const sigs = getVal('signals').split(/\s+/).filter(Boolean);

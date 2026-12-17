@@ -349,17 +349,17 @@ function logMsg(msg){
 }
 // File loading - placed early for inline handler access
 function _deriveLegacyWrapMeta(data,filename){
-  const portsMap=new Map(),pinMap={},imports=new Set();
+  const portsMap=new Map(),pinMap=Object.create(null),imports=new Set();
   for(const d of Object.values(data.instances||{})){
     const md=data.modules?.[d.moduleKey];
     for(const imp of [...(md?.unitImports||[]),...(md?.imports||[])])if(imp)imports.add(imp);
     for(const p of (d.ports||md?.ports||[])){
-      const tie=d._ties?.[p.name]||'';
-      const exp=d._exposeTop?.[p.name]||'';
+      const tie=Object.hasOwn(d._ties||{},p.name)?d._ties[p.name]:'';
+      const exp=Object.hasOwn(d._exposeTop||{},p.name)?d._exposeTop[p.name]:'';
       const list=[];
       if(tie.startsWith('top:'))list.push({tn:tie.slice(4),dir:p.direction,slice:null});
       if(exp)list.push({tn:exp,dir:'output',slice:null});
-      for(const st of (d._sliceTopTies?.[p.name]||[])){
+      for(const st of (Object.hasOwn(d._sliceTopTies||{},p.name)?d._sliceTopTies[p.name]:[])){
         if(st?.topName)list.push({tn:st.topName,dir:p.direction,slice:st.slice||null});
       }
       for(const {tn,dir,slice} of list){
@@ -505,7 +505,7 @@ function loadWrapJsonObject(data,filename){
           ...(inst.clocks||[]),
           ...(inst.resets||[]),
         ]);
-        inst.ungroupedPorts=[...new Set((inst.ungroupedPorts||[]).filter(nm=>!assignedPorts.has(nm)))];
+        inst.ungroupedPorts=[...new Set([...inst.ungroupedPorts,...newPorts])].filter(nm=>!assignedPorts.has(nm));
         inst._subGroupClkRst?.();
         if(dropped.length>0&&typeof logMsg==='function')logMsg(`[Reload Wrap] ${modName}: dropped ${dropped.length} connection(s)`);
       }
@@ -519,32 +519,68 @@ function loadWrapJsonObject(data,filename){
   }
   return mod;
 }
+// Header and package changes affect previously parsed files as well as the new batch.
+function _stageRtlBatch(files,{definesChanged=false,headerOnly=false}={}){
+  const incoming=new Map();
+  for(const file of files){
+    const name=String(file?.name||'').trim();
+    if(name&&!/\.json$/i.test(name)&&typeof file.content==='string')incoming.set(name,file.content);
+  }
+  const shared=/^[ \t]*(?:`(?:define|undef|include)\b|(?:package|typedef|localparam|parameter)\b)/m;
+  const included=new Set(Object.values(parser.fileIncludes||{}).flat());
+  const refresh=Object.keys(parser.sourceFiles).some(name=>!/\.json$/i.test(name))&&(
+    definesChanged||[...incoming].some(([name,text])=>{
+      const old=parser.sourceFiles[name];
+      return old!==text&&(/\.(?:svh|vh|h)$/i.test(name)||included.has(name)||shared.test(text)||shared.test(old||'')||
+        parser.missingIncludes.some(path=>path===name||path.endsWith('/'+name)));
+    })
+  );
+  // Make includes available even when their provider is later in the batch.
+  for(const [name,text] of incoming)parser.sourceFiles[name]=text;
+  if(!refresh)return new Set();
+  const names=new Set(incoming.keys());
+  _reparseAndRegroup({names,headerOnly});
+  return names;
+}
 function loadFiles(files){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const arr=[...(files||[])];
-  if(arr.length&&typeof saveSnapshot==='function')saveSnapshot({includeParser:true});
+  if(!arr.length)return;
+  const workspaceHistory=undoStack;
   const readProms=arr.map(f=>new Promise(res=>{
     const r=new FileReader();
     r.onload=()=>res({name:f.name,text:r.result});
-    r.onerror=()=>res({name:f.name,text:null});
+    r.onerror=r.onabort=()=>res({name:f.name,text:null});
     r.readAsText(f);
   }));
-  Promise.all(readProms).then(items=>{
-    items=_orderRtlEntries(items,e=>e.name,e=>e.text);
-    let okCount=0,failCount=0;
-    for(const {name,text} of items){
-      if(text==null){failCount++;continue;}
-      if(/\.json$/i.test(name)){
-        try{
-          const mod=loadWrapJsonObject(JSON.parse(text),name);
-          logMsg(`Loaded Wrap JSON: ${name} → ${mod.name}`);
-          okCount++;
-        }catch(err){failCount++;toast('Wrap JSON failed: '+err.message,'error');}
-      }else{
-        try{parser.parseFile(name,text,{deferBackfill:true,deferRefresh:true});okCount++;}catch(e){failCount++;console.error(e);toast(`Parse failed (${name}): ${e.message||e}`,'error');}
-      }
+  return Promise.all(readProms).then(items=>{
+    if(workspaceHistory!==undoStack||isReadOnlyView()){
+      toast('Workspace changed while reading files. Import cancelled.','warning');return;
     }
-    if(typeof parser.finishBatchParse==='function')parser.finishBatchParse();
+    items=_orderRtlEntries(items,e=>e.name,e=>e.text);
+    const before=captureState({includeParser:true});
+    let okCount=0,failCount=0;
+    try{
+      const reparsed=_stageRtlBatch(items.map(({name,text})=>({name,content:text})));
+      for(const {name,text} of items){
+        if(text==null){failCount++;continue;}
+        if(/\.json$/i.test(name)){
+          try{
+            const mod=loadWrapJsonObject(JSON.parse(text),name);
+            logMsg('Loaded Wrap JSON: '+name+' → '+mod.name);
+          }catch(err){failCount++;toast('Wrap JSON failed: '+err.message,'error');continue;}
+        }else if(!reparsed.has(name)){
+          parser.parseFile(name,text,{deferBackfill:true,deferRefresh:true});
+        }
+        okCount++;
+      }
+      parser.finishBatchParse();
+    }catch(err){
+      parser.clearBatch();_restoreSnapshot(before);
+      toast('RTL import rolled back: '+err.message,'error');return;
+    }
+    if(!okCount){toast('No files imported','error');return;}
+    saveSnapshot({before});
     refreshModuleList();updateBottomSource();
     if(typeof renderAllInstances==='function')renderAllInstances();
     if(typeof updateProps==='function')updateProps();

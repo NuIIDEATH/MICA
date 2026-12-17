@@ -1871,3 +1871,99 @@ test('group controls preserve virtual slots and return both ports after dissolut
   });
   expect(result).toEqual({ intact: true, ungrouped: ['a', 'b', 'spare'], count: 2 });
 });
+
+test('Review: file picker refreshes dependencies and a failed import keeps redo', async ({page}) => {
+  await page.goto('');
+  const pick = (...files) => page.locator('#file-input').setInputFiles(files.map(([name,content]) =>
+    ({name,mimeType:'text/plain',buffer:Buffer.from(content)})));
+  await pick(['defs.vh','`define WIDTH 8'],['io.sv','`include "defs.vh"\nmodule io(input [`WIDTH-1:0] d);endmodule']);
+  await expect(page.locator('#module-tree')).toContainText('io');
+  await page.evaluate(()=>window.MICA.apply([{op:'instantiate',module:'io',name:'u'}]));
+  const bits=()=>page.evaluate(()=>Object.values(instances)[0].getPort('d')._meta.bits);
+  expect(await bits()).toBe(8);
+  await pick(['defs.vh','`define WIDTH 32']);
+  await expect.poll(bits).toBe(32);
+  await page.evaluate(()=>undo());
+  expect(await bits()).toBe(8);
+  await pick(['bad.json','{']);
+  await expect(page.getByText('No files imported',{exact:true})).toBeVisible();
+  await page.evaluate(()=>redo());
+  expect(await bits()).toBe(32);
+});
+
+test('Review: CSV and TSV round trip, including the downstream connectivity report',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    MICA.loadFiles([{name:'io.sv',content:'module io(input d,output y);endmodule'}]);
+    MICA.apply([{op:'instantiate',module:'io',name:'inst_2'},{op:'instantiate',module:'io',name:'sink'},
+      {op:'connect',src:'inst_2.y',dst:'sink.d',invert:true,netName:'feedback'}]);
+    const report=MICA.exportArtifacts({extras:['connectivity']}).connectivityCsv;
+    const ports=connections[0];
+    ports.srcSlice='[F(1,2)]';
+    const quoted=exportNetlistCsv();
+    ports.srcSlice=null;
+    const tsv=exportNetlistCsv('\t');
+    const parsed=parseNetlistCsv(quoted).valid[0];
+    const error=parseNetlistCsv('# comment\n\ninst_2,y,,sink,d,,maybe,bad').invalid[0];
+    connections=[];
+    const imported=applyNetlistCsv(report);
+    const dupe=applyNetlistCsv(tsv);
+    return {slice:parsed?.srcSlice,line:error?.lineNo,imported,dupe,net:connections[0]?.netName,
+      source:instances[connections[0]?.srcInst]?.instanceName,inverted:connections[0]?.invert};
+  });
+  expect(result).toEqual({slice:'[F(1,2)]',line:3,imported:{applied:1,skipped:0},
+    dupe:{applied:0,skipped:1},net:'feedback',source:'inst_2',inverted:true});
+});
+
+test('Review: preview blocks background shortcuts and refuses stale candidates',async({page})=>{
+  await page.goto('');
+  await page.evaluate(()=>{
+    MICA.loadFiles([{name:'io.sv',content:'module io(input d,output y);endmodule'}]);
+    MICA.apply([{op:'instantiate',module:'io',name:'s'},{op:'instantiate',module:'io',name:'d'}]);
+    const [s,d]=Object.values(instances);
+    selectInstance(d.id);
+    showAutoConnectConfirmModal([{srcInstId:s.id,dstInstId:d.id,srcInstName:'s',dstInstName:'d',
+      srcPort:'y',dstPort:'d',score:90,category:'ungrouped',reasons:[],warnings:[]}]);
+  });
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Control+z');
+  expect(await page.evaluate(()=>MICA.status().instanceCount)).toBe(2);
+  await page.evaluate(()=>MICA.apply([{op:'tie',target:'d.d',value:'top:keep'}]));
+  await page.locator('#ac-confirm-btn').click();
+  expect(await page.evaluate(()=>[connections.length,Object.values(instances)[1]._ties.d])).toEqual([0,'top:keep']);
+});
+
+test('Review: pagehide flushes a pending draft and restoration stays unsaved',async({page})=>{
+  await page.goto('');
+  await page.evaluate(()=>{
+    MICA.apply([{op:'create_user_module',name:'partial',instanceName:'draft',ports:[{name:'d',direction:'input'}]}]);
+    window.dispatchEvent(new Event('pagehide'));
+    _isDirty=false;
+  });
+  await page.reload();
+  await page.locator('#btn-restore-autosave').click();
+  expect(await page.evaluate(()=>[_isDirty,Object.values(instances)[0].instanceName])).toEqual([true,'draft']);
+  await expect(page.locator('#dirty-dot')).toBeVisible();
+});
+
+test('Review: returning from a Wrap restores parent selection and a late import cannot revive a reset project',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(async()=>{
+    MICA.loadFiles([{name:'io.sv',content:'module io(input d,output y);endmodule'}]);
+    MICA.apply([{op:'instantiate',module:'io',name:'s'},{op:'instantiate',module:'io',name:'d'}]);
+    const [s,d]=Object.values(instances);
+    selectInstance(s.id);
+    selectInstance(d.id,true);
+    selModKeys.add(s.moduleKey);
+    parser.modules[s.moduleKey].wrapData=_buildWorkspacePayload(true);
+    enterWrapDrillDown(s.id);
+    const entered=isReadOnlyView()&&!getSelectedIds().size&&!selModKeys.size;
+    exitWrapDrillDown();
+    const parent=[getSelectedIds().size,selModKeys.has(s.moduleKey),selectedId===s.id];
+    const pending=loadFiles([new File(['module late;endmodule'],'late.sv')]);
+    MICA.workspace({action:'reset',clearFiles:true});
+    await pending;
+    return {entered,parent,modules:MICA.status().moduleCount,history:undoStack.length};
+  });
+  expect(result).toEqual({entered:true,parent:[2,true,true],modules:0,history:0});
+});

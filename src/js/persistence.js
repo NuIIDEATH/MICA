@@ -322,16 +322,18 @@ function loadWorkspaceFromObject(input,opts={}){
   if(!opts.skipCheck)_checkWorkspace(s);
   const before=captureState({includeParser:true});
   const saved={zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack};
+  const previousSelection=typeof selModKeys==='undefined'?null:selModKeys;
   try{
     if(opts.enterFrame)_viewStack=[..._viewStack,opts.enterFrame];
     if(opts.exitFrame)_viewStack=_viewStack.slice(0,-1);
     if(opts.fromFile)_viewStack=[];
-    _installWorkspace(s);
+    _installWorkspace(s,opts.exitFrame?saved._viewStack.at(-1):null);
     _renderDrillBreadcrumb();
     _cancelAutoSave(!!opts.fromFile);
   }catch(err){
     parser.clearBatch();
     ({zoom,panX,panY,undoStack,redoStack,_isDirty,_viewStack}=saved);
+    if(previousSelection)selModKeys=previousSelection;
     _restoreSnapshot(before);
     if(typeof applyTransform==='function')applyTransform();
     updateUndoButtons();
@@ -349,7 +351,8 @@ function _nextWorkspaceId(saved,ids,prefix,min=0){
   }
   return next;
 }
-function _installWorkspace(s){
+function _installWorkspace(s,parentFrame=null){
+  if(s.wrapMeta?.pinTransforms)_restoreBoundaryInputs(s,s.wrapMeta);
   parser.clearBatch();
   parser.unresolvedModules=s.unresolvedModules||{};
   parser.userDefines={};
@@ -441,7 +444,10 @@ function _installWorkspace(s){
   for(const c of connections)if(c.id==null||c.id==='')c.id='c'+restoreCounters.connIdCounter++;
   userModuleIdx=Number.isSafeInteger(s.userModuleIdx)&&s.userModuleIdx>=0&&s.userModuleIdx<Number.MAX_SAFE_INTEGER-1?s.userModuleIdx:0;
   zoom=s.zoom||1;panX=s.panX||0;panY=s.panY||0;
-  selectedId=null;selectedWrapper=null;multiSelected.clear();selectedConnId=null;
+  selectedId=parentFrame?s.selectedId??null:null;
+  selectedWrapper=parentFrame?wrappers.find(w=>w.id===s.selectedWrapperId)||null:null;
+  multiSelected=new Set(parentFrame?s.multiSelected:[]);
+  selectedConnId=parentFrame?s.selectedConnId??null:null;
   undoStack=[];redoStack=[];updateUndoButtons();
   if(typeof clearAllWaypoints==='function')clearAllWaypoints();
   for(const [id,d] of Object.entries(s.instances||{})){
@@ -474,6 +480,7 @@ function _installWorkspace(s){
   nextId=restoreCounters.nextId;connIdCounter=restoreCounters.connIdCounter;instHueCounter=restoreCounters.instHueCounter;
   rebuildWrapperHierarchy();
   refreshConnectionWarnings();
+  if(typeof selModKeys!=='undefined')selModKeys=new Set(parentFrame?.moduleSelection||[]);
   if(typeof applyTransform==='function')applyTransform();refreshModuleList();updateBottomSource();
   renderAllInstances();renderAllConnectionsRaf();updateProps();
   if(Object.keys(s.sourceFiles||{}).length===0&&Array.isArray(s.sourceFileRefs)&&s.sourceFileRefs.length>0){
@@ -484,10 +491,15 @@ function _installWorkspace(s){
   _isDirty=false;
   if(typeof updateUndoButtons==='function')updateUndoButtons();
 }
+let _workspaceReadId=0;
 function loadWorkspaceFromFile(f){
   if(!f)return;
   const r=new FileReader();
+  const request=++_workspaceReadId;
+  const history=undoStack;
+  r.onerror=()=>{if(request===_workspaceReadId)toast('Cannot read workspace file','error');};
   r.onload=()=>{
+    if(request!==_workspaceReadId||history!==undoStack)return;
     try{
       loadWorkspaceFromObject(JSON.parse(r.result),{fromFile:true});
       toast('Workspace loaded','success');logMsg('Workspace loaded from JSON');
@@ -509,13 +521,14 @@ function _checkAutoSaveRestore(){
       showModal('💾 Restore previous unsaved session?',body,actions);
       document.getElementById('btn-restore-autosave')?.addEventListener('click',function(){
         this.closest('.modal-overlay')?.remove();
-        try{loadWorkspaceFromObject(saved);toast('Previous session restored','success');logMsg('Restored autosave draft');}
+        try{loadWorkspaceFromObject(saved);_isDirty=true;updateUndoButtons();toast('Previous session restored','success');logMsg('Restored autosave draft');}
         catch(err){toast('Restore failed: '+err.message,'error');}
       });
     }
   }catch{}
 }
 if(typeof window!=='undefined'){
+window.addEventListener('pagehide',_flushAutoSave);
 window.addEventListener('beforeunload',e=>{
   if((typeof _isDirty!=='undefined'&&_isDirty)||(typeof _viewStack!=='undefined'&&_viewStack.some(f=>f.isDirty))){
     e.preventDefault();

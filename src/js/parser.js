@@ -470,6 +470,7 @@ class VerilogParser{
     if(definesStr!==undefined)this.setDefines(definesStr);
     const sources={...(this.sourceFiles||{})};
     if(!Object.keys(sources).length)return {reparsedFiles:0,disappearedModules:[]};
+    const headerFiles=new Set(Object.values(this.modules).filter(m=>m.isHeaderOnly).map(m=>m.filename));
     const savedWraps={};
     const savedWrapAttach=new Map();
     const savedTemplates=new Map();
@@ -492,7 +493,7 @@ class VerilogParser{
     try{
       for(const [name,text] of orderedEntries){
         if(/\.json$/i.test(name))continue;
-        this.parseFile(name,text,{deferBackfill:true,deferRefresh:true,headerOnly:!!batch?.headerOnly&&batch.names.has(name)});
+        this.parseFile(name,text,{deferBackfill:true,deferRefresh:true,headerOnly:batch?.names.has(name)?!!batch.headerOnly:headerFiles.has(name)});
       }
       this.finishBatchParse({skipRefresh:true});
     }finally{

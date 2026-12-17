@@ -8853,3 +8853,118 @@ test('AuditFinal: MCP drains queued replies after EOF',async()=>{
   assert.equal(await finished,0);
   assert.deepEqual(output.trim().split('\n').map(line=>JSON.parse(line).id),ids);
 });
+
+test('Review: dependency reload removes old macros and preserves header-only mode',async()=>{
+  const {k,apply,run}=await auditDddKernel([{name:'defs.vh',content:'`define DEBUG 1\n`define DATA_W 8'}]);
+  const dut='`include "defs.vh"\nmodule dut(input [`DATA_W-1:0] a\n`ifdef DEBUG\n,input dbg\n`endif\n);\n`include "body-only.svh"\nendmodule';
+  assert.ok(k.call('loadFiles',{files:[{name:'dut.sv',content:dut}],headerOnly:true}).ok);
+  apply({op:'instantiate',module:'dut',name:'u'},{op:'tie',target:'u.dbg',value:'top:dbg'});
+  const state=()=>run("Object.values(instances)[0].ports.map(p=>p.name+':'+p._meta.bits).join()");
+  const depth=run('undoStack.length');
+  const files=[{name:'defs.vh',content:'`define DATA_W 16'}];
+  const load=k.call('loadFiles',{files});
+  assert.ok(load.ok,load.error);
+  assert.equal(state(),'a:16');
+  assert.ok(run("!Object.hasOwn(parser.defines,'DEBUG')&&!parser.missingIncludes.length"));
+  assert.equal(run('undoStack.length'),depth+1);
+  run('undo()');
+  assert.equal(state(),'a:8,dbg:1');
+  assert.equal(run('Object.values(instances)[0]._ties.dbg'),'top:dbg');
+  run('redo()');
+  assert.equal(state(),'a:16');
+  assert.equal(k.call('loadFiles',{files:[{name:'defs.vh',content:'`define DATA_W 32'},{name:'bad.json',content:'{'}]}).ok,false);
+  assert.equal(state(),'a:16');
+  assert.equal(run('parser.defines.DATA_W'),'16');
+});
+
+test('Review: late includes and renamed package symbols refresh existing modules',async()=>{
+  const {k,apply,run}=await auditDddKernel([{name:'dut.sv',content:'`include "config.svh"\nmodule dut(input a\n`ifdef ENABLE\n,input b\n`endif\n);endmodule'}]);
+  apply({op:'instantiate',module:'dut',name:'u'});
+  assert.ok(run("parser.missingIncludes.includes('config.svh')"));
+  const load=(name,content)=>assert.ok(k.call('loadFiles',{files:[{name,content}]}).ok);
+  load('config.svh','`define ENABLE 1');
+  assert.ok(run("!parser.missingIncludes.length&&Object.values(instances)[0].getPort('b')"));
+  load('cfg.sv','package cfg; parameter W=8;endpackage');
+  load('cfg.sv','package renamed; parameter W=32;endpackage');
+  assert.ok(run('!parser.packages.cfg&&parser.packages.renamed'));
+});
+
+test('Review: metadata-only wraps and broken pin maps cannot discard live connections',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'outside.sv',content:'module driver(output y);endmodule'},
+    {name:'box.mica.json',content:JSON.stringify({wrapMeta:{moduleName:'box',ports:[{name:'d',direction:'input'}]}})}]);
+  apply({op:'instantiate',module:'box',name:'b'},{op:'instantiate',module:'driver',name:'s'},
+    {op:'connect',src:'s.y',dst:'b.d'});
+  const unpack=()=>k.call('apply',{ops:[{op:'unpack_wrap',name:'b'}]});
+  const depth=run('undoStack.length');
+  assert.match(unpack().error,/without its internal instances/);
+  run("var boxReview=parser.getModule('box.mica.json::box');boxReview.wrapData.instances={i:{id:'i',moduleKey:'outside.sv::driver',instanceName:'child'}};boxReview.wrapMeta.pinMap={d:['child.not_a_pin']}");
+  assert.match(unpack().error,/Invalid pin map/);
+  assert.equal(run("instances[connections[0].dstInst].instanceName"),'b');
+  assert.equal(run('undoStack.length'),depth);
+});
+
+test('Review: mixed slice and inversion survive standalone load, saves and parent top ties',async()=>{
+  const {run,apply,k}=await auditDddKernel([{name:'leaf.sv',content:
+    'module src(output [15:0] data);endmodule module sink(input [7:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},...['a','b'].map(name=>({op:'instantiate',name,module:'sink'})),
+    {op:'connect',src:'s.data',dst:'a.d',srcSlice:'[7:0]',invert:true},
+    {op:'connect',src:'s.data',dst:'b.d',srcSlice:'[15:8]'},
+    {op:'wrap',name:'box',instances:['a','b'],portRenames:{w_s_data:'bus'}});
+  const json=run("new TextDecoder().decode(_buildWrapperSubtree(wrappers[0]).files['box.mica.json'])");
+  const check=(kernel,pin)=>{
+    const result=kernel.call('exportArtifacts',{topName:'outer'});
+    assert.ok(result.ok,JSON.stringify(result.blockingErrors));
+    assert.ok(result.sv.includes('input [15:0] '+pin),result.sv);
+    assert.match(result.sv,/\.d\(~\w+\[7:0\]\)/);
+    assert.match(result.sv,/\.d\(\w+\[15:8\]\)/);
+  };
+  const data=JSON.parse(json);
+  assert.ok(k.call('workspace',{action:'load',data}).ok);
+  assert.equal(Object.keys(data.instances).length,2);
+  check(k,'bus');
+  for(const includeSourceFiles of [true,false]){
+    const saved=k.call('workspace',{action:'save',includeSourceFiles});
+    assert.ok(k.call('workspace',{action:'load',data:saved.data}).ok);
+    assert.equal(k.call('status').instanceCount,3);
+    check(k,'bus');
+  }
+  const parent=await auditDddKernel([{name:'box.mica.json',content:json}]);
+  parent.apply({op:'instantiate',module:'box',name:'u'},{op:'tie',target:'u.bus',value:'top:parent_bus'});
+  parent.apply({op:'unpack_wrap',name:'u'});
+  check(parent.k,'parent_bus');
+  parent.run('undo()');
+  assert.equal(parent.run('Object.values(instances)[0]._ties.bus'),'top:parent_bus');
+  parent.run('redo()');
+  check(parent.k,'parent_bus');
+});
+
+test('Review: replacing a custom protocol drops obsolete fields and undo restores built-ins',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'chip.sv',content:'module chip;endmodule'}]);
+  const custom=definition=>({op:'add_custom_protocol',definition});
+  const original=run("grouper.protocols.AXI3.signals.join()");
+  const override=custom('[AXI3]\nsignals = send recv');
+  assert.ok(k.call('apply',{ops:[override],dryRun:true}).ok);
+  assert.equal(run("grouper.protocols.AXI3.signals.join()"),original);
+  apply(override);
+  assert.equal(run("grouper.protocols.AXI3.signals.join()"),'send,recv');
+  run('undo()');
+  assert.equal(run("grouper.protocols.AXI3.signals.join()"),original);
+  apply(custom('[NewBus]\nsignals = a b\nmaster = a\nwidth = a:16\n  [Other]\nsignals = p q'));
+  apply(custom('[NewBus]\nsignals = x y\nmaster =\nslave = y'));
+  assert.ok(run("grouper.protocols.Other.signals.join()==='p,q'"));
+  assert.ok(run("!grouper.protocols.NewBus.masterOuts.size&&!grouper.protocols.NewBus.width.a"));
+  assert.ok(run("grouper.protocols.NewBus.slaveOuts.has('y')"));
+  assert.equal(k.call('apply',{ops:[custom('[Bad]\nsignals = one')]}).ok,false);
+});
+
+test('Review: group counts include full ties and only matching virtual slices',async()=>{
+  const {k,apply}=await auditDddKernel([{name:'bus.sv',content:'module dut(input [7:0] x,y);endmodule'}]);
+  const group={op:'group_op',instance:'u',group:'BUS'};
+  apply({op:'instantiate',module:'dut',name:'u'},{...group,action:'create',ports:['x','y']},
+    {op:'tie',target:'u.x',value:'top:pin'},
+    {op:'set_const_slices',target:'u.y',slices:[{slice:'[3:0]',value:"4'hF"}]});
+  const counts=()=>Array.from(k.call('inspect').instances[0].portGroups,g=>g.connectedCount);
+  assert.deepEqual(counts(),[2]);
+  apply({...group,action:'split_slots',slotCount:2});
+  assert.deepEqual(counts(),[2,1]);
+});

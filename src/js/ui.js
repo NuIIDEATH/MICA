@@ -33,6 +33,11 @@ if(typeof document!=='undefined'){
 }
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape')return;
+  // Dialog shortcuts belong to the dialog. Do not mutate the canvas behind a preview.
+  if(document.querySelector('.modal-overlay')){
+    if(!_isTypingTarget(e.target)&&(e.ctrlKey||e.metaKey)&&['d','z','y','g','a','f'].includes(e.key.toLowerCase()))e.preventDefault();
+    return;
+  }
   if(typeof isReadOnlyView==='function'&&isReadOnlyView()){
     const k=e.key.toLowerCase();
     if((e.key==='Delete'||e.key==='Backspace'||((e.ctrlKey||e.metaKey)&&(['d','z','y','g'].includes(k)||(k==='c'&&e.shiftKey))))&&!_isTypingTarget()){
@@ -52,8 +57,8 @@ document.addEventListener('keydown',e=>{
       }
       logMsg('Connection deleted via Delete key');
     }
-    else if(selectedId){
-      const ids=[selectedId,...multiSelected];
+    else if(selectedId||multiSelected.size){
+      const ids=getSelectedIds();
       saveSnapshot();
       for(const id of ids)deleteInstance(id,{skipSnapshot:true,deferRender:true});
       refreshConnectionWarnings();
@@ -544,33 +549,43 @@ function parseNetlistCsv(text){
       }
     }
     out.push(cur.trim());
-    return out;
+    return inQ?null:out;
   };
-  const lines=String(text||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')&&!l.startsWith('//'));
+  const lines=String(text||'').split(/\r?\n/).map((line,i)=>({text:line.trim(),lineNo:i+1}))
+    .filter(l=>l.text&&!l.text.startsWith('#')&&!l.text.startsWith('//'));
   if(!lines.length)return {valid:[],invalid:[]};
-  const delim=lines[0].includes('\t')?'\t':',';
+  const delim=lines[0].text.includes('\t')?'\t':',';
   let startIdx=0;
   let cols=['srcInst','srcPort','srcSlice','dstInst','dstPort','dstSlice','invert','netName'];
-  const firstCells=_parseCsvRow(lines[0],delim);
-  if(/^src_?inst$/i.test(firstCells[0])||/^source$/i.test(firstCells[0])){
+  const firstCells=_parseCsvRow(lines[0].text,delim)||[];
+  const combined=firstCells.some(c=>/^source$/i.test(c))&&firstCells.some(c=>/^destination$/i.test(c));
+  if(combined||firstCells.some(c=>/^(?:source|src[ _]?inst)$/i.test(c))&&firstCells.some(c=>/^dst[ _]?inst$/i.test(c))){
     startIdx=1;
-    const normMap={source:'srcInst',srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
+    const normMap={source:'srcInst',destination:'dstInst',srcinst:'srcInst',src_inst:'srcInst',srcport:'srcPort',src_port:'srcPort',srcslice:'srcSlice',src_slice:'srcSlice',dstinst:'dstInst',dst_inst:'dstInst',dstport:'dstPort',dst_port:'dstPort',dstslice:'dstSlice',dst_slice:'dstSlice',invert:'invert',netname:'netName',net_name:'netName',net:'netName'};
     cols=firstCells.map(c=>normMap[c.toLowerCase().replace(/\s+/g,'')]||c);
   }
-  const byName=new Map();
+  const byName=new Map(),byId=new Map();
   for(const inst of Object.values(instances)){
-    byName.set(inst.instanceName,inst);
-    byName.set(inst.id,inst);
+    byName.set(inst.instanceName,byName.has(inst.instanceName)?null:inst);
+    byId.set(inst.id,inst);
   }
+  const lookup=name=>byName.has(name)?byName.get(name):byId.get(name);
   const _validSl=s=>typeof _isValidSliceExpr==='function'?_isValidSliceExpr(s):/^(?:\[\s*[^:\]]+(?:\s*:\s*[^\]]+)?\s*\])+$/.test(String(s));
   const valid=[],invalid=[];
   for(let i=startIdx;i<lines.length;i++){
-    const cells=_parseCsvRow(lines[i],delim);
-    const row={lineNo:i+1};
+    const {text:line,lineNo}=lines[i];
+    const cells=_parseCsvRow(line,delim);
+    if(!cells){invalid.push({lineNo,reason:'Unclosed quoted field'});continue;}
+    const row={lineNo};
     cols.forEach((k,idx)=>{row[k]=cells[idx]||'';});
+    if(combined){
+      [row.srcInst,row.srcPort]=row.srcInst.split('.');
+      [row.dstInst,row.dstPort]=row.dstInst.split('.');
+    }
     const reasons=[];
-    const sInst=byName.get(row.srcInst);
-    const dInst=byName.get(row.dstInst);
+    if(!/^(?:0|1|true|false|yes|no|~)?$/i.test(row.invert||''))reasons.push('Invalid invert value');
+    const sInst=lookup(row.srcInst);
+    const dInst=lookup(row.dstInst);
     const sPort=sInst?.getPort(row.srcPort);
     const dPort=dInst?.getPort(row.dstPort);
     if(!sInst)reasons.push(`Unknown srcInst "${row.srcInst}"`);
@@ -610,20 +625,22 @@ function applyNetlistCsv(text){
     });
   }
   const applied=Math.max(0,connections.length-beforeLen);
-  if(!applied)return {applied:0,skipped:invalid.length};
+  const skipped=invalid.length+valid.length-applied;
+  if(!applied)return {applied:0,skipped};
   saveSnapshot({before});
   if(typeof refreshConnectionWarnings==='function')refreshConnectionWarnings();
   if(typeof renderAllInstances==='function')renderAllInstances();
   if(typeof updateProps==='function')updateProps();
   if(typeof scanErrors==='function')scanErrors();
-  return {applied,skipped:invalid.length};
+  return {applied,skipped};
 }
 function exportNetlistCsv(delim=','){
   const header=['srcInst','srcPort','srcSlice','dstInst','dstPort','dstSlice','invert','netName'].join(delim);
+  const quote=value=>value.includes(delim)||/["\n\r]/.test(value)?'"'+value.replace(/"/g,'""')+'"':value;
   const rows=connections.map(c=>{
     const si=instances[c.srcInst]?.instanceName||c.srcInst;
     const di=instances[c.dstInst]?.instanceName||c.dstInst;
-    return [si,c.srcPort,c.srcSlice||'',di,c.dstPort,c.dstSlice||'',c.invert?'1':'0',c.netName||''].join(delim);
+    return [si,c.srcPort,c.srcSlice||'',di,c.dstPort,c.dstSlice||'',c.invert?'1':'0',c.netName||''].map(quote).join(delim);
   });
   return [header,...rows].join('\n');
 }

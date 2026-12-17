@@ -1742,10 +1742,6 @@ function _buildWrapperSubtree(w){
   payload.wrapMeta={moduleName:wModName,params:subParams,ports:subPorts,portGroups:subPortGroups,imports:[...wrapImports].sort(),pinMap,portSignature:typeof _computePortSignature==='function'?_computePortSignature(subPorts):''};
   if(Object.keys(pinTransforms).length){
     payload.wrapMeta.pinTransforms=pinTransforms;
-    const note='Boundary slices/inversion preserved for unpack. Standalone JSON top ties require review: '+Object.keys(pinTransforms).join(', ');
-    payload.parseWarnings=[...(payload.parseWarnings||[]),{module:wModName,msg:note}];
-    if(typeof logMsg==='function')logMsg('[WARN] '+note);
-    if(typeof toast==='function')toast(note,'warning');
   }
   const files={};
   files[wModName+'.sv']=new Uint8Array(new TextEncoder().encode(svBlocks.join('\n')));

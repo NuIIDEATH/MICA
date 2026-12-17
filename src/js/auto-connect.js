@@ -135,12 +135,14 @@ function showAutoConnectConfirmModal(candidates, title = 'Auto-Connect Preview')
   `;
 
   window._pendingAcCandidates = candidates;
+  const previewState = { instances, lastEdit: undoStack.at(-1) };
   const initChecked = candidates.filter(c => c.score >= 80).length;
   const actionsHtml = `
     <button type="button" onclick="this.closest('.modal-overlay').remove();window._pendingAcCandidates=null">Cancel</button>
     <button type="button" id="ac-confirm-btn" class="primary" onclick="_applyAutoConnectCandidates(this)">Confirm (${initChecked})</button>
   `;
-  showModal(`🧲 ${title}`, bodyHtml, actionsHtml);
+  const modal = showModal(`🧲 ${title}`, bodyHtml, actionsHtml);
+  if (modal) modal._previewState = previewState;
 }
 function _updateAcConfirmCount(ov) {
   if (!ov) return;
@@ -160,6 +162,11 @@ function _applyAutoConnectCandidates(btn) {
   window._pendingAcCandidates = null;
   if (!checked.length) return;
 
+  const preview = overlay._previewState;
+  if (preview && (instances !== preview.instances || preview.lastEdit !== undoStack.at(-1))) {
+    toast('Canvas changed. Run Auto-Connect again to refresh the preview.', 'warning');
+    return;
+  }
   const before=captureState();
   const beforeLen = connections.length;
   const appliedDstInputs = new Set();

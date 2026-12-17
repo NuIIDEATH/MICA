@@ -118,26 +118,22 @@
   function _mergeCustomProtocolText(existingText,defText){
     const def=String(defText||'').trim();
     if(!def)throw new Error('add_custom_protocol requires non-empty definition');
-    const newBlocks=def.split(/\n(?=\[)/).map(b=>b.trim()).filter(Boolean);
+    const newBlocks=def.split(/\n(?=[ \t]*\[)/).map(b=>b.trim()).filter(Boolean);
     const parsedNames=[];
     for(const b of newBlocks){
       const m=b.match(/^\s*\[(\w+)\]\s*$/m);
       if(!m)throw new Error('Each custom protocol block must start with [ProtoName]');
-      if(!/^\s*signals\s*=\s*\S+/m.test(b))throw new Error(`Custom protocol [${m[1]}] requires a "signals = ..." line`);
+      const signals=b.match(/^[ \t]*signals[ \t]*=(.*)$/m)?.[1].trim().split(/\s+/).filter(Boolean)||[];
+      if(new Set(signals).size<2)throw new Error('Custom protocol ['+m[1]+'] requires at least two distinct signals');
       parsedNames.push({name:m[1],block:b});
     }
     if(parsedNames.length===0)throw new Error('No valid [ProtoName] blocks found in definition');
-    let base=String(existingText||'');
-    for(const {name,block} of parsedNames){
-      // Replace existing block with same [name] if present, else append
-      const blockRe=new RegExp(`(^|\\n)\\s*\\[${name}\\][\\s\\S]*?(?=\\n\\s*\\[\\w+\\]|$)`,'m');
-      if(blockRe.test(base)){
-        base=base.replace(blockRe,(_,lead)=>(lead||'')+block+'\n');
-      }else{
-        base=(base.trimEnd()?base.trimEnd()+'\n\n':'')+block+'\n';
-      }
-    }
-    return {merged:base,names:parsedNames.map(x=>x.name)};
+    // Replace complete sections, including optional fields omitted by the new definition.
+    const replaced=new Set(parsedNames.map(x=>x.name));
+    const retained=String(existingText||'').split(/\n(?=[ \t]*\[)/)
+      .filter(section=>!replaced.has(section.match(/^[ \t]*\[(\w+)\][ \t]*\r?$/m)?.[1]));
+    const merged=[...retained,...parsedNames.map(x=>x.block)].join('\n').trim()+'\n';
+    return {merged,names:[...replaced]};
   }
 
   function _status(){
@@ -171,21 +167,12 @@
     const prevMissingSet=new Set(parser.missingIncludes||[]);
     parser._reloadOpts={silent:true,autoRebind:!!opts?.autoRebind};
     try{
-      const reparsed=new Set();
-      if(opts.defines!==undefined&&String(opts.defines)!==confDefines){
+      const definesChanged=opts.defines!==undefined&&String(opts.defines)!==confDefines;
+      if(definesChanged){
         confDefines=String(opts.defines);
         parser.setDefines(confDefines);
-        if(Object.keys(parser.sourceFiles).length){
-          // Merge the incoming RTL before parsing so dependent files see the new headers.
-          for(const file of orderedFiles){
-            const name=String(file?.name||'').trim();
-            if(!name||/\.json$/i.test(name))continue;
-            parser.sourceFiles[name]=typeof file.content==='string'?file.content:'';
-            reparsed.add(name);
-          }
-          _reparseAndRegroup({names:reparsed,headerOnly:opts.headerOnly});
-        }
       }
+      const reparsed=_stageRtlBatch(orderedFiles,{definesChanged,headerOnly:!!opts.headerOnly});
       for(const f of orderedFiles){
         const name=String(f?.name||'').trim();
         const content=typeof f?.content==='string'?f.content:'';
@@ -286,7 +273,9 @@
       for(const p of inst.ports||[]){
         if(!_isPortBound(inst,p.name,wired))unconn++;
       }
-      const _isSlotWired=(pn,sl)=>wiredSlotSet.has(`${inst.id}::${pn}::*`)||wiredSlotSet.has(`${inst.id}::${pn}::${sl}`);
+      const _isSlotWired=(pn,sl)=>!!inst._ties?.[pn]||!!inst._exposeTop?.[pn]||
+        inst._constSlices?.[pn]?.some(x=>x.slice===sl)||inst._sliceTopTies?.[pn]?.some(x=>x.slice===sl)||
+        wiredSlotSet.has(`${inst.id}::${pn}::*`)||wiredSlotSet.has(`${inst.id}::${pn}::${sl}`);
       const portGroups=summaryOnly?undefined:(inst.portGroups||[]).map(g=>({
         name:g.name,
         protocol:g.protocol||null,
@@ -294,7 +283,7 @@
         portCount:g.portNames.length,
         connectedCount:g.slotMeta?.portSlices
           ?g.portNames.filter(n=>{const sl=g.slotMeta.portSlices[n];return sl?_isSlotWired(n,sl):wired.has(n);}).length
-          :g.portNames.filter(n=>wired.has(n)).length,
+          :g.portNames.filter(n=>_isPortBound(inst,n,wired)).length,
         ...(g.slotMeta?{slotMeta:JSON.parse(JSON.stringify(g.slotMeta))}:{}),
       }));
       return {
