@@ -107,6 +107,7 @@ class VerilogParser{
       str=maskStrings(str);
       if(inBody){
         if(/\bendmodule\b/.test(str))inBody=false;
+        if(!inBody||str.includes(';'))inNonAnsiDecl=inBody&&unfinishedDecl(str);
         return;
       }
       let idx=0;
@@ -790,7 +791,7 @@ class VerilogParser{
     if(!this._unitParamFiles)this._unitParamFiles={};
     this.fileUnitImports[filename]=uImports;
     this.fileUnitParams[filename]=uParams;
-    const hasModOrIf=/\b(?:module|macromodule|interface)\s+(?:(?:automatic|static)\s+)?\w+/.test(clean);
+    const hasModOrIf=moduleStarts.size>0||interfaceStarts.size>0;
     this._unitParamFiles[filename]=!hasModOrIf&&Object.keys(uParams).length>0;
     this.unitParams={};
     for(const [fn,up] of Object.entries(this.fileUnitParams)){
@@ -1010,6 +1011,9 @@ class VerilogParser{
             // Migrate port groups
             inst.portGroups=inst.portGroups.filter(g=>{
               g.portNames=g.portNames.filter(n=>newPorts.has(n));
+              for(const map of [g.sigMap,g.slotMeta?.portSlices]){
+                if(map)for(const name of Object.keys(map))if(!newPorts.has(name))delete map[name];
+              }
               return g.portNames.length>=2||(g.portNames.length>0&&(g._userCreated||g.locked||g.origin==='wrap'));
             });
             // Migrate clocks/resets
@@ -1025,7 +1029,7 @@ class VerilogParser{
               if(inst.resetGroups.length===0)inst.resetGroups=null;
             }
             // Migrate ties
-            const newTies={};
+            const newTies=Object.create(null);
             for(const [k,v] of Object.entries(inst._ties||{})){if(newPorts.has(k))newTies[k]=v;}
             inst._ties=newTies;
             inst._tiesKind=Object.fromEntries(Object.entries(inst._tiesKind||{}).filter(([k])=>newPorts.has(k)));
@@ -1083,8 +1087,8 @@ class VerilogParser{
               ...inst.clocks,
               ...inst.resets,
             ]);
-            inst.ungroupedPorts=inst.ungroupedPorts.filter(name=>!assignedPorts.has(name));
-            inst.ungroupedPorts=[...new Set(inst.ungroupedPorts)];
+            // Also return the last member of a dissolved automatic group.
+            inst.ungroupedPorts=[...new Set([...inst.ungroupedPorts,...newPorts])].filter(name=>!assignedPorts.has(name));
           }
         };
         if(!this._reloadOpts?.silent&&!this._reloadOpts?.autoRebind&&hasWiredRemoved&&diff.added.length>0&&typeof showReloadDiffModal==='function'){

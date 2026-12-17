@@ -25,7 +25,7 @@ class Instance{
         }
       }
     }
-    this.portGroups=[]; this._portOverrides={};
+    this.portGroups=[]; this._portOverrides=Object.create(null);
     if(!skipInitMeta)this.invalidateMeta();
     // For interface modules, add modports as interface ports
     if(modDef.isInterface&&modDef.modports){
@@ -37,7 +37,11 @@ class Instance{
     }
     this.clocks=this.ports.filter(p=>p.isClk).map(p=>p.name);
     this.resets=this.ports.filter(p=>p.isRst).map(p=>p.name);
-    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=x||100;this.y=y||100; this._ties={}; this._tiesKind={}; this._exposeTop={}; this._dstDefaultFill={}; this._constSlices={}; this._sliceTopTies={}; this._clkCollapsed=false; this._rstCollapsed=false;
+    this.ungroupedPorts=this.ports.map(p=>p.name); this.x=Number.isFinite(x)?x:100;this.y=Number.isFinite(y)?y:100;
+    this._ties=Object.create(null);this._tiesKind=Object.create(null);
+    this._exposeTop=Object.create(null);this._dstDefaultFill=Object.create(null);
+    this._constSlices=Object.create(null);this._sliceTopTies=Object.create(null);
+    this._clkCollapsed=false; this._rstCollapsed=false;
     const LINE_HUES=[25,35,45,55,30,40,50,28,38,48,58,32,42,52,36,46,56];
     this.hue=LINE_HUES[instHueCounter%LINE_HUES.length];
     instHueCounter++;
@@ -56,6 +60,10 @@ class Instance{
   invalidateMeta(){
     delete this._evalCache;
     delete this._portMap;
+    // Restoring JSON reintroduces Object.prototype. SV ports may be named constructor or toString.
+    for(const key of ['_ties','_tiesKind','_exposeTop','_dstDefaultFill','_constSlices','_sliceTopTies','_portOverrides']){
+      if(this[key]&&Object.getPrototypeOf(this[key])!==null)this[key]=Object.assign(Object.create(null),this[key]);
+    }
     const ep=this.getEvalParams();
     if(typeof annotateDiffPairs==='function')annotateDiffPairs(this.ports,ep,this._portOverrides||null);
     for(const p of this.ports){
@@ -91,7 +99,12 @@ class Instance{
             if(Number.isInteger(ev)&&ev>=1)targetN=ev;
           }
           // [v3.6 P1-12] When slotCountParam shrinks to 1, merge virtual slots back into original unsplit group
-          if(targetN<2){
+          const rebuilt=targetN>=2?grouper.splitGroupIntoSlots(rep,this.ports,ep,{
+            slotCount:targetN,slotCountParam:sm.slotCountParam,order:sm.order,
+            origin:rep.origin,locked:rep.locked,
+          }):null;
+          // A width or port change can invalidate every slot. Do not retain stale bit ranges.
+          if(!rebuilt?.slotGroups.length){
             nextGroups.push({
               name:pk,
               role:rep.role||null,
@@ -105,23 +118,12 @@ class Instance{
             });
             continue;
           }
-          const rebuilt=grouper.splitGroupIntoSlots(rep,this.ports,ep,{
-            slotCount:targetN,
-            slotCountParam:sm.slotCountParam,
-            order:sm.order,
-            origin:rep.origin,
-            locked:rep.locked,
-          });
-          if(rebuilt&&rebuilt.slotGroups.length>0){
-            for(let idx=0;idx<rebuilt.slotGroups.length;idx++){
-              if(list[idx]&&list[idx]._collapsed!==undefined)rebuilt.slotGroups[idx]._collapsed=list[idx]._collapsed;
-            }
-            nextGroups.push(...rebuilt.slotGroups);
-            for(const pn of rebuilt.leftover||[]){
-              if(!this.ungroupedPorts.includes(pn))this.ungroupedPorts.push(pn);
-            }
-          }else{
-            nextGroups.push(...list);
+          for(let idx=0;idx<rebuilt.slotGroups.length;idx++){
+            if(list[idx]&&list[idx]._collapsed!==undefined)rebuilt.slotGroups[idx]._collapsed=list[idx]._collapsed;
+          }
+          nextGroups.push(...rebuilt.slotGroups);
+          for(const pn of rebuilt.leftover||[]){
+            if(!this.ungroupedPorts.includes(pn))this.ungroupedPorts.push(pn);
           }
         }
         this.portGroups=nextGroups;

@@ -178,7 +178,7 @@ document.addEventListener('contextmenu',e=>{
     const pn=dot?.dataset?.port;
     const instObj=id?instances[id]:null;
     const pObj=instObj?.getPort?.(pn);
-    if(pObj&&pObj.type&&typeof parser!=='undefined'&&parser.getStruct?.(pObj.type)&&!pObj.width&&!(pObj.dimensions||[]).length&&pObj.direction!=='inout'){
+    if(_canExpandStructPort(pObj)){
       e.preventDefault();
       if(typeof guardReadOnly==='function'&&guardReadOnly())return;
       selectInstance(id);
@@ -913,24 +913,21 @@ function _commitConfDialog(btn){
   const nextProto=proto?proto.value:confCustomProto;
   const nextDefines=defs?defs.value:confDefines;
   const nextTopParams=topP?_parseTopParamsText(topP.value):confTopParams;
-  const definesChanged=before.confDefines!==nextDefines&&Object.keys(parser.sourceFiles).length>0;
-  const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups','confDefines'];
-  const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines:nextDefines,confUnconnInput,confExportPortOrder};
+  const definesChanged=before.confDefines!==nextDefines;
+  const groupingKeys=['confCustomProto','confTightThresh','confLooseThresh','confDbscanThresh','confLooseGroups'];
+  const nextConfVals={confCustomProto:nextProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups};
+  const regroupAll=groupingKeys.some(key=>before[key]!==nextConfVals[key]);
   const topParamsChanged=JSON.stringify(before.confTopParams||[])!==JSON.stringify(nextTopParams||[]);
-  const undoWorthy=definesChanged||before.confTopName!==nextTopName||before.confCustomProto!==nextProto
+  const undoWorthy=definesChanged||before.confTopName!==nextTopName||regroupAll||topParamsChanged
     ||before.confUnconnInput!==confUnconnInput||before.confExportPortOrder!==confExportPortOrder
-    ||topParamsChanged
-    ||groupingKeys.some(k=>before[k]!==nextConfVals[k]);
+    ||before.confLayoutDir!==confLayoutDir||before.confLayoutDensity!==confLayoutDensity;
   if(undoWorthy&&typeof saveSnapshot==='function'){
-    const prevTop=confTopName,prevProto=confCustomProto,prevDef=confDefines,prevTopP=confTopParams,prevUnc=confUnconnInput,prevOrd=confExportPortOrder;
-    confTopName=before.confTopName||prevTop;
-    confCustomProto=before.confCustomProto!==undefined?before.confCustomProto:prevProto;
-    confDefines=before.confDefines!==undefined?before.confDefines:prevDef;
-    confTopParams=Array.isArray(before.confTopParams)?JSON.parse(JSON.stringify(before.confTopParams)):prevTopP;
-    confUnconnInput=before.confUnconnInput||prevUnc;
-    confExportPortOrder=before.confExportPortOrder||prevOrd;
-    saveSnapshot({includeParser:definesChanged});
-    confTopName=prevTop;confCustomProto=prevProto;confDefines=prevDef;confTopParams=prevTopP;confUnconnInput=prevUnc;confExportPortOrder=prevOrd;
+    // Some fields preview changes immediately. Record the original form values without changing live globals.
+    const snap=captureState({includeParser:definesChanged});
+    for(const key of Object.keys(snap)){
+      if(key.startsWith('conf')&&Object.hasOwn(before,key))snap[key]=before[key];
+    }
+    saveSnapshot({before:snap});
   }
   confTopName=nextTopName;
   confCustomProto=nextProto;
@@ -938,17 +935,16 @@ function _commitConfDialog(btn){
   confTopParams=nextTopParams;
   grouper.addCustomProtocols(confCustomProto);
   parser.setDefines(confDefines);
-  if(definesChanged){
-    parser.reparseAllSources(confDefines);
+  if(definesChanged&&Object.keys(parser.sourceFiles).length){
+    _reparseAndRegroup(null,!regroupAll);
     refreshModuleList();updateBottomSource();
   }
-  const current={confCustomProto,confTightThresh,confLooseThresh,confDbscanThresh,confLooseGroups,confDefines};
   if(before.confDefines!==confDefines||before.confCustomProto!==confCustomProto||topParamsChanged){
     for(const inst of Object.values(instances))inst.invalidateMeta?.();
   }
-  if(groupingKeys.some(key=>before[key]!==current[key])){
+  if(regroupAll){
     autoGroupAll(true);
-  }else if(topParamsChanged){
+  }else if(topParamsChanged||definesChanged){
     refreshConnectionWarnings();
     renderAllInstances();
     if(typeof scanErrors==='function')scanErrors();

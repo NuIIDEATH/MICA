@@ -62,7 +62,7 @@ function _buildExportNetNames(registry=new WireRegistry()){
   }
   for(const w of (wrappers||[])){
     if(w.instanceName)registry.used.add(w.instanceName);
-    for(const rn of Object.values(w.portRenames||{}))if(rn)registry.register(rn,true);
+    for(const [key,rn] of Object.entries(w.portRenames||{}))if(rn&&key!==rn)registry.register(rn,true);
   }
   const endpointKey=(instId,portName)=>String(instId)+'\0'+String(portName);
   const endpointConns=new Map();
@@ -226,29 +226,70 @@ function canPreserveExpr(expr,exposedParamSet){
   const ids=typeof _extractParamSymbols==='function'?_extractParamSymbols(expr,[]):(String(expr).match(/\b[A-Za-z_]\w*\b/g)||[]);
   return ids.length>0&&ids.every(id=>exposedParamSet.has(id));
 }
-// [mica4 A2] Shared SSOT wrapper boundary port derivation (used by UI collapsed black-box & export.js)
+// Convert the tap's declared indices to offsets from its least significant bit.
+// A tap and its driver can have different origins and opposite packed directions.
+function _tapSlice(driver,c){
+  if(!c.srcSlice)return driver.srcSlice;
+  const src=instances[driver.srcInst],tap=instances[c.srcInst];
+  const sp=src.getPort(driver.srcPort),tp=tap.getPort(c.srcPort);
+  const scalarVector=p=>!p.dimensions?.length&&_extractTopBrackets(p.width).length===1&&!_hasMultiBitElement(p);
+  if(scalarVector(sp)&&scalarVector(tp)){
+    const base=_parsePortVectorRange(driver.srcSlice||sp.width,_exportParams(src));
+    const range=_parsePortVectorRange(tp.width,_exportParams(tap));
+    const selection=_extractTopBrackets(c.srcSlice);
+    if(base&&range&&selection.length===1){
+      const parts=_splitTopColon(selection[0].inner)||[selection[0].inner];
+      const indices=parts.map(expr=>_resolveExpr(expr,_exportParams(tap)));
+      if(indices.every(n=>Number.isInteger(n)&&n>=range.lo&&n<=range.hi)){
+        const offsets=indices.map(n=>range.ascending?range.hi-n:n-range.lo);
+        if(offsets.some(n=>n>base.hi-base.lo))return null;
+        return '['+offsets.map(n=>base.ascending?base.hi-n:base.lo+n).join(':')+']';
+      }
+    }
+  }
+  return driver.srcSlice?_foldSlice1D(driver.srcSlice,c.srcSlice,sp):c.srcSlice;
+}
 // A cascaded input is a tap, not a new driver. Resolve forwarding edges
 // without modifying the canvas so every consumer sees the same source slice.
 function _exportEdges(){
-  const upstream=new Map();
+  // Follow input aliases outward from actual drivers, independent of draw order.
+  // Keep the original edge IDs for net naming and never mutate the editor graph.
   const key=(id,port)=>id+'\0'+port;
+  const aliases=new Map(),drivers=new Map(),resolved=new Map();
+  const addAlias=c=>{
+    const k=key(c.srcInst,c.srcPort);
+    if(!aliases.has(k))aliases.set(k,[]);
+    aliases.get(k).push(c);
+  };
   for(const c of connections){
-    if(c.dstSlice||instances[c.dstInst]?.getPort(c.dstPort)?.direction!=='input')continue;
-    const k=key(c.dstInst,c.dstPort);
-    upstream.set(k,upstream.has(k)?null:c);
-  }
-  return connections.map(c=>{
-    if(c.srcSlice||instances[c.srcInst]?.getPort(c.srcPort)?.direction!=='input')return c;
-    const seen=new Set();
-    let edge=c;
-    while(edge&&!edge.srcSlice&&instances[edge.srcInst]?.getPort(edge.srcPort)?.direction==='input'){
-      if(seen.has(edge))return c;
-      seen.add(edge);
-      edge=upstream.get(key(edge.srcInst,edge.srcPort));
+    if(instances[c.dstInst]?.getPort(c.dstPort)?.direction!=='input')continue;
+    const dir=instances[c.srcInst]?.getPort(c.srcPort)?.direction;
+    if(dir==='input'){
+      addAlias(c);
+      if(!c.srcSlice&&!c.dstSlice)addAlias({...c,srcInst:c.dstInst,srcPort:c.dstPort,dstInst:c.srcInst,dstPort:c.srcPort});
+    }else if(!c.dstSlice&&(dir==='output'||dir==='inout')){
+      const k=key(c.dstInst,c.dstPort);
+      drivers.set(k,drivers.has(k)?null:c);
     }
-    if(!edge||instances[edge.srcInst]?.getPort(edge.srcPort)?.direction!=='output')return c;
-    return {...c,srcInst:edge.srcInst,srcPort:edge.srcPort,srcSlice:edge.srcSlice};
-  });
+  }
+  const queue=[...drivers.keys()];
+  for(let i=0;i<queue.length;i++){
+    const k=queue[i],driver=drivers.get(k);
+    if(!driver)continue;
+    for(const c of aliases.get(k)||[]){
+      const dst=key(c.dstInst,c.dstPort);
+      if(resolved.has(c.id)||(!c.dstSlice&&drivers.has(dst)))continue;
+      const slice=_tapSlice(driver,c);
+      if(c.srcSlice&&!slice){
+        resolved.set(c.id,{...c,_unresolvedTap:true});
+        continue;
+      }
+      const edge={...c,srcInst:driver.srcInst,srcPort:driver.srcPort,srcSlice:slice,invert:!!driver.invert!==!!c.invert};
+      resolved.set(c.id,edge);
+      if(!c.dstSlice){drivers.set(dst,edge);queue.push(dst);}
+    }
+  }
+  return connections.map(c=>resolved.get(c.id)||c);
 }
 function _interfacePeers(id,inst){
   return connections.filter(c=>{
@@ -289,7 +330,7 @@ function computeWrapperBoundaryPorts(wrapper){
   for(const c of connections){
     if(allInsts.has(c.srcInst)&&instances[c.srcInst]?.getPort(c.srcPort)?.direction==='output')driven.add(nets.get(c.id));
   }
-  const renames=wrapper.portRenames||{};
+  const renames=Object.assign(Object.create(null),wrapper.portRenames);
   const byAuto=new Map();
   // [v3.7.1 micasoc2 P1-1] Pre-scan incoming cross-boundary connections to detect uniform srcSlice / dstSlice narrowing
   const incomingByAuto=new Map();
@@ -632,7 +673,7 @@ function _genExportVerilog(topName,scopeSnapshot=null){
   const genUserMods=new Set();
   // Collect external ports/tie signals for a set of instances
   function extSignals(idSet){
-    const sigs={};
+    const sigs=Object.create(null);
     for(const id of idSet){
       const inst=instances[id];if(!inst)continue;
       for(const p of inst.ports){
@@ -664,7 +705,7 @@ function _genExportVerilog(topName,scopeSnapshot=null){
   function genModule(modName,instIds,childWrappers,wrapperId=null,scopeParams=[]){
     const exposedSet=new Set((scopeParams||[]).map(p=>p.name));
     const wObj=wrapperId?wrappers.find(x=>x.id===wrapperId):null;
-    const wRenames=wObj?.portRenames||{};
+    const wRenames=Object.assign(Object.create(null),wObj?.portRenames);
     const idSet=new Set(instIds); // direct instances only
     // Build map: all wrapper instances (direct + child)
     const allWrapperInsts=new Set(instIds);
@@ -684,7 +725,7 @@ function _genExportVerilog(topName,scopeSnapshot=null){
       .localeCompare((instances[b.srcInst]?.instanceName||'')+'.'+b.srcPort));
     // Categorize: internal (both in wrapper) vs external (any outside)
     const internalWires=new Map(); // wireName → info
-    const externalPorts={}; // name → port info
+    const externalPorts=Object.create(null); // name → port info
     const srcWireMap={}; // srcKey → primary wire name
     const srcConsumers={}; // srcKey → [wn, ...]
     // [mica6 P0 #2] Collect incoming edges per wire name to detect uniform vs mixed srcSlice
@@ -1584,7 +1625,7 @@ function _buildWrapperSubtree(w){
   const internalConns=edges.filter(c=>subInstIds.has(c.srcInst)&&subInstIds.has(c.dstInst)).map(c=>({...c}));
   // [mican2 P0 #1] Convert cross-boundary connections into top: ties (or _exposeTop when output also drives internal net)
   const pinMap=Object.create(null);
-  const wRenames=w.portRenames||{};
+  const wRenames=Object.assign(Object.create(null),w.portRenames);
   const pinTransforms=Object.create(null);
   const boundaryByNet=new Map(boundary.map(port=>[port._autoName||port.name,port]));
   for(const c of edges){
@@ -1671,7 +1712,7 @@ function _buildWrapperSubtree(w){
     dimensions:[...(bp.dimensions||[])],type:bp.type||'',ifType:bp.ifType||'',ifModport:bp.ifModport||''
   }));
   const subPortGroups=typeof _collectWrapPortGroups==='function'
-    ?_collectWrapPortGroups(subInstIds,pinMap,wRenames)
+    ?_collectWrapPortGroups(subInstIds,pinMap)
     :[];
   const subParams=(w.params||[]).map(p=>({name:p.name,default:p.default??p.value??'1',value:p.default??p.value??'1'}));
   const sources=_genFilelist(wModName,{filelistMode:'standalone',scope:Object.values(subInsts),collectSources:true});
@@ -1687,7 +1728,10 @@ function _buildWrapperSubtree(w){
     id:sw.id,name:sw.name,instanceName:sw.instanceName,
     parent:sw.parent===w.id?null:sw.parent,
     x:sw.x,y:sw.y,w:sw.w,h:sw.h,instances:[...scopeSnapshot.get(sw.id).ids],
-    collapsed:!!sw.collapsed,portRenames:Object.fromEntries(Object.entries(sw.portRenames||{}).map(([key,value])=>[wRenames[key]||key,value])),params:JSON.parse(JSON.stringify(sw.params||[]))
+    collapsed:!!sw.collapsed,params:JSON.parse(JSON.stringify(sw.params||[])),
+    portRenames:Object.fromEntries(Object.entries(sw.portRenames||{})
+      .map(([key,value])=>[wRenames[key]||key,value])
+      .filter(([key,value])=>value&&key!==value))
   }));
   payload.configuration={...payload.configuration,topName:wModName,topParams:subParams};
   const wrapImports=new Set();

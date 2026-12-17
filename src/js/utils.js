@@ -835,8 +835,9 @@ function updateBottomSource(){
 
 function _cleanDirectionBindings(inst,pn,dir){
   const tv=inst._ties?.[pn];
+  const isUserInout=dir==='inout'&&inst._tiesKind?.[pn]==='U';
   const keep=typeof tv==='string'&&tv.startsWith('top:')||
-    (tv==='float'?dir==='output':dir==='input');
+    (tv==='float'?dir==='output':dir==='input'||isUserInout);
   if(!keep){delete inst._ties?.[pn];delete inst._tiesKind?.[pn];}
   if(dir!=='output')delete inst._exposeTop?.[pn];
   if(dir!=='input'){
@@ -844,4 +845,36 @@ function _cleanDirectionBindings(inst,pn,dir){
     delete inst._dstDefaultFill?.[pn];
   }
   if(dir==='interface')delete inst._sliceTopTies?.[pn];
+}
+
+// Compose a sub-selection with an earlier slice of the same driver.
+function _foldSlice1D(baseSl,subSl,targetPort){
+  const base=_extractTopBrackets(baseSl),sub=_extractTopBrackets(subSl);
+  if(base.length>1||sub.length>1){
+    const leading=base.slice(0,-1);
+    if(!base.length||!sub.length||leading.some(b=>b.inner.includes(':')))return null;
+    const dims=targetPort?.dimensions||[];
+    const packed=_extractTopBrackets(targetPort?.width);
+    const remaining={...targetPort,dimensions:dims.slice(leading.length),
+      width:packed.slice(Math.max(0,leading.length-dims.length)).map(b=>b.raw).join('')};
+    const folded=_foldSlice1D(base.at(-1).raw,sub[0].raw,remaining);
+    return folded?leading.map(b=>b.raw).join('')+folded+sub.slice(1).map(b=>b.raw).join(''):null;
+  }
+  const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+  const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
+  if(!bm||!sm)return null;
+  const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
+  // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
+  const packedCnt=targetPort?.width?_extractTopBrackets(targetPort.width).length:0;
+  if(bm[2]==null&&(hasUnpacked||packedCnt>=2||(packedCnt===1&&_hasMultiBitElement(targetPort))))return `${baseSl.trim()}${subSl.trim()}`;
+  const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
+  const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
+  const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
+  const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
+  if(nHi>hi)return null;
+  if(bHi<bLo){
+    const start=hi-Math.max(sHi,sLo),end=hi-Math.min(sHi,sLo);
+    return start===end?'['+start+']':'['+start+':'+end+']';
+  }
+  return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
 }

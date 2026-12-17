@@ -51,8 +51,9 @@ canvasWrap.addEventListener('drop',e=>{
   saveSnapshot();
   for(let i=0;i<validMods.length;i++){
     const md=validMods[i];
-    const inst=new Instance(md,sc.x-100+i*30,sc.y-20+i*30);inst.autoGroupProtocols();instances[inst.id]=inst;
+    const inst=new Instance(md,sc.x-100+i*30,sc.y-20+i*30);instances[inst.id]=inst;
     if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
+    inst.autoGroupProtocols();
     if(i===0){selectedId=inst.id;multiSelected.clear();}
     else multiSelected.add(inst.id);
     logMsg(`Instantiated: ${md.name} → ${inst.instanceName}`);
@@ -455,16 +456,23 @@ document.addEventListener('mouseup',e=>{
     updateProps();
   }
   if(dragInfo&&dragInfo.type==='wrapper'){
+    const changedIds=new Set();
     for(const moved of wrapperSubtree(dragInfo.wrapper)){
       if(!moved.parent)continue;
       const parent=wrappers.find(w=>w.id===moved.parent);if(!parent)continue;
       const cx=moved.x+moved.w/2,cy=moved.y+moved.h/2;
       if(cx>=parent.x&&cx<=parent.x+parent.w&&cy>=parent.y&&cy<=parent.y+parent.h)continue;
       let cur=parent;
-      while(cur){for(const id of moved.instances)cur.instances.delete(id);cur=wrappers.find(w=>w.id===cur.parent);}
+      while(cur){
+        for(const id of moved.instances){
+          if(cur.instances.delete(id)&&cur.params?.length)changedIds.add(id);
+        }
+        cur=wrappers.find(w=>w.id===cur.parent);
+      }
     }
     rebuildWrapperHierarchy();
-    renderWrappers();updateProps();
+    if(changedIds.size)_refreshWrapperScope(changedIds);
+    else{renderWrappers();updateProps();}
   }
   if(connDrag){
     let targetDot=null;

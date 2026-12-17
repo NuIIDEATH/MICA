@@ -44,14 +44,13 @@ function duplicateInstance(id){
     }
     saveSnapshot();
     const oldToNew={};const newIds=[];
-    const selSet=new Set(ids);
     for(const sid of ids){
       const src=instances[sid];if(!src)continue;
       const md=parser.getModule(src.moduleKey);if(!md)continue;
       const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
       inst.params={...src.params};
       inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
-      inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
+      inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
       inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
       // [audit P1-12] Clear output top: ties and _exposeTop on duplicates to prevent duplicate-driver top conflicts
@@ -69,13 +68,14 @@ function duplicateInstance(id){
       inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
       instances[inst.id]=inst;
       if(typeof assignToWrapper==='function')assignToWrapper(inst,{deferRender:true});
+      inst.invalidateMeta?.();
       oldToNew[sid]=inst.id;newIds.push(inst.id);
     }
     if(typeof rebuildWrapperHierarchy==='function')rebuildWrapperHierarchy();
     // Duplicate connections
     let copied=0;
     for(const c of [...connections]){
-      const srcInSel=selSet.has(c.srcInst),dstInSel=selSet.has(c.dstInst);
+      const srcInSel=!!oldToNew[c.srcInst],dstInSel=!!oldToNew[c.dstInst];
       if(srcInSel&&dstInSel){
         // Both in selected set → replicate between new copies
         const nid=oldToNew[c.srcInst],ndid=oldToNew[c.dstInst];
@@ -107,13 +107,14 @@ function duplicateInstance(id){
     return;
   }
   // Single instance duplicate (original behavior)
+  if(!id&&ids.size===1)id=ids.values().next().value;
   const src=instances[id];if(!src)return;
   const md=parser.getModule(src.moduleKey);if(!md){toast('Module def not found','error');return;}
   saveSnapshot();
   const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
   inst.params={...src.params};
   inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
-  inst.invalidateMeta?.();inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
+  inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];
   inst.ungroupedPorts=[...src.ungroupedPorts];inst._ties={...src._ties};inst._tiesKind={...(src._tiesKind||{})};
   for(const [pn,tv] of Object.entries(inst._ties)){if(typeof tv==='string'&&tv.startsWith('top:')&&['output','interface'].includes(inst.getPort(pn)?.direction)){delete inst._ties[pn];delete inst._tiesKind[pn];}}
@@ -130,6 +131,7 @@ function duplicateInstance(id){
   inst.resetGroups=src.resetGroups?JSON.parse(JSON.stringify(src.resetGroups)):null;
   instances[inst.id]=inst;
   if(typeof assignToWrapper==='function')assignToWrapper(inst);
+  inst.invalidateMeta?.();
   // Duplicate incoming connections (other modules' outputs → src's inputs → also connect to new instance)
   let copied=0;
   for(const c of [...connections]){

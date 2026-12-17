@@ -3200,7 +3200,19 @@ test('E-06: _focusScanError handles constSlice width error without conn and Dele
   const uiSrc = fs.readFileSync(path.join(root, 'src/js/ui.js'), 'utf8');
   const connSrc = fs.readFileSync(path.join(root, 'src/js/connections.js'), 'utf8');
   const renderSrc = fs.readFileSync(path.join(root, 'src/js/render.js'), 'utf8');
-  assert.match(valSrc, /if\(\(e\.type==='conn'\|\|e\.type==='width'(?:\|\|e\.type==='macro-width'\|\|e\.type==='width-unresolved')?\|\|e\.type==='type'\|\|e\.type==='polarity'\)&&e\.conn\)/);
+  const selected=[];
+  const errors=['conn','width','macro-width','width-unresolved','type','polarity','topname']
+    .map(type=>({type,conn:{id:type}}));
+  errors.push({type:'width',instId:'u',portName:'data'});
+  const ctx=vm.createContext({
+    window:{_scanErrorList:errors},document:{getElementById:()=>({style:{}})},
+    instances:{u:{}},selectConnection:id=>selected.push(id),
+    selectInstanceQuiet(){},focusSourceQuiet(){},centerOnInstance(){},
+    flashPort:(id,pn)=>selected.push(id+'.'+pn),showBottomPanel(){},
+  });
+  vm.runInContext(valSrc.slice(valSrc.indexOf('function _focusScanError('),valSrc.indexOf('function showBottomPanel(')),ctx);
+  errors.forEach((_,index)=>ctx._focusScanError(index));
+  assert.deepEqual(selected,['conn','width','macro-width','width-unresolved','type','polarity','topname','u.data']);
   assert.match(uiSrc, /if\(typeof _deleteSelectedConn==='function'\)_deleteSelectedConn\(\);/);
   assert.match(connSrc, /_cleanupOrphanConstSlices/);
   assert.match(renderSrc, /if\(field==='dstSlice'&&!clean&&typeof _cleanupOrphanConstSlices==='function'\)/);
@@ -8612,11 +8624,232 @@ test('MICA40: virtual slot edits require merging, removal of a header reparses c
     {op:'group_op',instance:'u',action:'create',group:'DATA',ports:['a','b']},
     {op:'group_op',instance:'u',action:'split_slots',group:'DATA',slotCount:2});
   const group=run("Object.values(instances)[0].portGroups[0].name");
-  for(const action of ['rename','add_ports','delete']){
+  for(const action of ['rename','add_ports','remove_ports','delete']){
     const res=k.call('apply',{ops:[{op:'group_op',instance:'u',action,group,newName:'new',ports:['dbg']}]});
     assert.match(res.error,/merge_slots/);
   }
   assert.ok(run("Object.values(instances)[0].getPort('dbg')"));
   run("removeFile('defs.vh')");
   assert.ok(run("!Object.values(instances)[0].getPort('dbg')"));
+});
+
+test('MICAF: identity renames never reserve a custom net, including legacy and nested wrappers',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'clock.sv',content:
+    'module src(output clk);endmodule module dst(input clk);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'a'},
+    {op:'instantiate',module:'dst',name:'b'},{op:'connect',src:'s.clk',dst:'a.clk',netName:'clk_sys'},
+    {op:'wrap',name:'inner_w',instances:['a'],portRenames:{'a.clk':'clk_sys'}});
+  assert.equal(run('Object.keys(wrappers[0].portRenames).length'),0);
+  for(const legacy of [false,true]){
+    if(legacy)run("wrappers[0].portRenames.clk_sys='clk_sys'");
+    const sv=run("_genExportVerilog('top')");
+    assert.match(sv,/\.clk_sys\(clk_sys\)/);
+    assert.doesNotMatch(sv,/clk_sys_2/);
+  }
+  apply({op:'edit_wrapper',name:'inner_w',portRenames:{clk_sys:'sys'}},
+    {op:'wrap',name:'outer_w',instances:['a','b'],portRenames:{clk_sys:'sys'}});
+  const files=run('_buildWrapperSubtree(wrappers[1]).files');
+  const data=JSON.parse(new TextDecoder().decode(files['outer_w.mica.json']));
+  assert.deepEqual(data.wrappers[0].portRenames,{});
+});
+
+test('MICAF: custom inout tie survives reload and a cascaded pad remains bidirectional',async()=>{
+  const file={name:'io.sv',content:'module pad(inout io);endmodule module sink(input d);endmodule'};
+  const {run,k,apply}=await auditDddKernel([file]);
+  apply({op:'instantiate',module:'pad',name:'p'},{op:'tie',target:'p.io',value:'pad_net'});
+  assert.ok(k.call('loadFiles',{files:[file]}).ok);
+  assert.equal(run("var padF=Object.values(instances)[0];padF._ties.io+':'+padF._tiesKind.io"),'pad_net:U');
+  apply({op:'tie',target:'p.io',value:''},...['a','b'].map(name=>({op:'instantiate',module:'sink',name})),
+    {op:'connect',src:'p.io',dst:'a.d'},{op:'connect',src:'a.d',dst:'b.d'},
+    {op:'wrap',name:'pad_box',instances:['p','a']});
+  assert.equal(run('computeWrapperBoundaryPorts(wrappers[0])[0].direction'),'inout');
+  assert.match(run("_genExportVerilog('top')"),/module pad_box\s*\(\s*inout\b/);
+});
+
+test('MICAF: indexed parity, pure unit string literals and multiline declaration termination',async()=>{
+  const {run}=await auditDddKernel([{name:'pure.sv',content:'localparam string LABEL="module fake"; localparam COUNT=4;'}]);
+  assert.ok(run("parser._unitParamFiles['pure.sv']"));
+  assert.ok(run("['paddrchk_0','paddrchk_0_i','reqpar_o_3','i_hctrlchk1_2'].every(_isParityPort)&&!_isParityPort('paddr_0_i')"));
+  const rtl='`define ID(x) x\nmodule m(a);\ninput [`ID(\n7):0] a;\nassign x = `ID(2);\nendmodule';
+  const pre=run("parser._preprocess("+JSON.stringify(rtl)+",new Set(),null,{headerOnly:true})");
+  assert.match(pre,/input \[7:0\] a;/);
+  assert.ok(pre.includes('assign x = `ID(2);'));
+});
+
+test('MICAF: define changes regroup only changed ports; initial grouping sees wrapper scope',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'data.sv',content:
+    'module dut(input a,b);endmodule\nmodule alt(input a\n`ifdef EXTRA\n,input b\n`endif\n);endmodule'}]);
+  apply({op:'instantiate',module:'dut',name:'u'},{op:'instantiate',module:'alt',name:'v'});
+  run("Object.values(instances)[0].portGroups=[{name:'preserved',portNames:['a','b']}]");
+  apply({op:'set_top_config',defines:'EXTRA=1'});
+  assert.equal(run("Object.values(instances)[0].portGroups[0].name"),'preserved');
+  assert.ok(run("Object.values(instances)[1].getPort('b')"));
+  apply({op:'wrap',name:'box',instances:['u'],params:{N_SLOTS:4}});
+  run(`var seenF=[],groupF=Instance.prototype.autoGroupProtocols;
+    Instance.prototype.autoGroupProtocols=function(...args){seenF.push(this.getEvalParams().N_SLOTS);return groupF.apply(this,args)};
+    Object.assign(wrappers[0],{x:20,y:20,w:500,h:500})`);
+  apply({op:'instantiate',module:'dut',name:'new_dut',x:100,y:100},
+    {op:'create_user_module',name:'custom',instanceName:'new_custom',ports:[{name:'d',direction:'input'}],x:100,y:200});
+  assert.equal(run('seenF.join()'),'4,4');
+});
+
+test('MICAF: unpacking a wrap self-loop composes both source slices and inversion',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'loop.sv',content:
+    'module leaf(output [31:0] y,input [3:0] d);endmodule module box(output [15:0] y,input [7:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'box',name:'u'},{op:'connect',src:'u.y',dst:'u.d',srcSlice:'[11:4]',invert:true});
+  run(`var loopF=parser.modules['loop.sv::box'];
+    loopF.wrapData={instances:{i:{id:'i',moduleKey:'loop.sv::leaf',instanceName:'child',x:0,y:0}}};
+    loopF.wrapMeta={pinMap:{y:['child.y[23:8]'],d:['child.d']},pinTransforms:{d:{'child.d':{srcSlice:'[5:2]',invert:true}}}}`);
+  apply({op:'unpack_wrap',name:'u'});
+  assert.equal(run('connections.map(c=>[c.srcSlice,c.invert].join()).join()'),'[17:14],false');
+});
+
+test('AuditFinal: workspace repairs missing counters and preserves zero coordinates',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'io.sv',content:'module io(input a,output y);endmodule'}]);
+  apply({op:'instantiate',module:'io',name:'s',x:0,y:0},{op:'instantiate',module:'io',name:'d'},
+    {op:'connect',src:'s.y',dst:'d.a'});
+  const {data}=k.call('workspace',{action:'save'});
+  delete data.nextId;
+  data.connIdCounter=0;
+  assert.ok(k.call('workspace',{action:'load',data}).ok);
+  apply({op:'instantiate',module:'io',name:'e'},{op:'connect',src:'s.y',dst:'e.a'});
+  assert.equal(run("Object.values(instances).map(i=>i.instanceName).join()"),'s,d,e');
+  assert.equal(run('new Set(connections.map(c=>c.id)).size'),2);
+  run('undo();redo()');
+  assert.equal(run("Object.values(instances).find(i=>i.instanceName==='s').x"),0);
+  assert.equal(run("Object.values(instances).find(i=>i.instanceName==='s').y"),0);
+  data.connections.push({...data.connections[0]});
+  assert.match(k.call('workspace',{action:'load',data}).error,/Duplicate connection/);
+  assert.equal(run('Object.keys(instances).length'),3);
+  delete data.connections[1].id;
+  assert.ok(k.call('workspace',{action:'load',data}).ok);
+  assert.equal(run('connections.map(c=>c.id).join()'),'c0,c1');
+});
+
+test('AuditFinal: cascaded slices, polarity, reverse aliases and wrapper exports',async()=>{
+  const {run,apply}=await auditDddKernel([{name:'cascade.sv',content:
+    'module src(output [15:0] y);endmodule module mid(input [7:0] a);endmodule module dst(input [3:0] b);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'mid',name:'m'},
+    ...['l','h','r'].map(name=>({op:'instantiate',name,module:'dst'})),
+    {op:'connect',src:'r.b',dst:'l.b'},
+    {op:'connect',src:'s.y',dst:'m.a',srcSlice:'[15:8]',invert:true},
+    {op:'connect',src:'m.a',dst:'l.b',srcSlice:'[3:0]'},
+    {op:'connect',src:'m.a',dst:'h.b',srcSlice:'[7:4]',invert:true});
+  const before=run("JSON.stringify(connections)");
+  const sv=run('_genExportVerilog("top")');
+  assert.equal(sv.match(/\.b\(~w_s_y\[11:8\]\)/g)?.length,2,sv);
+  assert.match(sv,/\.b\(w_s_y\[15:12\]\)/);
+  assert.equal(run("JSON.stringify(connections)"),before);
+  apply({op:'wrap',instances:['l','h'],name:'consumers'});
+  assert.ok(run("!collectErrors().some(e=>e.type==='multidrv')"));
+  const wrapped=run('_genExportVerilog("top")');
+  assert.match(wrapped,/\.b\(~w_s_y\[11:8\]\)/);
+  assert.match(wrapped,/\.b\(w_s_y\[15:12\]\)/);
+});
+
+test('AuditFinal: virtual slots cannot be disassembled by indirect port moves',async()=>{
+  const {k,run,apply}=await auditDddKernel([{name:'data.sv',content:'module dut #(parameter W=8)(input [W-1:0] a,b);endmodule'}]);
+  const group={op:'group_op',instance:'u',group:'data'};
+  apply({op:'instantiate',module:'dut',name:'u'},
+    {...group,action:'create',ports:['a','b']},{...group,action:'split_slots',slotCount:2});
+  for(const op of [
+    {...group,action:'create',group:'other',ports:['a']},
+    {...group,action:'create',group:'clock',targetKind:'clk',ports:['a']},
+    {...group,action:'create',ports:[]},
+    {op:'set_port_meta',target:'u.b',kind:'rst'},
+  ])assert.match(k.call('apply',{ops:[op]}).error,/merge_slots/);
+  assert.ok(run("Object.values(instances)[0].portGroups.every(g=>g.slotMeta&&g.portNames.join()==='a,b')"));
+  apply({op:'set_params',instance:'u',params:{W:'7'}});
+  assert.equal(run("Object.values(instances)[0].portGroups.map(g=>g.name).join()"),'data');
+});
+
+test('AuditFinal: failed render rolls back apply and load without clearing redo or marking dirty',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'mod.sv',content:'module dut(input a);endmodule'}]);
+  const op={op:'instantiate',module:'dut',name:'u'};
+  apply(op);
+  run("undo();_isDirty=false");
+  const state="JSON.stringify([Object.keys(instances),Object.keys(parser.modules),undoStack.length,redoStack.length,_isDirty])";
+  const before=run(state);
+  for(const [method,args] of [['apply',{ops:[op]}],['loadFiles',{files:[{name:'b.sv',content:'module b;endmodule'}]}]]){
+    run("var savedRender=renderAllInstances;renderAllInstances=()=>{renderAllInstances=savedRender;throw new Error('render failed')}");
+    assert.match(k.call(method,args).error,/render failed/);
+    assert.equal(run(state),before);
+  }
+  assert.ok(k.call('apply',{ops:[]}).ok);
+  assert.equal(run(state),before);
+  run("redo()");
+  assert.equal(run('Object.values(instances)[0].instanceName'),'u');
+});
+
+test('AuditFinal: rename undo restores group mappings and reload returns surviving members',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'m.sv',content:'module m(input a,b);endmodule'}]);
+  apply({op:'instantiate',module:'m',name:'u'},{op:'create_user_module',name:'custom',instanceName:'v',
+    ports:[{name:'a',direction:'input'},{name:'b',direction:'input'}]});
+  run(`selectedId=Object.keys(instances)[1];
+    instances[selectedId].portGroups=[{name:'B',locked:true,sigMap:{a:'VALID',b:'READY'},portNames:['a','b']}];
+    editUserPort('a','name','valid');undo();`);
+  assert.equal(run("instances[selectedId].portGroups[0].sigMap.a"),'VALID');
+  run(`Object.assign(Object.values(instances)[0],{ungroupedPorts:[],portGroups:[{name:'AUTO',portNames:['a','b']}]})`);
+  assert.ok(k.call('loadFiles',{files:[{name:'m.sv',content:'module m(input b);endmodule'}]}).ok);
+  assert.equal(run("Object.values(instances)[0].ungroupedPorts.join()"),'b');
+});
+
+test('AuditFinal: legal SV names survive workspace and wrapper rename chains',async()=>{
+  const {run,k,apply}=await auditDddKernel([{name:'m.sv',content:'module dut(input constructor, toString);endmodule'}]);
+  apply({op:'instantiate',module:'dut',name:'u'},
+    {op:'group_op',instance:'u',action:'create',group:'BUS',ports:['constructor','toString']},
+    {op:'tie',target:'u.constructor',value:'top:constructor'},{op:'tie',target:'u.toString',value:'top:two'});
+  const {data}=k.call('workspace',{action:'save'});
+  assert.equal(data.wrapMeta.pinMap.constructor[0],'u.constructor');
+  assert.ok(k.call('workspace',{action:'load',data}).ok);
+  assert.match(run('_genExportVerilog("top")'),/\.constructor\(constructor\)/);
+  apply({op:'wrap',name:'box',instances:['u'],portRenames:{constructor:'two',two:'three'}});
+  const payload=JSON.parse(run("new TextDecoder().decode(_buildWrapperSubtree(wrappers[0]).files['box.mica.json'])"));
+  assert.deepEqual(payload.wrapMeta.portGroups[0].portNames,['two','three']);
+});
+
+test('AuditFinal: direct setDefines reparses conditional ports and is undoable',async()=>{
+  const {k,run,apply}=await auditDddKernel([{name:'cond.sv',content:
+    'module dut(input a\n`ifdef FEATURE\n,input b\n`endif\n);endmodule'}]);
+  apply({op:'instantiate',module:'dut',name:'u'});
+  assert.ok(k.call('setDefines',{defines:'FEATURE=1'}).ok);
+  assert.ok(run("Object.values(instances)[0].getPort('b')"));
+  run('undo()');
+  assert.ok(run("!Object.values(instances)[0].getPort('b')&&!confDefines"));
+});
+
+test('AuditFinal: tap indices use declared directions, parameters and nonzero bounds',async()=>{
+  const {apply,run}=await auditDddKernel([{name:'ranges.sv',content:
+    'module src(output [31:16] data);endmodule module mid #(parameter END_BIT=11)(input [4:END_BIT] d);endmodule module small_sink(input [3:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'mid',name:'m'},
+    {op:'instantiate',module:'small_sink',name:'d'},{op:'connect',src:'s.data',srcSlice:'[31:24]',dst:'m.d'},
+    {op:'connect',src:'m.d',srcSlice:'[8:END_BIT]',dst:'d.d'});
+  assert.match(run('_genExportVerilog("top")'),/\.d\(w_s_data\[27:24\]\)/);
+});
+
+test('AuditFinal: splicing avoids existing module and instance names',async()=>{
+  const {apply,run}=await auditDddKernel([{name:'adapter.sv',content:
+    'module adapter_1(output [15:0] y);endmodule module sink(input [7:0] d);endmodule'}]);
+  apply({op:'instantiate',module:'adapter_1',name:'u_adapter_2'},{op:'instantiate',module:'sink',name:'d'},
+    {op:'connect',src:'u_adapter_2.y',dst:'d.d'});
+  run('_quickFixSplice(connections[0].id)');
+  assert.equal(run('instances[selectedId].moduleName'),'adapter_2');
+  assert.equal(run('instances[selectedId].instanceName'),'u_adapter_2_1');
+  assert.equal(run("collectErrors().filter(e=>e.type==='name'||e.type==='module').length"),0);
+});
+
+test('AuditFinal: MCP drains queued replies after EOF',async()=>{
+  const {spawn}=await import('node:child_process');
+  const child=spawn(process.execPath,[path.join(root,'scripts/mica-mcp.mjs')],{cwd:root,timeout:15000});
+  const finished=new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('close',resolve);
+  });
+  const ids=Array.from({length:40},(_,i)=>i);
+  child.stdin.end(ids.map(id=>JSON.stringify({jsonrpc:'2.0',id,method:'tools/list'})).join('\n')+'\n');
+  let output='';
+  child.stdout.setEncoding('utf8');
+  for await(const chunk of child.stdout)output+=chunk;
+  assert.equal(await finished,0);
+  assert.deepEqual(output.trim().split('\n').map(line=>JSON.parse(line).id),ids);
 });

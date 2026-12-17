@@ -24,7 +24,7 @@ function updateProps(){
       const bPortsHtml=bPorts.length?bPorts.map(ep=>`<div style="display:flex;align-items:center;gap:4px;margin:2px 0;font-size:10px">
         <span style="width:6px;height:6px;border-radius:50%;flex:none;background:var(--port-${ep.direction==='output'?'out':(ep.direction==='input'?'in':'inout')})"></span>
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#888" title="${escHtml(ep.autoName)}">${escHtml(ep.autoName)}${ep.width?' '+escHtml(ep.width):''}</span>
-        <input type="text" value="${escHtml(w.portRenames?.[ep.autoName]||'')}" placeholder="${escHtml(ep.autoName)}" style="width:105px;font-size:10px;padding:1px 4px" onchange="_setWrapperPortRename('${w.id}','${escHtml(ep.autoName)}',this.value)">
+        <input type="text" value="${escHtml(Object.hasOwn(w.portRenames||{},ep.autoName)?w.portRenames[ep.autoName]:'')}" placeholder="${escHtml(ep.autoName)}" style="width:105px;font-size:10px;padding:1px 4px" onchange="_setWrapperPortRename('${w.id}','${escHtml(ep.autoName)}',this.value)">
       </div>`).join(''):'<div style="font-size:10px;color:#8a92a0"><i>No boundary ports</i></div>';
       const wParams=w.params||[];
       const wParamsHtml=wParams.map((p,idx)=>`<div style="display:flex;gap:3px;margin:2px 0;align-items:center">
@@ -181,7 +181,7 @@ function updateProps(){
         <button style="font-size:9px;color:#888;background:none;border:none;cursor:pointer;margin-left:2px;line-height:1;display:${g._open!==false?'none':'inline'}" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" title="Clear connections in this group" onclick="event.stopPropagation();clearGroupConns('${_escJsAttr(g.name)}')">⛓️‍💥</button>
         <button style="font-size:9px;color:#888;background:none;border:none;cursor:pointer;margin-left:2px;line-height:1;display:${g._open!==false?'none':'inline'}" onmouseover="this.style.color='var(--danger)'" onmouseout="this.style.color='#888'" title="Delete this group" onclick="event.stopPropagation();delGrp('${_escJsAttr(g.name)}')">🗑️</button></div>
       <div class="group-body">
-        ${[...new Set(g.portNames)].map(n=>{const owned=ownPorts.has(n);const port=inst.getPort(n);const sl=g.slotMeta?.portSlices?.[n]||null;const d=(port?.dimensions||[]).map(dim=>'['+dim+']').join('');const slTag=sl?'<span style="font-size:9px;color:var(--accent2);margin-left:2px">'+escHtml(sl)+'</span>':'';let label='<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escHtml(n)+slTag+'<span style="font-size:9px;color:var(--accent2)">'+escHtml(d)+'</span>'+_tieIcon(inst,port)+'</span>';const isStructPort=!!(port?.type&&typeof parser!=='undefined'&&parser.getStruct?.(port.type)&&!port.width&&!(port.dimensions||[]).length&&port.direction!=='inout');const stBtn=isStructPort?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(port.type)}) into unpack/pack User Module" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(n)}')">📦</button>`:'';const polBtn=(port&&port.direction!=='interface')?`<button type="button" class="pol-badge ${port._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${port._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(n)}')">${port._meta?.activeLow?'L':'H'}</button>`:'';const t=port?.type?'<span style="font-size:9px;color:#888;flex-shrink:0">'+escHtml(port.type)+'</span>':'';const w=port?.width?'<span style="font-size:9px;color:#8a92a0;flex-shrink:0;text-align:right">'+escHtml(port.width)+'</span>':'';label+=t+w;if(!owned){const onr=portOwner[n];label+=' <span style="cursor:pointer;color:var(--accent2)" onclick="event.stopPropagation();rmFromGrp(\''+_escJsAttr(onr||'')+'\',\''+_escJsAttr(n)+'\');updateProps();renderAllInstances();" title="Move to '+escHtml(g.name)+'">🔄 '+escHtml(onr||'?')+'</span>';}const op=owned?'':'opacity:.4';const isConnDot=sl?(connections.some(c=>(c.srcInst===inst.id&&c.srcPort===n&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===n&&(c.dstSlice===sl||!c.dstSlice)))||(inst._constSlices?.[n]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[n]||[]).some(x=>x.slice===sl)||!!inst._ties?.[n]):connectedPorts.has(n);return '<div class="group-port" style="display:flex;align-items:center;gap:4px;'+op+'"><span class="gp-dot" style="background:var(--port-'+(inst.getPort(n)?.direction==='output'?'out':'in')+');'+(isConnDot?'box-shadow:0 0 0 2px var(--success)':'')+'"></span>'+label+stBtn+polBtn+'<button style="margin-left:auto;font-size:9px;color:var(--danger);background:none;border:none;cursor:pointer;flex-shrink:0" onclick="rmFromGrp(\''+_escJsAttr(g.name)+'\',\''+_escJsAttr(n)+'\')">✕</button></div>';}).join('')}
+        ${[...new Set(g.portNames)].map(n=>{const owned=ownPorts.has(n);const port=inst.getPort(n);const sl=g.slotMeta?.portSlices?.[n]||null;const d=(port?.dimensions||[]).map(dim=>'['+dim+']').join('');const slTag=sl?'<span style="font-size:9px;color:var(--accent2);margin-left:2px">'+escHtml(sl)+'</span>':'';let label='<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escHtml(n)+slTag+'<span style="font-size:9px;color:var(--accent2)">'+escHtml(d)+'</span>'+_tieIcon(inst,port)+'</span>';const isStructPort=_canExpandStructPort(port);const stBtn=isStructPort?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(port.type)}) into unpack/pack User Module" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(n)}')">📦</button>`:'';const polBtn=(port&&port.direction!=='interface')?`<button type="button" class="pol-badge ${port._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${port._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(n)}')">${port._meta?.activeLow?'L':'H'}</button>`:'';const t=port?.type?'<span style="font-size:9px;color:#888;flex-shrink:0">'+escHtml(port.type)+'</span>':'';const w=port?.width?'<span style="font-size:9px;color:#8a92a0;flex-shrink:0;text-align:right">'+escHtml(port.width)+'</span>':'';label+=t+w;if(!owned){const onr=portOwner[n];label+=' <span style="cursor:pointer;color:var(--accent2)" onclick="event.stopPropagation();rmFromGrp(\''+_escJsAttr(onr||'')+'\',\''+_escJsAttr(n)+'\');updateProps();renderAllInstances();" title="Move to '+escHtml(g.name)+'">🔄 '+escHtml(onr||'?')+'</span>';}const op=owned?'':'opacity:.4';const isConnDot=sl?(connections.some(c=>(c.srcInst===inst.id&&c.srcPort===n&&(c.srcSlice===sl||!c.srcSlice))||(c.dstInst===inst.id&&c.dstPort===n&&(c.dstSlice===sl||!c.dstSlice)))||(inst._constSlices?.[n]||[]).some(x=>x.slice===sl)||(inst._sliceTopTies?.[n]||[]).some(x=>x.slice===sl)||!!inst._ties?.[n]):connectedPorts.has(n);return '<div class="group-port" style="display:flex;align-items:center;gap:4px;'+op+'"><span class="gp-dot" style="background:var(--port-'+(inst.getPort(n)?.direction==='output'?'out':'in')+');'+(isConnDot?'box-shadow:0 0 0 2px var(--success)':'')+'"></span>'+label+stBtn+polBtn+'<button style="margin-left:auto;font-size:9px;color:var(--danger);background:none;border:none;cursor:pointer;flex-shrink:0" onclick="rmFromGrp(\''+_escJsAttr(g.name)+'\',\''+_escJsAttr(n)+'\')">✕</button></div>';}).join('')}
         <div style="position:relative;margin-top:4px">
           <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:10px;color:var(--accent);pointer-events:none;z-index:1">🔎</span>
           <input type="text" placeholder="Ungrouped filter..." style="width:100%;font-size:10px;padding:5px 8px 5px 24px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;outline:none;box-sizing:border-box;transition:border-color .15s" onfocus="this.style.borderColor='var(--accent)';const list=this.parentElement.parentElement.querySelector('.add-port-list');list.style.display='block';const items=list.querySelectorAll('[data-signal]');const re=this.value?_safeRegExp(this.value,'i'):null;for(const c of items)c.style.display=re?re.test(c.dataset.signal)?'flex':'none':'flex'" oninput="const list=this.parentElement.parentElement.querySelector('.add-port-list');const items=list.querySelectorAll('[data-signal]');const re=this.value?_safeRegExp(this.value,'i'):null;for(const c of items)c.style.display=re?re.test(c.dataset.signal)?'flex':'none':'flex'" onblur="this.style.borderColor='var(--border)';setTimeout(()=>{const list=this.parentElement.parentElement.querySelector('.add-port-list');if(!list.contains(document.activeElement))list.style.display='none';},150)" onkeydown="if(event.key==='Enter'){event.preventDefault();const re=this.value?_safeRegExp(this.value,'i'):null;const list=this.parentElement.parentElement.querySelector('.add-port-list');const items=list.querySelectorAll('[data-signal]');for(const c of items)if(c.style.display!=='none'){if(!re||re.test(c.dataset.signal)){addToGrp('${_escJsAttr(g.name)}',c.dataset.signal);}}updateProps();}">
@@ -226,7 +226,7 @@ function updateProps(){
       </div>
       <div class="group-body">`;
     for(const p of ungIn){
-        const isSt=!!(p.type&&typeof parser!=='undefined'&&parser.getStruct?.(p.type)&&!p.width&&!(p.dimensions||[]).length);
+        const isSt=_canExpandStructPort(p);
         const stBtn=isSt?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(p.type)})" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(p.name)}')">📦</button>`:'';
         const polBtn=`<button type="button" class="pol-badge ${p._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${p._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(p.name)}')">${p._meta?.activeLow?'L':'H'}</button>`;
         h+=`<div class="group-port"><span class="gp-dot" style="background:var(--port-in);${connectedPorts.has(p.name)?'box-shadow:0 0 0 2px var(--success)':''}"></span>
@@ -234,7 +234,7 @@ function updateProps(){
           <span style="font-size:9px;color:#888">${p.type||''} ${p.width||''}</span>${stBtn}${polBtn}</div>`;
       }
       for(const p of ungOut){
-        const isSt=!!(p.type&&typeof parser!=='undefined'&&parser.getStruct?.(p.type)&&!p.width&&!(p.dimensions||[]).length);
+        const isSt=_canExpandStructPort(p);
         const stBtn=isSt?`<button style="font-size:9px;color:var(--accent);background:none;border:none;cursor:pointer;flex-shrink:0" title="Expand packed struct (${escHtml(p.type)})" onclick="event.stopPropagation();expandStructPortUI('${inst.id}','${_escJsAttr(p.name)}')">📦</button>`:'';
         const polBtn=`<button type="button" class="pol-badge ${p._meta?.activeLow?'low':''}" title="Toggle active-low polarity (${p._meta?.activeLow?'Active-Low':'Active-High'})" onclick="event.stopPropagation();togglePortActiveLow('${inst.id}','${_escJsAttr(p.name)}')">${p._meta?.activeLow?'L':'H'}</button>`;
         h+=`<div class="group-port"><span class="gp-dot" style="background:var(--port-out);${connectedPorts.has(p.name)?'box-shadow:0 0 0 2px var(--success)':''}"></span>
@@ -1515,11 +1515,14 @@ function splitGroupSlotsUI(instId,grpName){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const inst=instances[instId];if(!inst)return;
   const gIdx=inst.portGroups.findIndex(x=>x.name===grpName);if(gIdx<0)return;
+  if(_rejectSlotEdit(inst.portGroups[gIdx]))return;
   const nStr=prompt(`Split "${grpName}" into how many virtual slots (N >= 2)?`,'4');
   const N=parseInt(nStr||'',10);
   if(!Number.isInteger(N)||N<2){if(nStr!==null)toast('Slot count must be an integer >= 2','error');return;}
   const res=grouper.splitGroupIntoSlots(inst.portGroups[gIdx],inst.ports,inst.getEvalParams(),{slotCount:N,order:'lsb',origin:'user',locked:true});
   if(!res){toast(`Cannot split "${grpName}" into ${N} slots (port widths not divisible by ${N})`,'error');return;}
+  const existing=new Set(inst.portGroups.map(g=>g.name));
+  if(res.slotGroups.some(g=>existing.has(g.name))){toast('Virtual slot name conflicts with an existing group','error');return;}
   saveSnapshot();
   inst.portGroups.splice(gIdx,1,...res.slotGroups);
   for(const pn of res.leftover){if(!inst.ungroupedPorts.includes(pn))inst.ungroupedPorts.push(pn);}
@@ -1555,11 +1558,20 @@ function toggleSlotOrderUI(instId,grpName){
   renderAllInstances();updateProps();
   toast(`Switched "${pk}" slot order to ${nextOrder.toUpperCase()}`,'info');
 }
+function _canExpandStructPort(port){
+  if(!port?.type||port.width||port.dimensions?.length||port.direction==='inout')return false;
+  const def=parser.getStruct?.(port.type);
+  return !!def?.fields?.length&&!def.hasUnsupportedFields;
+}
 function expandStructPortUI(instId,portName){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(typeof _expandStructPortToUserMod!=='function'){toast('Struct expander not available','error');return;}
   const inst=instances[instId];
   if(!inst)return;
+  if(!_canExpandStructPort(inst.getPort(portName))){
+    toast('Cannot expand this struct port: '+portName,'error');
+    return;
+  }
   saveSnapshot({includeParser:true});
   const created=_expandStructPortToUserMod(instId,portName,inst.x+260,inst.y,{skipSnapshot:true});
   if(!created){
@@ -1620,6 +1632,13 @@ function _setWrapperPortRename(wid,autoName,newName){
   else delete w.portRenames[autoName];
   renderWrappers();renderAllConnectionsRaf();updateProps();
 }
+function _refreshWrapperScope(ids){
+  for(const id of ids||[])instances[id]?.invalidateMeta?.();
+  refreshConnectionWarnings();
+  renderAllInstances();
+  if(typeof scanErrors==='function')scanErrors();
+  updateProps();
+}
 function _addWrapperParam(wid){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w)return;
@@ -1629,8 +1648,7 @@ function _addWrapperParam(wid){
   let idx=w.params.length+1;
   while(used.has('PARAM_'+idx))idx++;
   w.params.push({name:'PARAM_'+idx,default:'32'});
-  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
-  updateProps();
+  _refreshWrapperScope(w.instances);
 }
 function _editWrapperParam(wid,idx,field,val){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
@@ -1648,16 +1666,14 @@ function _editWrapperParam(wid,idx,field,val){
   }
   saveSnapshot();
   w.params[idx][field]=clean;
-  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
-  updateProps();
+  _refreshWrapperScope(w.instances);
 }
 function _delWrapperParam(wid,idx){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const w=wrappers.find(x=>x.id===wid);if(!w||!w.params)return;
   saveSnapshot();
   w.params.splice(idx,1);
-  for(const iid of (w.instances||[]))instances[iid]?.invalidateMeta?.();
-  updateProps();
+  _refreshWrapperScope(w.instances);
 }
 function _applyUserModTemplate(kind){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
@@ -1720,8 +1736,10 @@ function _quickFixSplice(cid){
   const sp=si?.getPort(c.srcPort),dp=di?.getPort(c.dstPort);
   if(!si||!di||!sp||!dp)return;
   saveSnapshot();
-  userModuleIdx++;
-  const modName='adapter_'+userModuleIdx;
+  const usedNames=new Set([...Object.values(parser.modules),...wrappers].map(m=>m.name));
+  usedNames.add(confTopName);
+  let modName;
+  do{modName='adapter_'+(++userModuleIdx);}while(usedNames.has(modName));
   const key='__user__::'+modName;
   // [v3 #13 + micasoc2 P1-10] Resolve parameterized & sliced widths/dims before building adapter module
   const spEp=si.getEvalParams(),dpEp=di.getEvalParams();
@@ -1739,7 +1757,6 @@ function _quickFixSplice(cid){
   parser.modules[key]=modDef;
   const midX=Math.round((si.x+di.x)/2),midY=Math.round((si.y+di.y)/2);
   const adp=new Instance(modDef,midX,midY);
-  adp.instanceName='u_'+modName;
   // [mica3 P2] Leave _userContent undefined so _genUserContent(adp) dynamically honors confUserModTrunc/confUserModPad
   instances[adp.id]=adp;
   connections=connections.filter(x=>x.id!==cid);
@@ -2344,6 +2361,15 @@ function parseUserPortTypeWidth(oldName,raw){
     edit('width','');
   }
 }
+function _reparseAndRegroup(batch=null,regroup=true){
+  const previous=new Map(Object.values(instances).map(inst=>[inst.id,_computePortSignature(inst.ports)]));
+  parser.reparseAllSources(confDefines,batch);
+  const changed=new Set();
+  for(const inst of Object.values(instances)){
+    if(previous.get(inst.id)!==_computePortSignature(inst.ports))changed.add(inst.id);
+  }
+  if(regroup&&changed.size)autoGroupAll(true,{deferRender:true,instanceIds:changed});
+}
 function autoGroupAll(preserveUserGroups=true,opts={}){
   for(const inst of Object.values(instances)){
     if(opts.instanceIds&&!opts.instanceIds.has(inst.id))continue;
@@ -2473,18 +2499,25 @@ function addNewGroup(){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;
   saveSnapshot();
-  const idx=instances[selectedId].portGroups.filter(g=>g._userCreated||g.origin==='user').length+1;
+  const groups=instances[selectedId].portGroups;
+  let idx=groups.filter(g=>g._userCreated||g.origin==='user').length+1;
+  while(groups.some(g=>g.name==='Custom_'+idx||g.slotMeta?.parentGroup==='Custom_'+idx))idx++;
   instances[selectedId].portGroups.push({name:'Custom_'+idx,role:null,protocol:null,origin:'user',locked:true,portNames:[],_open:true,_userCreated:true});
   refreshEditedGroups(instances[selectedId]);
+}
+function _rejectSlotEdit(group){
+  if(!group?.slotMeta)return false;
+  toast('Merge virtual slots before editing the group','error');
+  return true;
 }
 function renamePortGroupUI(instId,oldName,rawNewName){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   const inst=instances[instId];if(!inst)return;
   const nn=String(rawNewName||'').trim();
   if(!nn||nn===oldName){updateProps();return;}
-  if(inst.portGroups.some(g=>g.name===nn)){toast(`Group "${nn}" already exists`,'error');updateProps();return;}
+  if(inst.portGroups.some(g=>g.name===nn||g.slotMeta?.parentGroup===nn)){toast(`Group "${nn}" already exists`,'error');updateProps();return;}
   const g=inst.portGroups.find(x=>x.name===oldName);
-  if(!g){updateProps();return;}
+  if(!g||_rejectSlotEdit(g)){updateProps();return;}
   saveSnapshot();
   g.name=nn;
   g.locked=true;
@@ -2492,7 +2525,7 @@ function renamePortGroupUI(instId,oldName,rawNewName){
 }
 function startInlineGroupRename(nameEl,instId,oldName){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  if(!nameEl||nameEl.tagName==='INPUT')return;
+  if(!nameEl||nameEl.tagName==='INPUT'||_rejectSlotEdit(instances[instId]?.portGroups.find(g=>g.name===oldName)))return;
   const inp=document.createElement('input');
   inp.type='text';
   inp.value=oldName;
@@ -2534,47 +2567,44 @@ function refreshEditedGroups(inst){
 }
 function addToGrp(gn,pn){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  if(!selectedId||!pn)return;
-  saveSnapshot();
   const inst=instances[selectedId];
-  const g=inst.portGroups.find(x=>x.name===gn);
-  if(g&&!g.portNames.includes(pn)){
-    g.portNames.push(pn);
-    g.locked=true;
-    const i=inst.ungroupedPorts.indexOf(pn);
-    if(i>=0)inst.ungroupedPorts.splice(i,1);
-  }
+  const g=inst?.portGroups.find(x=>x.name===gn);
+  if(!g||_rejectSlotEdit(g)||!inst.ungroupedPorts.includes(pn)||g.portNames.includes(pn))return;
+  saveSnapshot();
+  g.portNames.push(pn);
+  g.locked=true;
+  inst.ungroupedPorts=inst.ungroupedPorts.filter(n=>n!==pn);
   refreshEditedGroups(inst);
 }
 function rmFromGrp(gn,pn){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  if(!selectedId)return;
-  saveSnapshot();
   const inst=instances[selectedId];
-  const g=inst.portGroups.find(x=>x.name===gn);
-  if(g){
-    g.portNames=g.portNames.filter(x=>x!==pn);
-    g.locked=true;
-    if(g.portNames.length<2&&!g._userCreated&&g.origin!=='user'){
-      inst.ungroupedPorts.push(...g.portNames);
-      inst.portGroups=inst.portGroups.filter(x=>x.name!==gn);
-    }else inst.ungroupedPorts.push(pn);
+  const g=inst?.portGroups.find(x=>x.name===gn);
+  if(!g||_rejectSlotEdit(g)||!g.portNames.includes(pn))return;
+  saveSnapshot();
+  g.portNames=g.portNames.filter(x=>x!==pn);
+  if(g.sigMap)delete g.sigMap[pn];
+  g.locked=true;
+  const removed=[pn];
+  if(g.portNames.length<2&&!g._userCreated&&g.origin!=='user'){
+    removed.push(...g.portNames);
+    inst.portGroups=inst.portGroups.filter(x=>x!==g);
   }
+  _returnUngroupedPorts(inst,removed);
   refreshEditedGroups(inst);
+}
+function _returnUngroupedPorts(inst,removed){
+  const used=new Set([...inst.portGroups.flatMap(g=>g.portNames),...inst.clocks,...inst.resets,...inst.ungroupedPorts]);
+  for(const pn of new Set(removed))if(!used.has(pn))inst.ungroupedPorts.push(pn);
 }
 function delGrp(gn){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  if(!selectedId)return;
-  saveSnapshot();
   const inst=instances[selectedId];
-  const g=inst.portGroups.find(x=>x.name===gn);
-  if(g){
-    inst.portGroups=inst.portGroups.filter(x=>x.name!==gn);
-    const stillGrouped=new Set(inst.portGroups.flatMap(x=>x.portNames||[]));
-    for(const pn of g.portNames){
-      if(!stillGrouped.has(pn)&&!inst.ungroupedPorts.includes(pn))inst.ungroupedPorts.push(pn);
-    }
-  }
+  const g=inst?.portGroups.find(x=>x.name===gn);
+  if(!g||_rejectSlotEdit(g))return;
+  saveSnapshot();
+  inst.portGroups=inst.portGroups.filter(x=>x!==g);
+  _returnUngroupedPorts(inst,g.portNames);
   refreshEditedGroups(inst);
 }
 let _groupDrag={name:null,startY:0,el:null,ghost:null};
@@ -2749,9 +2779,10 @@ function toggleInstanceGroups(instId){
 function addToClock(pn){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId||!pn)return;
-  saveSnapshot();
   const inst=instances[selectedId];
+  if(!inst||_rejectSlotEdit(inst.portGroups.find(g=>g.slotMeta&&g.portNames.includes(pn))))return;
   if(!inst.clocks.includes(pn)){
+    saveSnapshot();
     inst.clocks.push(pn);
     const i=inst.ungroupedPorts.indexOf(pn);
     if(i>=0)inst.ungroupedPorts.splice(i,1);
@@ -2781,9 +2812,10 @@ function rmFromClock(pn){
 function addToReset(pn){
   if(!selectedId||!pn)return;
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  saveSnapshot();
   const inst=instances[selectedId];
+  if(!inst||_rejectSlotEdit(inst.portGroups.find(g=>g.slotMeta&&g.portNames.includes(pn))))return;
   if(!inst.resets.includes(pn)){
+    saveSnapshot();
     inst.resets.push(pn);
     const i=inst.ungroupedPorts.indexOf(pn);
     if(i>=0)inst.ungroupedPorts.splice(i,1);

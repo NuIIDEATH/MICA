@@ -371,6 +371,10 @@ function captureState(opts={}){
       x:w.x,y:w.y,w:w.w,h:w.h,instances:[...w.instances],
       collapsed:!!w.collapsed,portRenames:{...(w.portRenames||{})},params:JSON.parse(JSON.stringify(w.params||[]))})),
     confTopParams:typeof confTopParams!=='undefined'?JSON.parse(JSON.stringify(confTopParams||[])):[],
+    confTightThresh:typeof confTightThresh!=='undefined'?confTightThresh:undefined,
+    confLooseThresh:typeof confLooseThresh!=='undefined'?confLooseThresh:undefined,
+    confDbscanThresh:typeof confDbscanThresh!=='undefined'?confDbscanThresh:undefined,
+    confLooseGroups:typeof confLooseGroups!=='undefined'?confLooseGroups:undefined,
     confLayoutDir:typeof confLayoutDir!=='undefined'?confLayoutDir:undefined,
     confLayoutDensity:typeof confLayoutDensity!=='undefined'?confLayoutDensity:undefined,
     confTopName:typeof confTopName!=='undefined'?confTopName:undefined,
@@ -420,8 +424,12 @@ function captureState(opts={}){
     snap.savedGroupTemplates=sgt;
   }
   // [D8] Strip derived memory-only caches (_meta, _diffPair) from snapshots/exports
-  const stripPortDerived=p=>{const c={...p};delete c._meta;delete c._diffPair;return c;};
-  const stripGrpDerived=g=>({...g,portNames:[...(g.portNames||[])],...(g.slotMeta?{slotMeta:JSON.parse(JSON.stringify(g.slotMeta))}:{})});
+  const stripPortDerived=p=>{const c={...p};delete c._meta;delete c._diffPair;
+    if(p.dimensions)c.dimensions=[...p.dimensions];
+    if(p.cooccurInsts)c.cooccurInsts=[...p.cooccurInsts];
+    if(p.ifSigs)c.ifSigs=JSON.parse(JSON.stringify(p.ifSigs));
+    return c;};
+  const stripGrpDerived=g=>({...g,portNames:[...(g.portNames||[])],...(g.sigMap?{sigMap:{...g.sigMap}}:{}),...(g.slotMeta?{slotMeta:JSON.parse(JSON.stringify(g.slotMeta))}:{})});
   for(const [id,inst] of Object.entries(instances)){
     snap.instances[id]={
       id:inst.id, moduleKey:inst.moduleKey, moduleName:inst.moduleName,
@@ -459,6 +467,7 @@ function undo(){
   const nextSnap=undoStack.pop();
   redoStack.push(captureState({includeParser:!!nextSnap?.parserModules}));
   _restoreSnapshot(nextSnap);
+  if(typeof _saveConf==='function')_saveConf();
   _isDirty=true;if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();toast('Undo','info',1200);
 }
@@ -467,6 +476,7 @@ function redo(){
   const nextSnap=redoStack.pop();
   undoStack.push(captureState({includeParser:!!nextSnap?.parserModules}));
   _restoreSnapshot(nextSnap);
+  if(typeof _saveConf==='function')_saveConf();
   _isDirty=true;if(typeof _scheduleAutoSave==='function')_scheduleAutoSave();
   updateUndoButtons();toast('Redo','info',1200);
 }
@@ -492,6 +502,10 @@ function _restoreSnapshot(snap,opts={}){
   if(typeof confTopParams!=='undefined'&&Array.isArray(snap.confTopParams)){
     confTopParams=JSON.parse(JSON.stringify(snap.confTopParams));
   }
+  if(snap.confTightThresh!==undefined)confTightThresh=snap.confTightThresh;
+  if(snap.confLooseThresh!==undefined)confLooseThresh=snap.confLooseThresh;
+  if(snap.confDbscanThresh!==undefined)confDbscanThresh=snap.confDbscanThresh;
+  if(snap.confLooseGroups!==undefined)confLooseGroups=snap.confLooseGroups;
   if(snap.confLayoutDir!==undefined)confLayoutDir=snap.confLayoutDir;
   if(snap.confLayoutDensity!==undefined)confLayoutDensity=snap.confLayoutDensity;
   if(typeof confTopName!=='undefined'&&snap.confTopName!==undefined)confTopName=snap.confTopName;
@@ -740,42 +754,17 @@ function unpackWrapToLocal(instId,opts={}){
     const m=String(ref||'').match(/^([^.]+)\.([^\[]+)(\[.+\])?$/);
     return m?{cName:m[1],cPort:m[2],cSlice:m[3]||null}:null;
   };
-  const _foldSlice1D=(baseSl,subSl,targetPort)=>{
-    const base=_extractTopBrackets(baseSl),sub=_extractTopBrackets(subSl);
-    if(base.length>1||sub.length>1){
-      const leading=base.slice(0,-1);
-      if(!base.length||!sub.length||leading.some(b=>b.inner.includes(':')))return null;
-      const dims=targetPort?.dimensions||[];
-      const packed=_extractTopBrackets(targetPort?.width);
-      const remaining={...targetPort,dimensions:dims.slice(leading.length),
-        width:packed.slice(Math.max(0,leading.length-dims.length)).map(b=>b.raw).join('')};
-      const folded=_foldSlice1D(base.at(-1).raw,sub[0].raw,remaining);
-      return folded?leading.map(b=>b.raw).join('')+folded+sub.slice(1).map(b=>b.raw).join(''):null;
-    }
-    const bm=String(baseSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
-    const sm=String(subSl||'').match(/^\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\]$/);
-    if(!bm||!sm)return null;
-    const hasUnpacked=(targetPort?.dimensions?.length||0)>0;
-    // 单下标（如 unpacked 数组元素 [2]）叠加子切片 [0] -> 拼接为 [2][0]，绝不能折叠为 [2]
-    const packedCnt=targetPort?.width?_extractTopBrackets(targetPort.width).length:0;
-    if(bm[2]==null&&(hasUnpacked||packedCnt>=2||(packedCnt===1&&_hasMultiBitElement(targetPort))))return `${baseSl.trim()}${subSl.trim()}`;
-    const bHi=+bm[1],bLo=bm[2]!=null?+bm[2]:bHi;
-    const sHi=+sm[1],sLo=sm[2]!=null?+sm[2]:sHi;
-    const lo=Math.min(bHi,bLo),hi=Math.max(bHi,bLo);
-    const nLo=lo+Math.min(sHi,sLo),nHi=lo+Math.max(sHi,sLo);
-    if(nHi>hi)return null;
-    if(bHi<bLo){
-      const start=hi-Math.max(sHi,sLo),end=hi-Math.min(sHi,sLo);
-      return start===end?'['+start+']':'['+start+':'+end+']';
-    }
-    return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
-  };
-
   const composeSlice=(ref,outer,id)=>{
     if(!ref.cSlice||!outer)return ref.cSlice||outer;
     const folded=_foldSlice1D(ref.cSlice,outer,instances[id]?.getPort(ref.cPort));
     if(!folded)logMsg('Cannot fold nested slices '+ref.cSlice+outer+' on '+ref.cPort);
     return folded||ref.cSlice;
+  };
+  const connectInput=(ec,ref,srcId,srcPort,baseSlice,dstId,dst)=>{
+    const transform=mod.wrapMeta?.pinTransforms?.[ec.dstPort]?.[ref];
+    const srcSlice=composeSlice({cSlice:baseSlice,cPort:srcPort},transform?.srcSlice,srcId);
+    addConnection(srcId,srcPort,dstId,dst.cPort,{skipSnapshot:true,fromAutoConnect:true,
+      srcSlice,dstSlice:composeSlice(dst,ec.dstSlice,dstId),invert:!!ec.invert!==!!transform?.invert,netName:ec.netName});
   };
   for(const ec of extConns){
     if(ec.srcInst===instId&&ec.dstInst===instId){
@@ -785,7 +774,7 @@ function unpackWrapToLocal(instId,opts={}){
         for(const dRef of (pinMap[ec.dstPort]||[])){
           const dpr=_parsePinRef(dRef);if(!dpr)continue;
           const dTarget=oldInstNameMap.get(dpr.cName);if(!dTarget||!dpr.cPort)continue;
-          addConnection(sTarget,spr.cPort,dTarget,dpr.cPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:composeSlice(spr,ec.srcSlice,sTarget),dstSlice:composeSlice(dpr,ec.dstSlice,dTarget),invert:ec.invert,netName:ec.netName});
+          connectInput(ec,dRef,sTarget,spr.cPort,composeSlice(spr,ec.srcSlice,sTarget),dTarget,dpr);
         }
       }
       continue;
@@ -798,11 +787,7 @@ function unpackWrapToLocal(instId,opts={}){
       const targetId=oldInstNameMap.get(pr.cName);
       if(!targetId||!pr.cPort)continue;
       if(isSrc)addConnection(targetId,pr.cPort,ec.dstInst,ec.dstPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice:composeSlice(pr,ec.srcSlice,targetId),dstSlice:ec.dstSlice,invert:ec.invert,netName:ec.netName});
-      else{
-        const transform=mod.wrapMeta?.pinTransforms?.[topPort]?.[ref];
-        const srcSlice=composeSlice({cSlice:ec.srcSlice,cPort:ec.srcPort},transform?.srcSlice,ec.srcInst);
-        addConnection(ec.srcInst,ec.srcPort,targetId,pr.cPort,{skipSnapshot:true,fromAutoConnect:true,srcSlice,dstSlice:composeSlice(pr,ec.dstSlice,targetId),invert:!!ec.invert!==!!transform?.invert,netName:ec.netName});
-      }
+      else connectInput(ec,ref,ec.srcInst,ec.srcPort,ec.srcSlice,targetId,pr);
     }
   }
   for(const [topPort,tv] of Object.entries(inst._ties||{})){

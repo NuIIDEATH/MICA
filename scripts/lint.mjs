@@ -57,7 +57,10 @@ function lint(files, sourceType, globalsMap) {
 // Classic scripts share a global scope. Follow the same order as the HTML build.
 const browser = [...read('src/MICA.html').matchAll(/<script src="\.\/(js\/[^/"]+\.js)"/g)].map(m => 'src/' + m[1]);
 const scripts = fs.readdirSync('scripts').filter(f => f.endsWith('.mjs'));
-if (!browser.length) throw new Error('No browser scripts found');
+const expected = fs.readdirSync('src/js').filter(f => f.endsWith('.js')).map(f => 'src/js/' + f);
+if (!browser.length || browser.length !== expected.length || expected.some(file => !browser.includes(file))) {
+  throw new Error('src/MICA.html must load each src/js/*.js file exactly once');
+}
 lint(browser, 'script', { ...globals.browser, fflate: 'readonly', Prism: 'readonly' });
 for (const script of scripts) lint(['scripts/' + script], 'module', globals.nodeBuiltin);
 console.log('ESLint checked', browser.length, 'browser scripts and', scripts.length, 'Node modules with', Object.keys(rules).length, 'rules.');

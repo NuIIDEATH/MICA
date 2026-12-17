@@ -32,7 +32,7 @@ function _boundaryNameError(w,renames=w.portRenames||{}){
   if(typeof computeWrapperBoundaryPorts!=='function')return '';
   const seen=new Set();
   for(const bp of computeWrapperBoundaryPorts(w)){
-    const name=renames[bp.autoName]||bp.autoName;
+    const name=Object.hasOwn(renames,bp.autoName)&&renames[bp.autoName]||bp.autoName;
     if(typeof _SV_ID_RE!=='undefined'&&!_SV_ID_RE.test(name))return `Invalid boundary port "${name}" in wrapper "${w.name}"`;
     if(seen.has(name))return `Duplicate boundary port "${name}" in wrapper "${w.name}"`;
     seen.add(name);
@@ -354,7 +354,10 @@ function collectErrors(topName=confTopName){
     }
   }
   const dstMap={};
-  for(const c of connections){
+  // A reverse-drawn input alias consumes a net and must not count as a second driver.
+  const driverEdges=typeof _exportEdges==='function'?_exportEdges():connections;
+  for(const c of driverEdges){
+    if(c._unresolvedTap)errors.push({type:'width',msg:'Cannot resolve cascaded slice on '+instances[c.srcInst].instanceName+'.'+c.srcPort,conn:c});
     const key=c.dstInst+'::'+c.dstPort;
     if(!dstMap[key])dstMap[key]=[];
     dstMap[key].push(c);
@@ -830,7 +833,7 @@ function scanErrors(){
 }
 function _focusScanError(index){
   const e=window._scanErrorList?.[index];if(!e)return;
-  if((e.type==='conn'||e.type==='width'||e.type==='macro-width'||e.type==='width-unresolved'||e.type==='type'||e.type==='polarity')&&e.conn){
+  if((e.type==='conn'||e.type==='width'||e.type==='macro-width'||e.type==='width-unresolved'||e.type==='type'||e.type==='polarity'||e.type==='topname')&&e.conn){
     selectConnection(e.conn.id,false);
   }else if(e.type==='topname'&&e.refs?.[0]){
     const ref=e.refs[0];

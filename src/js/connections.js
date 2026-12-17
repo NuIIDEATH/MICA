@@ -504,7 +504,7 @@ function _showGroupBusProps(label,si,sg,di,dg,conns){
     let sOut=0,dOut=0;
     if(sGrp)for(const n of sGrp.portNames){const p=instances[si]?.getPort(n);if(p?.direction==='output')sOut++;}
     if(dGrp)for(const n of dGrp.portNames){const p=instances[di]?.getPort(n);if(p?.direction==='output')dOut++;}
-    if(dOut>sOut){[si,sg,di,dg]=[di,dg,si,sg];[sOut,dOut]=[dOut,sOut];}
+    if(dOut>sOut){[si,sg,di,dg]=[di,dg,si,sg];}
     const bEl=document.getElementById('props-body');
     const sInst=instances[si],dInst=instances[di];
     bEl._gpCtx={si,sg,di,dg,conns,_pendingDels:new Set(),_pendingAdds:[],_pendingDelAdds:new Set(),_checked:new Set()};

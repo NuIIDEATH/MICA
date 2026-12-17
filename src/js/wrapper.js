@@ -26,6 +26,6 @@ function showInOutputTab(name,v){
 if(typeof document!=='undefined'){
 document.getElementById('btn-duplicate')?.addEventListener('click',()=>{
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
-  if(selectedId)duplicateInstance(selectedId);else toast('Select an instance first','error');
+  if(getSelectedIds().size)duplicateInstance(selectedId);else toast('Select an instance first','error');
 });
 }

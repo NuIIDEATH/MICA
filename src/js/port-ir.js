@@ -136,7 +136,8 @@ function _tokenize(name) {
 function _isParityPort(name) {
   const bare = String(name || '')
     .replace(/^(?:i|o|in|out|io)_/i, '')
-    .replace(/_(?:i|o|in|out|io)(?:_\d+)?$/i, '');
+    .replace(/_(?:i|o|in|out|io)(?:_\d+)?$/i, '')
+    .replace(/_\d+$/, '');
   return /(?:^|_)(?:par|parity|chk\d*|check|ecc|crc)(?:$|_|\d)|(?:chk\d*|par)$/i.test(bare);
 }
 

@@ -1465,7 +1465,10 @@ async function main() {
   });
 
   rl.on('close', () => {
-    chain.finally(() => shutdown().finally(() => process.exit(0)));
+    // stdout may still have a large response queued when the client closes stdin.
+    chain.finally(() => shutdown().finally(() => {
+      process.stdout.write('', () => process.exit(0));
+    }));
   });
 
   if (flagPlaywrightHeadless) {

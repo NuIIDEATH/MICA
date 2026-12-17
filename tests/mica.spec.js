@@ -1763,3 +1763,111 @@ test('MICA40: a dirty parent workspace requests confirmation while drilling down
   });
   expect(flags).toEqual([false,true,true]);
 });
+
+test('MICAF: net errors select the connection and unsupported structs have no expansion action',async({page})=>{
+  await page.goto('');
+  const result=await page.evaluate(()=>{
+    window.MICA.loadFiles([{name:'fields.sv',content:`
+      typedef struct packed {enum { A,B } mode; logic flag;} bad_t;
+      typedef struct packed {logic a; logic b;} good_t;
+      module src(output y);endmodule
+      module dst(input d,input bad_t bad,input good_t good);endmodule`}]);
+    window.MICA.apply([{op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'dst',name:'u'},
+      {op:'connect',src:'s.y',dst:'u.d'}]);
+    const dst=instances[connections[0].dstInst];
+    selectedId=dst.id;
+    renderAllInstances();updateProps();
+    const actions=[...document.querySelectorAll('#props-body button[title^="Expand packed struct"]')].map(b=>b.title);
+    const slot=document.querySelector('.port-dot[data-port="bad"]').closest('.port-slot');
+    slot.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+    const badAction=!!document.querySelector('[data-action="expandstruct"]');
+    connections[0].netName='not-valid';
+    scanErrors();
+    document.querySelector('#errgrp_topname [title="Click to focus"]').click();
+    return {actions,badAction,selected:selectedConnId===connections[0].id};
+  });
+  expect(result.selected).toBe(true);
+  expect(result.badAction).toBe(false);
+  expect(result.actions).toHaveLength(1);
+  expect(result.actions[0]).toContain('good_t');
+});
+
+test('MICAF: changing or leaving wrapper parameter scope updates width errors immediately',async({page})=>{
+  await page.goto('');
+  const states=await page.evaluate(()=>{
+    window.MICA.loadFiles([{name:'data.sv',content:
+      'module src(output [7:0] y);endmodule module sink #(parameter W=4)(input [W-1:0] d);endmodule'}]);
+    window.MICA.apply([{op:'instantiate',module:'src',name:'s'},{op:'instantiate',module:'sink',name:'u',params:{W:'W'}},
+      {op:'instantiate',module:'sink',name:'v'},{op:'connect',src:'s.y',dst:'u.d'},
+      {op:'wrap',name:'inner_w',instances:['u']},{op:'wrap',name:'outer_w',instances:['u','v'],params:{W:8}}]);
+    const [inner,outer]=wrappers;
+    const wrongWidth=()=>window._scanErrorList.some(e=>e.type==='width');
+    scanErrors();
+    const result=[wrongWidth()];
+    _editWrapperParam(outer.id,0,'default','4');result.push(wrongWidth());
+    _editWrapperParam(outer.id,0,'default','8');result.push(wrongWidth());
+    _delWrapperParam(outer.id,0);result.push(wrongWidth());
+    outer.params=[{name:'W',default:'8'}];
+    _refreshWrapperScope(outer.instances);result.push(wrongWidth());
+    inner.x=outer.x+outer.w+50;
+    dragInfo={type:'wrapper',wrapper:inner};
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    result.push(wrongWidth());
+    return result;
+  });
+  expect(states).toEqual([false,true,false,true,false,true]);
+});
+
+test('configuration saves keep unchanged groups and undo macros with no RTL', async ({ page }) => {
+  await page.goto('');
+  const saveDefines = async value => {
+    await page.locator('#btn-conf').click();
+    await page.locator('#conf-defines').fill(value);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+  };
+  await page.locator('#btn-conf').click();
+  await page.locator('#conf-layout-dir').selectOption('tb');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  expect(await page.evaluate(() => confLayoutDir)).toBe('tb');
+  await page.evaluate(() => undo());
+  expect(await page.evaluate(() => confLayoutDir)).toBe('lr');
+  await saveDefines('EMPTY=1');
+  await page.evaluate(() => undo());
+  expect(await page.evaluate(() => confDefines)).toBe('');
+  await page.evaluate(() => {
+    window.MICA.loadFiles([{ name: 'dut.sv', content: 'module dut(input a,b);endmodule' }]);
+    window.MICA.apply([{ op: 'instantiate', module: 'dut', name: 'u' }]);
+    Object.assign(Object.values(instances)[0], {
+      portGroups: [{ name: 'KEEP', portNames: ['a', 'b'] }], ungroupedPorts: [],
+    });
+  });
+  await saveDefines('UNRELATED=1');
+  expect(await page.evaluate(() => Object.values(instances)[0].portGroups[0]?.name)).toBe('KEEP');
+});
+
+test('group controls preserve virtual slots and return both ports after dissolution', async ({ page }) => {
+  await page.goto('');
+  const result = await page.evaluate(() => {
+    window.MICA.loadFiles([{ name: 'm.sv', content: 'module m(input [7:0] a,b,input spare);endmodule' }]);
+    window.MICA.apply([{ op: 'instantiate', module: 'm', name: 'u' },
+      { op: 'group_op', instance: 'u', action: 'create', group: 'BUS', ports: ['a', 'b'] },
+      { op: 'group_op', instance: 'u', action: 'split_slots', group: 'BUS', slotCount: 2 }]);
+    selectedId = Object.keys(instances)[0];
+    const inst = instances[selectedId];
+    const slot = inst.portGroups[0].name;
+    const history = undoStack.length;
+    rmFromGrp(slot, 'a');
+    addToGrp(slot, 'spare');
+    renamePortGroupUI(inst.id, slot, 'changed');
+    delGrp(slot);
+    const intact = history === undoStack.length && inst.portGroups.length === 2 &&
+      inst.portGroups.every(g => g.slotMeta && g.portNames.join() === 'a,b');
+    inst.portGroups = [{ name: 'AUTO', portNames: ['a', 'b'] }];
+    rmFromGrp('AUTO', 'a');
+    multiSelected = new Set([selectedId]);
+    selectedId = null;
+    document.getElementById('btn-duplicate').click();
+    return { intact, ungrouped: inst.ungroupedPorts.sort(), count: Object.keys(instances).length };
+  });
+  expect(result).toEqual({ intact: true, ungrouped: ['a', 'b', 'spare'], count: 2 });
+});
