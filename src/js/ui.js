@@ -438,56 +438,86 @@ document.addEventListener('mousemove',e=>{
 document.addEventListener('mouseup',()=>{_minimapDragging=false;});
 
 // Sidebar resize & collapse (persisted to mica_conf)
+// Keep the single-panel layout independent from the desktop layout.
+const narrowSidebarLayout=window.matchMedia('(max-width:600px)');
+let compactSidebar='left';
 let confLeftWidth=260,confRightWidth=280,confLeftCollapsed=false,confRightCollapsed=false;
 try{
   const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
+  if(['left','right','none'].includes(s.compactSidebar))compactSidebar=s.compactSidebar;
   if(typeof s.leftWidth==='number')confLeftWidth=Math.max(180,Math.min(480,s.leftWidth));
   if(typeof s.rightWidth==='number')confRightWidth=Math.max(180,Math.min(480,s.rightWidth));
   if(typeof s.leftCollapsed==='boolean')confLeftCollapsed=s.leftCollapsed;
   if(typeof s.rightCollapsed==='boolean')confRightCollapsed=s.rightCollapsed;
 }catch{}
+function _sidebarCollapsed(side){
+  if(narrowSidebarLayout.matches)return compactSidebar!==side;
+  return side==='left'?confLeftCollapsed:confRightCollapsed;
+}
 function _applySidebarLayout(){
-  const lp=document.getElementById('left-panel'),rp=document.getElementById('right-panel');
-  if(lp){lp.style.width=confLeftWidth+'px';lp.classList.toggle('collapsed',confLeftCollapsed);}
-  if(rp){rp.style.width=confRightWidth+'px';rp.classList.toggle('collapsed',confRightCollapsed);}
-  document.getElementById('right-resizer')?.classList.toggle('collapsed-sidebar',!!confRightCollapsed);
+  for(const side of ['left','right']){
+    const panel=document.getElementById(side+'-panel');
+    const bar=document.getElementById(side+'-resizer');
+    const button=document.getElementById('btn-collapse-'+side);
+    const collapsed=_sidebarCollapsed(side);
+    const label=(collapsed?'Expand ':'Collapse ')+side+' sidebar';
+    panel.style.width=(side==='left'?confLeftWidth:confRightWidth)+'px';
+    panel.classList.toggle('collapsed',collapsed);
+    bar.classList.toggle('collapsed-sidebar',collapsed);
+    bar.dataset.tip=collapsed?label:'Drag to resize · Double-click to collapse';
+    button.setAttribute('aria-expanded',String(!collapsed));
+    button.setAttribute('aria-label',label);
+    button.dataset.tip=label;
+  }
 }
 function toggleSidebar(side){
-  if(side==='left')confLeftCollapsed=!confLeftCollapsed;
+  if(narrowSidebarLayout.matches)compactSidebar=compactSidebar===side?'none':side;
+  else if(side==='left')confLeftCollapsed=!confLeftCollapsed;
   else confRightCollapsed=!confRightCollapsed;
   _applySidebarLayout();_saveConf();
   if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
 }
 (function initSidebarResizers(){
   _applySidebarLayout();
-  let sideDrag=null,startX=0,startW=0,lastExpandTs=0;
-  document.getElementById('left-resizer')?.addEventListener('mousedown',e=>{
-    if(confLeftCollapsed){lastExpandTs=Date.now();toggleSidebar('left');e.preventDefault();return;}
-    sideDrag='left';startX=e.clientX;startW=confLeftWidth;e.preventDefault();
-  });
-  document.getElementById('right-resizer')?.addEventListener('mousedown',e=>{
-    if(confRightCollapsed){lastExpandTs=Date.now();toggleSidebar('right');e.preventDefault();return;}
-    sideDrag='right';startX=e.clientX;startW=confRightWidth;e.preventDefault();
-  });
-  document.getElementById('left-resizer')?.addEventListener('dblclick',()=>{
-    if(Date.now()-lastExpandTs<400)return;
-    toggleSidebar('left');
-  });
-  document.getElementById('right-resizer')?.addEventListener('dblclick',()=>{
-    if(Date.now()-lastExpandTs<400)return;
-    toggleSidebar('right');
-  });
-  document.addEventListener('mousemove',e=>{
-    if(!sideDrag)return;
-    if(sideDrag==='left')confLeftWidth=Math.max(180,Math.min(480,startW+(e.clientX-startX)));
-    else confRightWidth=Math.max(180,Math.min(480,startW-(e.clientX-startX)));
-    _applySidebarLayout();
-  });
-  document.addEventListener('mouseup',()=>{
-    if(!sideDrag)return;
-    sideDrag=null;_saveConf();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
-  });
+  narrowSidebarLayout.addEventListener('change',_applySidebarLayout);
+  for(const side of ['left','right']){
+    const bar=document.getElementById(side+'-resizer');
+    const panel=document.getElementById(side+'-panel');
+    let drag=null,expandedOnFirstClick=false;
+    bar.addEventListener('click',e=>{
+      if(e.detail>1)return;
+      expandedOnFirstClick=_sidebarCollapsed(side);
+      if(!expandedOnFirstClick&&!e.target.closest('button'))return;
+      toggleSidebar(side);
+    });
+    bar.addEventListener('dblclick',e=>{
+      // Expanding from the rail already handled the first click of this pair.
+      if(e.target.closest('button')||expandedOnFirstClick)return;
+      toggleSidebar(side);
+    });
+    bar.addEventListener('pointerdown',e=>{
+      if(!e.isPrimary||e.button!==0||_sidebarCollapsed(side)||e.target.closest('button'))return;
+      e.preventDefault();
+      drag={id:e.pointerId,x:e.clientX,width:panel.offsetWidth};
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('resizing');
+    });
+    bar.addEventListener('pointermove',e=>{
+      if(drag?.id!==e.pointerId)return;
+      const delta=(e.clientX-drag.x)*(side==='left'?1:-1);
+      const width=Math.max(180,Math.min(480,drag.width+delta));
+      if(side==='left')confLeftWidth=width;
+      else confRightWidth=width;
+      panel.style.width=width+'px';
+    });
+    bar.addEventListener('lostpointercapture',e=>{
+      if(drag?.id!==e.pointerId)return;
+      drag=null;
+      bar.classList.remove('resizing');
+      _saveConf();
+      if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+    });
+  }
 })();
 // Update minimap on render
 let _scanErrorTimer=null;
@@ -837,7 +867,7 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,compactSidebar,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
   try{localStorage.setItem('mica_conf',JSON.stringify(o));}catch{}
 }
 function toggleConfGrid(v){
@@ -1129,7 +1159,7 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
   const toolbar=document.getElementById('toolbar');
   const brand=document.getElementById('status-info');
   const brandSub=brand?.querySelectorAll('span');
-  const btns=[...toolbar?.querySelectorAll('button')||[]];
+  const btns=[...toolbar?.querySelectorAll('button:not(#zoom-controls button)')||[]];
   function adjust(){
     if(!toolbar)return;
     // Temporarily restore full content to measure true scrollWidth
@@ -1146,7 +1176,6 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
     if(toolbar.scrollWidth<=aw)return; // fits after hiding subtitle
     // Level 2: icon-only buttons
     btns.forEach(b=>{
-      if(b.id==='btn-zoom-pct')return;
       const lbl=b.querySelector('.tb-label');
       if(lbl){lbl.style.display='none';return;}
       if(!b.dataset.full)b.dataset.full=b.textContent;

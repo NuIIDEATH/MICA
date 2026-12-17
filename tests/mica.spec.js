@@ -1528,18 +1528,71 @@ test('v3.7.2 compact toolbar, workspace reload, sidebar expansion and read-only 
   await expect(page.locator('#dirty-dot')).toBeVisible();
   await page.evaluate(() => loadWorkspaceFromObject(_buildWorkspacePayload()));
   await expect(page.locator('#dirty-dot')).toHaveCSS('display','none');
-  const expanded = await page.evaluate(() => {
-    if(!confLeftCollapsed)toggleSidebar('left');
-    const bar=document.getElementById('left-resizer');
-    for(const type of ['mousedown','mouseup','mousedown','mouseup','dblclick']){
-      bar.dispatchEvent(new MouseEvent(type,{bubbles:true}));
-    }
-    return !confLeftCollapsed;
-  });
-  expect(expanded).toBe(true);
+  await page.locator('#btn-collapse-left').click();
+  await expect(page.locator('#left-panel')).toBeHidden();
+  await page.locator('#left-resizer').dblclick({position:{x:4,y:80}});
+  await expect(page.locator('#left-panel')).toBeVisible();
   await page.evaluate(() => _viewStack.push({}));
   await page.locator('#module-search').dispatchEvent('keydown',{key:'Escape',bubbles:true});
   expect(await page.evaluate(() => isReadOnlyView())).toBe(true);
+});
+
+test('Sidebar grips resize independently of their collapse buttons and keep the chosen widths', async ({page}) => {
+  await page.setViewportSize({width:1280,height:760});
+  await page.goto('');
+  for(const side of ['left','right']){
+    const bar=page.locator('#'+side+'-resizer');
+    const panel=page.locator('#'+side+'-panel');
+    const button=bar.getByRole('button');
+    const initial=(await panel.boundingBox()).width;
+    const grip=await bar.locator('.sidebar-grip').boundingBox();
+    const x=grip.x+grip.width/2,y=grip.y+grip.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+(side==='left'?36:-36),y,{steps:4});
+    await page.mouse.up();
+    await expect(panel).toHaveCSS('width',(initial+36)+'px');
+    await button.click();
+    await expect(panel).toBeHidden();
+    await expect(button).toHaveAccessibleName('Expand '+side+' sidebar');
+    await page.reload();
+    await expect(button).toHaveAttribute('aria-expanded','false');
+    await button.press('Enter');
+    await expect(panel).toHaveCSS('width',(initial+36)+'px');
+    await expect(button).toHaveAccessibleName('Collapse '+side+' sidebar');
+    await bar.locator('.sidebar-grip').dblclick();
+    await expect(panel).toBeHidden();
+    await button.click();
+    await expect(panel).toBeVisible();
+  }
+});
+
+test('Compact sidebars leave canvas space and the zoom group survives toolbar resizing',async({page,isMobile})=>{
+  await page.setViewportSize({width:360,height:720});
+  await page.goto('');
+  const left=page.locator('#btn-collapse-left'),right=page.locator('#btn-collapse-right');
+  await expect(left).toHaveAttribute('aria-expanded','true');
+  await expect(right).toHaveAttribute('aria-expanded','false');
+  if(isMobile)await right.tap();
+  else await right.click();
+  await expect(left).toHaveAttribute('aria-expanded','false');
+  await expect(right).toHaveAttribute('aria-expanded','true');
+  expect((await page.locator('#canvas-wrap').boundingBox()).width).toBeGreaterThan(80);
+  const group=page.locator('#zoom-controls');
+  await expect(group).toBeInViewport({ratio:1});
+  const before=await group.boundingBox();
+  await page.locator('#btn-zoom-out').click();
+  await expect(page.locator('#btn-zoom-pct')).toHaveText('83%');
+  await expect(group).toHaveCSS('width',before.width+'px');
+  await page.setViewportSize({width:1920,height:900});
+  await expect(left).toHaveAttribute('aria-expanded','true');
+  await expect(right).toHaveAttribute('aria-expanded','true');
+  await page.setViewportSize({width:360,height:720});
+  await expect(left).toHaveAttribute('aria-expanded','false');
+  await expect(right).toHaveAttribute('aria-expanded','true');
+  await expect(group.locator('svg')).toHaveCount(3);
+  await page.locator('#btn-zoom-pct').click();
+  await expect(page.locator('#btn-zoom-pct')).toHaveText('100%');
 });
 
 test('v3.7.2 Safe High respects hidden categories', async ({page}) => {

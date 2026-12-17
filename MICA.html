@@ -85,7 +85,7 @@ THE SOFTWARE.
 .light-theme #module-tree .mod-item.mod-selected{background:rgba(43,108,176,.12)}
 html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif,'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji';font-size:13px;background:var(--bg);color:var(--text)}
 /* ============== Toolbar ============== */
-#toolbar{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--panel-bg);border-bottom:1px solid var(--border);z-index:100;position:relative}
+#toolbar{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--panel-bg);border-bottom:1px solid var(--border);z-index:100;position:relative;overflow-x:auto;scrollbar-width:none}
 #toolbar button{padding:5px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg2);color:var(--text);cursor:pointer;font-size:12px;white-space:nowrap;transition:.15s}
 #toolbar button:hover{background:var(--hv);color:var(--text-bright)}
 #toolbar button.accent{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
@@ -100,6 +100,15 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #toolbar .sep{width:1px;height:24px;background:var(--border);margin:0 4px}
 #toolbar .tb-brand{color:var(--accent);font-size:13px;font-weight:700;margin-left:auto;letter-spacing:1px;display:flex;align-items:center;gap:6px}
 .mica-logo{font-size:16px;line-height:1;flex-shrink:0}
+#zoom-controls{display:inline-flex;align-items:center;flex:none;height:28px;padding:0 1px;border:1px solid var(--border);border-radius:6px;background:var(--bg1)}
+#zoom-controls svg,.sidebar-handle svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#toolbar #zoom-controls button{padding:0;width:26px;height:24px;border:0;background:transparent;color:var(--text)}
+#toolbar #zoom-controls #btn-zoom-pct{width:46px;font:600 12px system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--text-bright)}
+#zoom-controls #btn-fit{position:relative;margin-left:5px}
+#zoom-controls #btn-fit::before{content:"";position:absolute;left:-3px;height:14px;border-left:1px solid var(--border)}
+#toolbar #zoom-controls button:is(:hover,:focus-visible){background:var(--hv);color:var(--accent)}
+#toolbar #zoom-controls #btn-zoom-pct:is(:hover,:focus-visible){color:var(--accent)}
+#toolbar #zoom-controls button:focus-visible{outline-offset:-2px}
 /* ============== Main Layout ============== */
 #main{display:flex;overflow:hidden}
 #left-panel{width:260px;min-width:180px;background:var(--panel-bg);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
@@ -122,13 +131,32 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #module-search::placeholder{color:#8a92a0;font-style:italic}
 .light-theme #module-search{background:var(--bg1)!important;border-color:var(--border)!important;color:var(--text)!important}
 /* Center Canvas */
-#canvas-area{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
-.v-resizer{width:4px;background:var(--border);cursor:ew-resize;flex-shrink:0;transition:background .15s}
-.v-resizer:hover{background:var(--accent)}
-#left-panel.collapsed,#right-panel.collapsed{width:0!important;min-width:0!important;border:none!important;overflow:hidden!important}
-#left-panel.collapsed + #left-resizer,#right-resizer.collapsed-sidebar{width:12px;cursor:pointer;position:relative;display:flex;align-items:center;justify-content:center;font-size:9px;color:var(--accent)}
-#left-panel.collapsed + #left-resizer::after{content:'▶'}
-#right-resizer.collapsed-sidebar::after{content:'◀'}
+#canvas-area{flex:1;min-width:180px;display:flex;flex-direction:column;overflow:hidden}
+.v-resizer{position:relative;z-index:40;display:flex;align-items:center;justify-content:center;flex:none;width:6px;background:var(--panel-bg);cursor:ew-resize;touch-action:none;user-select:none}
+.v-resizer::before{content:"";position:absolute;inset:0 2px;background:var(--border);transition:background .15s}
+.sidebar-handle{position:relative;display:flex;flex-direction:column;align-items:center;flex:none;width:22px;border:1px solid var(--border);border-radius:8px;background:var(--bg2);color:var(--text);box-shadow:0 1px 4px #0002;transition:border-color .15s}
+.sidebar-grip{display:grid;place-items:center;width:100%;height:36px}
+.sidebar-grip::before{content:"";width:10px;height:15px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.4px) 0 0/5px 5px;opacity:.7}
+.sidebar-handle button{display:grid;place-items:center;width:100%;height:30px;border:0;border-top:1px solid var(--border);border-radius:0 0 7px 7px;background:transparent;color:inherit;cursor:pointer}
+.sidebar-handle button:is(:hover,:focus-visible){color:var(--accent);background:var(--hv)}
+.sidebar-handle svg{width:16px;height:16px;stroke-width:2}
+#btn-collapse-right[aria-expanded=true] svg,#btn-collapse-left[aria-expanded=false] svg{transform:rotate(180deg)}
+.v-resizer:is(:hover,:focus-within,.resizing) .sidebar-handle{border-color:var(--accent)}
+.v-resizer:is(:hover,.resizing):not(.collapsed-sidebar)::before{background:var(--accent)}
+#left-panel.collapsed,#right-panel.collapsed,.collapsed-sidebar .sidebar-grip{display:none}
+.collapsed-sidebar{width:12px;cursor:pointer}
+.collapsed-sidebar .sidebar-handle{color:var(--accent)}
+.collapsed-sidebar button{height:40px;border:0;border-radius:7px}
+#left-resizer.collapsed-sidebar .sidebar-handle{left:6px}
+#right-resizer.collapsed-sidebar .sidebar-handle{right:6px}
+@media(max-width:600px){
+  #zoom-controls{order:-1}
+  #canvas-area{min-width:0}
+  #left-panel,#right-panel{max-width:calc(100vw - 112px)}
+  .sidebar-handle{width:26px}
+  #left-resizer.collapsed-sidebar .sidebar-handle{left:8px}
+  #right-resizer.collapsed-sidebar .sidebar-handle{right:8px}
+}
 :is(button,input,select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #canvas-wrap{flex:1;position:relative;overflow:hidden;background-color:#181c24;background-image:radial-gradient(circle,rgba(140,160,190,.3) 1px,transparent 1px);background-size:20px 20px}
 #canvas-container{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);transform-origin:0 0;z-index:5}
@@ -435,12 +463,17 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
   <button id="btn-user-module" data-tip="Add a custom user-defined module">🎨 Add User</button>
   <button id="btn-duplicate" data-tip="Duplicate selected instance (Ctrl+D)">📋 Duplicate</button>
   <span class="sep"></span>
-  <span class="btn-group">
-  <span style="display:flex;align-items:center;padding:0 6px;font-size:11px;background:var(--bg1);color:var(--text);border:1px solid var(--border);border-right:none;border-radius:4px 0 0 4px;cursor:default" data-tip="Zoom">🔍</span>
-  <button id="btn-zoom-in" data-tip="Zoom In" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.min(4,zoom*1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderMinimap();})()">➕</button>
-  <button id="btn-zoom-out" data-tip="Zoom Out" onclick="(function(){const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2,nz=Math.max(0.1,zoom/1.2);panX=cx-(cx-panX)*(nz/zoom);panY=cy-(cy-panY)*(nz/zoom);zoom=nz;applyTransform();renderMinimap();})()">➖</button>
-  <button id="btn-zoom-pct" data-tip="Reset zoom to 100%" onclick="if(typeof resetZoom100==='function')resetZoom100()">100%</button>
-  <button id="btn-fit" data-tip="Fit to view">✨</button>
+  <span id="zoom-controls" role="group" aria-label="Canvas zoom">
+    <button id="btn-zoom-out" aria-label="Zoom out" data-tip="Zoom out" onclick="setCenterZoom(zoom/1.2)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+    </button>
+    <button id="btn-zoom-pct" aria-label="Zoom 100%. Reset to 100%" data-tip="Reset zoom to 100%" onclick="resetZoom100()">100%</button>
+    <button id="btn-zoom-in" aria-label="Zoom in" data-tip="Zoom in" onclick="setCenterZoom(zoom*1.2)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg>
+    </button>
+    <button id="btn-fit" aria-label="Fit to view" data-tip="Fit to view">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/><rect x="5" y="6" width="6" height="4" rx=".5"/></svg>
+    </button>
   </span>
   <span class="btn-group" id="mode-toggle-group">
   <button id="btn-mode-drag" data-tip="Drag mode" onclick="setCanvasMode('drag')">✋ Drag</button>
@@ -458,7 +491,7 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
 </div>
 <div id="main" style="height:calc(100% - 42px)">
   <div id="left-panel">
-    <div class="panel-header"><span>📁 Files</span> <span style="display:flex;align-items:center;gap:4px"><button id="btn-clear-files" onclick="clearAllFiles()" data-tip="Clear all imported files" style="font-size:10px;background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:4px;cursor:pointer;padding:2px 6px;font-weight:500;opacity:0.45" onmouseover="this.style.background='rgba(224,108,117,.14)'" onmouseout="this.style.background='transparent'">🗑 Clear</button><button onclick="document.getElementById('file-input').click()" style="font-size:10px;background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:4px;cursor:pointer;padding:2px 8px;font-weight:500" onmouseover="this.style.background='rgba(97,175,239,.12)'" onmouseout="this.style.background='transparent'">🧩 + Files</button><button id="btn-collapse-left" class="mica-btn sm ghost" onclick="if(typeof toggleSidebar==='function')toggleSidebar('left')" data-tip="Collapse left sidebar">◀</button></span><input type="file" id="file-input" multiple accept=".v,.sv,.vh,.svh,.h,.json" style="display:none" onchange="loadFiles(this.files);this.value=''"></div>
+    <div class="panel-header"><span>📁 Files</span> <span style="display:flex;align-items:center;gap:4px"><button id="btn-clear-files" onclick="clearAllFiles()" data-tip="Clear all imported files" style="font-size:10px;background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:4px;cursor:pointer;padding:2px 6px;font-weight:500;opacity:0.45" onmouseover="this.style.background='rgba(224,108,117,.14)'" onmouseout="this.style.background='transparent'">🗑 Clear</button><button onclick="document.getElementById('file-input').click()" style="font-size:10px;background:transparent;color:var(--accent);border:1px solid var(--accent);border-radius:4px;cursor:pointer;padding:2px 8px;font-weight:500" onmouseover="this.style.background='rgba(97,175,239,.12)'" onmouseout="this.style.background='transparent'">🧩 + Files</button></span><input type="file" id="file-input" multiple accept=".v,.sv,.vh,.svh,.h,.json" style="display:none" onchange="loadFiles(this.files);this.value=''"></div>
     <div id="file-list"></div>
     <div class="panel-header" style="border-top:1px solid var(--border);display:flex;align-items:center;gap:4px"><span>💠 Modules</span><button id="btn-filter-top" onclick="toggleTopModuleFilter()" data-tip="Toggle Top-Only filter (hide instantiated sub-modules)">👑 Top</button></div>
     <div style="position:relative;margin:4px 6px">
@@ -467,7 +500,14 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
 </div>
     <div id="module-tree"></div>
   </div>
-  <div id="left-resizer" class="v-resizer" data-tip="Drag to resize / Double-click to toggle"></div>
+  <div id="left-resizer" class="v-resizer" data-tip="Drag to resize · Double-click to collapse">
+    <div class="sidebar-handle">
+      <span class="sidebar-grip" aria-hidden="true"></span>
+      <button id="btn-collapse-left" aria-controls="left-panel" aria-expanded="true" aria-label="Collapse left sidebar" data-tip="Collapse left sidebar">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg>
+      </button>
+    </div>
+  </div>
   <div id="canvas-area">
     <div id="canvas-wrap">
       <div id="drill-breadcrumb" style="display:none"></div>
@@ -504,9 +544,16 @@ code[class*=language-],pre[class*=language-]{background:#272b33;color:#aab1bf;te
       <div id="bottom-tips" style="padding:2px 8px;font-size:10px;color:var(--text);border-top:1px solid var(--border);cursor:pointer;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" onclick="nextTip()" data-tip="Click for next tip">💡 <span id="tip-text"></span></div>
     </div>
   </div>
-  <div id="right-resizer" class="v-resizer" data-tip="Drag to resize / Double-click to toggle"></div>
+  <div id="right-resizer" class="v-resizer" data-tip="Drag to resize · Double-click to collapse">
+    <div class="sidebar-handle">
+      <span class="sidebar-grip" aria-hidden="true"></span>
+      <button id="btn-collapse-right" aria-controls="right-panel" aria-expanded="true" aria-label="Collapse right sidebar" data-tip="Collapse right sidebar">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg>
+      </button>
+    </div>
+  </div>
   <div id="right-panel">
-    <div class="panel-header" id="props-header"><span id="props-header-title">⚙ Instance Properties</span><button id="btn-collapse-right" class="mica-btn sm ghost" onclick="if(typeof toggleSidebar==='function')toggleSidebar('right')" data-tip="Collapse right sidebar">▶</button></div>
+    <div class="panel-header" id="props-header"><span id="props-header-title">⚙ Instance Properties</span></div>
     <div class="panel-body" id="props-body">
       <div style="color:#8a92a0;text-align:center;padding:40px 0">Select an instance<br>to view properties</div>
     </div>
@@ -11783,13 +11830,21 @@ function applyTransform(){
   canvasContainer.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
   selectedOverlay.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
   const pct=document.getElementById('btn-zoom-pct');
-  if(pct)pct.textContent=Math.round(zoom*100)+'%';
+  if(pct){
+    const label=Math.round(zoom*100)+'%';
+    if(pct.textContent!==label){
+      pct.textContent=label;
+      pct.setAttribute('aria-label',`Zoom ${label}. Reset to 100%`);
+    }
+  }
 }
-function resetZoom100(){
+function setCenterZoom(value){
+  const next=Math.max(0.1,Math.min(4,value));
   const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2;
-  panX=cx-(cx-panX)*(1/zoom);panY=cy-(cy-panY)*(1/zoom);zoom=1;
+  panX=cx-(cx-panX)*(next/zoom);panY=cy-(cy-panY)*(next/zoom);zoom=next;
   applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 }
+function resetZoom100(){setCenterZoom(1);}
 function resizeCanvasExtent(){
   let maxX=5000,maxY=5000;
   for(const [id,inst] of Object.entries(instances)){
@@ -23859,56 +23914,86 @@ document.addEventListener('mousemove',e=>{
 document.addEventListener('mouseup',()=>{_minimapDragging=false;});
 
 // Sidebar resize & collapse (persisted to mica_conf)
+// Keep the single-panel layout independent from the desktop layout.
+const narrowSidebarLayout=window.matchMedia('(max-width:600px)');
+let compactSidebar='left';
 let confLeftWidth=260,confRightWidth=280,confLeftCollapsed=false,confRightCollapsed=false;
 try{
   const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
+  if(['left','right','none'].includes(s.compactSidebar))compactSidebar=s.compactSidebar;
   if(typeof s.leftWidth==='number')confLeftWidth=Math.max(180,Math.min(480,s.leftWidth));
   if(typeof s.rightWidth==='number')confRightWidth=Math.max(180,Math.min(480,s.rightWidth));
   if(typeof s.leftCollapsed==='boolean')confLeftCollapsed=s.leftCollapsed;
   if(typeof s.rightCollapsed==='boolean')confRightCollapsed=s.rightCollapsed;
 }catch{}
+function _sidebarCollapsed(side){
+  if(narrowSidebarLayout.matches)return compactSidebar!==side;
+  return side==='left'?confLeftCollapsed:confRightCollapsed;
+}
 function _applySidebarLayout(){
-  const lp=document.getElementById('left-panel'),rp=document.getElementById('right-panel');
-  if(lp){lp.style.width=confLeftWidth+'px';lp.classList.toggle('collapsed',confLeftCollapsed);}
-  if(rp){rp.style.width=confRightWidth+'px';rp.classList.toggle('collapsed',confRightCollapsed);}
-  document.getElementById('right-resizer')?.classList.toggle('collapsed-sidebar',!!confRightCollapsed);
+  for(const side of ['left','right']){
+    const panel=document.getElementById(side+'-panel');
+    const bar=document.getElementById(side+'-resizer');
+    const button=document.getElementById('btn-collapse-'+side);
+    const collapsed=_sidebarCollapsed(side);
+    const label=(collapsed?'Expand ':'Collapse ')+side+' sidebar';
+    panel.style.width=(side==='left'?confLeftWidth:confRightWidth)+'px';
+    panel.classList.toggle('collapsed',collapsed);
+    bar.classList.toggle('collapsed-sidebar',collapsed);
+    bar.dataset.tip=collapsed?label:'Drag to resize · Double-click to collapse';
+    button.setAttribute('aria-expanded',String(!collapsed));
+    button.setAttribute('aria-label',label);
+    button.dataset.tip=label;
+  }
 }
 function toggleSidebar(side){
-  if(side==='left')confLeftCollapsed=!confLeftCollapsed;
+  if(narrowSidebarLayout.matches)compactSidebar=compactSidebar===side?'none':side;
+  else if(side==='left')confLeftCollapsed=!confLeftCollapsed;
   else confRightCollapsed=!confRightCollapsed;
   _applySidebarLayout();_saveConf();
   if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
 }
 (function initSidebarResizers(){
   _applySidebarLayout();
-  let sideDrag=null,startX=0,startW=0,lastExpandTs=0;
-  document.getElementById('left-resizer')?.addEventListener('mousedown',e=>{
-    if(confLeftCollapsed){lastExpandTs=Date.now();toggleSidebar('left');e.preventDefault();return;}
-    sideDrag='left';startX=e.clientX;startW=confLeftWidth;e.preventDefault();
-  });
-  document.getElementById('right-resizer')?.addEventListener('mousedown',e=>{
-    if(confRightCollapsed){lastExpandTs=Date.now();toggleSidebar('right');e.preventDefault();return;}
-    sideDrag='right';startX=e.clientX;startW=confRightWidth;e.preventDefault();
-  });
-  document.getElementById('left-resizer')?.addEventListener('dblclick',()=>{
-    if(Date.now()-lastExpandTs<400)return;
-    toggleSidebar('left');
-  });
-  document.getElementById('right-resizer')?.addEventListener('dblclick',()=>{
-    if(Date.now()-lastExpandTs<400)return;
-    toggleSidebar('right');
-  });
-  document.addEventListener('mousemove',e=>{
-    if(!sideDrag)return;
-    if(sideDrag==='left')confLeftWidth=Math.max(180,Math.min(480,startW+(e.clientX-startX)));
-    else confRightWidth=Math.max(180,Math.min(480,startW-(e.clientX-startX)));
-    _applySidebarLayout();
-  });
-  document.addEventListener('mouseup',()=>{
-    if(!sideDrag)return;
-    sideDrag=null;_saveConf();
-    if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
-  });
+  narrowSidebarLayout.addEventListener('change',_applySidebarLayout);
+  for(const side of ['left','right']){
+    const bar=document.getElementById(side+'-resizer');
+    const panel=document.getElementById(side+'-panel');
+    let drag=null,expandedOnFirstClick=false;
+    bar.addEventListener('click',e=>{
+      if(e.detail>1)return;
+      expandedOnFirstClick=_sidebarCollapsed(side);
+      if(!expandedOnFirstClick&&!e.target.closest('button'))return;
+      toggleSidebar(side);
+    });
+    bar.addEventListener('dblclick',e=>{
+      // Expanding from the rail already handled the first click of this pair.
+      if(e.target.closest('button')||expandedOnFirstClick)return;
+      toggleSidebar(side);
+    });
+    bar.addEventListener('pointerdown',e=>{
+      if(!e.isPrimary||e.button!==0||_sidebarCollapsed(side)||e.target.closest('button'))return;
+      e.preventDefault();
+      drag={id:e.pointerId,x:e.clientX,width:panel.offsetWidth};
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('resizing');
+    });
+    bar.addEventListener('pointermove',e=>{
+      if(drag?.id!==e.pointerId)return;
+      const delta=(e.clientX-drag.x)*(side==='left'?1:-1);
+      const width=Math.max(180,Math.min(480,drag.width+delta));
+      if(side==='left')confLeftWidth=width;
+      else confRightWidth=width;
+      panel.style.width=width+'px';
+    });
+    bar.addEventListener('lostpointercapture',e=>{
+      if(drag?.id!==e.pointerId)return;
+      drag=null;
+      bar.classList.remove('resizing');
+      _saveConf();
+      if(typeof renderAllConnectionsRaf==='function')renderAllConnectionsRaf();
+    });
+  }
 })();
 // Update minimap on render
 let _scanErrorTimer=null;
@@ -24258,7 +24343,7 @@ try{const s=JSON.parse(localStorage.getItem('mica_conf')||'{}');
 grouper.addCustomProtocols(confCustomProto);
 parser.setDefines(confDefines);
 function _saveConf(){
-  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
+  const o={topName:confTopName,theme:confTheme,showGrid:confShowGrid,minimap:minimapVisible,compactSidebar,leftWidth:typeof confLeftWidth==='number'?confLeftWidth:260,rightWidth:typeof confRightWidth==='number'?confRightWidth:280,leftCollapsed:!!(typeof confLeftCollapsed!=='undefined'&&confLeftCollapsed),rightCollapsed:!!(typeof confRightCollapsed!=='undefined'&&confRightCollapsed),layoutDensity:confLayoutDensity,layoutDir:confLayoutDir,wireFocus:confWireFocus,clkRstStyle:confClkRstStyle,wireStyle:confWireStyle,unconnInput:confUnconnInput,exportPortOrder:confExportPortOrder,looseGroups:confLooseGroups,tightThresh:confTightThresh,looseThresh:confLooseThresh,dbscanThresh:confDbscanThresh,userModName:confUserModName,userModTrunc:confUserModTrunc,userModPad:confUserModPad,topMode:confTopMode,exportMode:confExportMode,customName:confCustomName,prefixI:confTopPrefixI,prefixO:confTopPrefixO,suffixI:confTopSuffixI,suffixO:confTopSuffixO,customProto:confCustomProto,defines:confDefines};
   try{localStorage.setItem('mica_conf',JSON.stringify(o));}catch{}
 }
 function toggleConfGrid(v){
@@ -24550,7 +24635,7 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
   const toolbar=document.getElementById('toolbar');
   const brand=document.getElementById('status-info');
   const brandSub=brand?.querySelectorAll('span');
-  const btns=[...toolbar?.querySelectorAll('button')||[]];
+  const btns=[...toolbar?.querySelectorAll('button:not(#zoom-controls button)')||[]];
   function adjust(){
     if(!toolbar)return;
     // Temporarily restore full content to measure true scrollWidth
@@ -24567,7 +24652,6 @@ if(typeof _checkAutoSaveRestore==='function')_checkAutoSaveRestore();
     if(toolbar.scrollWidth<=aw)return; // fits after hiding subtitle
     // Level 2: icon-only buttons
     btns.forEach(b=>{
-      if(b.id==='btn-zoom-pct')return;
       const lbl=b.querySelector('.tb-label');
       if(lbl){lbl.style.display='none';return;}
       if(!b.dataset.full)b.dataset.full=b.textContent;

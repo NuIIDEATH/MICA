@@ -71,13 +71,21 @@ function applyTransform(){
   canvasContainer.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
   selectedOverlay.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;
   const pct=document.getElementById('btn-zoom-pct');
-  if(pct)pct.textContent=Math.round(zoom*100)+'%';
+  if(pct){
+    const label=Math.round(zoom*100)+'%';
+    if(pct.textContent!==label){
+      pct.textContent=label;
+      pct.setAttribute('aria-label',`Zoom ${label}. Reset to 100%`);
+    }
+  }
 }
-function resetZoom100(){
+function setCenterZoom(value){
+  const next=Math.max(0.1,Math.min(4,value));
   const r=canvasWrap.getBoundingClientRect(),cx=r.width/2,cy=r.height/2;
-  panX=cx-(cx-panX)*(1/zoom);panY=cy-(cy-panY)*(1/zoom);zoom=1;
+  panX=cx-(cx-panX)*(next/zoom);panY=cy-(cy-panY)*(next/zoom);zoom=next;
   applyTransform();if(typeof renderMinimap==='function')renderMinimap();
 }
+function resetZoom100(){setCenterZoom(1);}
 function resizeCanvasExtent(){
   let maxX=5000,maxY=5000;
   for(const [id,inst] of Object.entries(instances)){

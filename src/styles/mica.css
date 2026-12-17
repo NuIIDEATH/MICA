@@ -53,7 +53,7 @@
 .light-theme #module-tree .mod-item.mod-selected{background:rgba(43,108,176,.12)}
 html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif,'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji';font-size:13px;background:var(--bg);color:var(--text)}
 /* ============== Toolbar ============== */
-#toolbar{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--panel-bg);border-bottom:1px solid var(--border);z-index:100;position:relative}
+#toolbar{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--panel-bg);border-bottom:1px solid var(--border);z-index:100;position:relative;overflow-x:auto;scrollbar-width:none}
 #toolbar button{padding:5px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg2);color:var(--text);cursor:pointer;font-size:12px;white-space:nowrap;transition:.15s}
 #toolbar button:hover{background:var(--hv);color:var(--text-bright)}
 #toolbar button.accent{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
@@ -68,6 +68,15 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #toolbar .sep{width:1px;height:24px;background:var(--border);margin:0 4px}
 #toolbar .tb-brand{color:var(--accent);font-size:13px;font-weight:700;margin-left:auto;letter-spacing:1px;display:flex;align-items:center;gap:6px}
 .mica-logo{font-size:16px;line-height:1;flex-shrink:0}
+#zoom-controls{display:inline-flex;align-items:center;flex:none;height:28px;padding:0 1px;border:1px solid var(--border);border-radius:6px;background:var(--bg1)}
+#zoom-controls svg,.sidebar-handle svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#toolbar #zoom-controls button{padding:0;width:26px;height:24px;border:0;background:transparent;color:var(--text)}
+#toolbar #zoom-controls #btn-zoom-pct{width:46px;font:600 12px system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--text-bright)}
+#zoom-controls #btn-fit{position:relative;margin-left:5px}
+#zoom-controls #btn-fit::before{content:"";position:absolute;left:-3px;height:14px;border-left:1px solid var(--border)}
+#toolbar #zoom-controls button:is(:hover,:focus-visible){background:var(--hv);color:var(--accent)}
+#toolbar #zoom-controls #btn-zoom-pct:is(:hover,:focus-visible){color:var(--accent)}
+#toolbar #zoom-controls button:focus-visible{outline-offset:-2px}
 /* ============== Main Layout ============== */
 #main{display:flex;overflow:hidden}
 #left-panel{width:260px;min-width:180px;background:var(--panel-bg);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
@@ -90,13 +99,32 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-sy
 #module-search::placeholder{color:#8a92a0;font-style:italic}
 .light-theme #module-search{background:var(--bg1)!important;border-color:var(--border)!important;color:var(--text)!important}
 /* Center Canvas */
-#canvas-area{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
-.v-resizer{width:4px;background:var(--border);cursor:ew-resize;flex-shrink:0;transition:background .15s}
-.v-resizer:hover{background:var(--accent)}
-#left-panel.collapsed,#right-panel.collapsed{width:0!important;min-width:0!important;border:none!important;overflow:hidden!important}
-#left-panel.collapsed + #left-resizer,#right-resizer.collapsed-sidebar{width:12px;cursor:pointer;position:relative;display:flex;align-items:center;justify-content:center;font-size:9px;color:var(--accent)}
-#left-panel.collapsed + #left-resizer::after{content:'▶'}
-#right-resizer.collapsed-sidebar::after{content:'◀'}
+#canvas-area{flex:1;min-width:180px;display:flex;flex-direction:column;overflow:hidden}
+.v-resizer{position:relative;z-index:40;display:flex;align-items:center;justify-content:center;flex:none;width:6px;background:var(--panel-bg);cursor:ew-resize;touch-action:none;user-select:none}
+.v-resizer::before{content:"";position:absolute;inset:0 2px;background:var(--border);transition:background .15s}
+.sidebar-handle{position:relative;display:flex;flex-direction:column;align-items:center;flex:none;width:22px;border:1px solid var(--border);border-radius:8px;background:var(--bg2);color:var(--text);box-shadow:0 1px 4px #0002;transition:border-color .15s}
+.sidebar-grip{display:grid;place-items:center;width:100%;height:36px}
+.sidebar-grip::before{content:"";width:10px;height:15px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.4px) 0 0/5px 5px;opacity:.7}
+.sidebar-handle button{display:grid;place-items:center;width:100%;height:30px;border:0;border-top:1px solid var(--border);border-radius:0 0 7px 7px;background:transparent;color:inherit;cursor:pointer}
+.sidebar-handle button:is(:hover,:focus-visible){color:var(--accent);background:var(--hv)}
+.sidebar-handle svg{width:16px;height:16px;stroke-width:2}
+#btn-collapse-right[aria-expanded=true] svg,#btn-collapse-left[aria-expanded=false] svg{transform:rotate(180deg)}
+.v-resizer:is(:hover,:focus-within,.resizing) .sidebar-handle{border-color:var(--accent)}
+.v-resizer:is(:hover,.resizing):not(.collapsed-sidebar)::before{background:var(--accent)}
+#left-panel.collapsed,#right-panel.collapsed,.collapsed-sidebar .sidebar-grip{display:none}
+.collapsed-sidebar{width:12px;cursor:pointer}
+.collapsed-sidebar .sidebar-handle{color:var(--accent)}
+.collapsed-sidebar button{height:40px;border:0;border-radius:7px}
+#left-resizer.collapsed-sidebar .sidebar-handle{left:6px}
+#right-resizer.collapsed-sidebar .sidebar-handle{right:6px}
+@media(max-width:600px){
+  #zoom-controls{order:-1}
+  #canvas-area{min-width:0}
+  #left-panel,#right-panel{max-width:calc(100vw - 112px)}
+  .sidebar-handle{width:26px}
+  #left-resizer.collapsed-sidebar .sidebar-handle{left:8px}
+  #right-resizer.collapsed-sidebar .sidebar-handle{right:8px}
+}
 :is(button,input,select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #canvas-wrap{flex:1;position:relative;overflow:hidden;background-color:#181c24;background-image:radial-gradient(circle,rgba(140,160,190,.3) 1px,transparent 1px);background-size:20px 20px}
 #canvas-container{position:absolute;top:0;left:0;width:var(--canvas-size-x,5000px);height:var(--canvas-size-y,5000px);transform-origin:0 0;z-index:5}
