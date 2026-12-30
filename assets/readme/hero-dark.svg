@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="380" viewBox="0 0 1200 380"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">MICA — Module Instantiate &amp; Connect Assistant</title>
+  <desc id="hero-desc">Browser-based Verilog and SystemVerilog SoC integration platform with drag-and-drop instantiation, 70 built-in bus protocols, automatic wiring, hierarchical wrapping, and pure Node.js MCP server.</desc>
+
+  <defs>
+    <pattern id="canvas-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#8ca0be" fill-opacity="0.22"/>
+    </pattern>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#181c24"/>
+      <stop offset="100%" stop-color="#1e232d"/>
+    </linearGradient>
+    <linearGradient id="accent-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#61afef"/>
+      <stop offset="55%" stop-color="#e5c07b"/>
+      <stop offset="100%" stop-color="#98c379"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="380" rx="24" fill="url(#bg-grad)"/>
+  <rect width="1200" height="380" rx="24" fill="url(#canvas-dots)"/>
+  <rect x="1" y="1" width="1198" height="378" rx="23" fill="none" stroke="#333842" stroke-width="2"/>
+  <rect x="56" y="42" width="112" height="4" rx="2" fill="url(#accent-line)"/>
+
+  <g id="title-block" transform="translate(56 62)">
+    <text x="0" y="20"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" font-weight="600" letter-spacing="1.4" fill="#61afef">
+      RTL INTEGRATION · v3.7.2
+    </text>
+    <text x="0" y="102"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="78" font-weight="800" letter-spacing="-1.5" fill="#f0f4f8">
+      MICA
+    </text>
+    <text x="0" y="140"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="22" font-weight="600" fill="#e5c07b">
+      Module Instantiate &amp; Connect Assistant
+    </text>
+    <text x="0" y="182"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="20" fill="#b6c0cf">
+      Visual Verilog / SystemVerilog SoC wiring in one
+    </text>
+    <text x="0" y="210"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="20" fill="#b6c0cf">
+      zero-dependency HTML file or pure Node MCP server.
+    </text>
+
+    <g transform="translate(0 236)">
+      <rect x="0" y="0" width="152" height="38" rx="9" fill="#21252b" stroke="#3c4350" stroke-width="1.5"/>
+      <circle cx="18" cy="19" r="5" fill="#e5c07b"/>
+      <text x="32" y="25"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="600" fill="#e6edf3">70 Buses</text>
+
+      <rect x="166" y="0" width="174" height="38" rx="9" fill="#21252b" stroke="#3c4350" stroke-width="1.5"/>
+      <circle cx="184" cy="19" r="5" fill="#61afef"/>
+      <text x="198" y="25"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="600" fill="#e6edf3">Single HTML</text>
+
+      <rect x="354" y="0" width="146" height="38" rx="9" fill="#21252b" stroke="#3c4350" stroke-width="1.5"/>
+      <circle cx="372" cy="19" r="5" fill="#98c379"/>
+      <text x="386" y="25"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="600" fill="#e6edf3">Node MCP</text>
+    </g>
+  </g>
+
+  <g id="schematic-proof" transform="translate(612 36)">
+    <rect x="0" y="0" width="536" height="308" rx="16" fill="#141820" fill-opacity="0.72" stroke="#2c323d" stroke-width="1.5"/>
+    <rect x="310" y="20" width="208" height="266" rx="12" fill="#21252b" fill-opacity="0.45" stroke="#61afef" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="324" y="44"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" font-weight="700" fill="#61afef">u_periph</text>
+
+    <path d="M 192 132 C 246 132, 266 118, 326 118" fill="none" stroke="#e5c07b" stroke-width="4" stroke-linecap="round"/>
+    <path d="M 500 144 C 520 144, 520 226, 500 226" fill="none" stroke="#56b6c2" stroke-width="3" stroke-linecap="round"/>
+    <path d="M 326 252 C 254 252, 250 200, 192 200" fill="none" stroke="#c678dd" stroke-width="2.5" stroke-dasharray="5 4" stroke-linecap="round"/>
+
+    <rect x="218" y="88" width="76" height="24" rx="6" fill="#282c34" stroke="#e5c07b" stroke-width="1.2"/>
+    <text x="256" y="105" text-anchor="middle"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="16" font-weight="700" fill="#e5c07b">AXI4</text>
+
+    <rect x="212" y="220" width="84" height="24" rx="6" fill="#282c34" stroke="#c678dd" stroke-width="1.2"/>
+    <text x="254" y="237" text-anchor="middle"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="16" font-weight="600" fill="#c678dd">irq[0]</text>
+
+    <g transform="translate(22 36)">
+      <rect x="0" y="0" width="170" height="196" rx="10" fill="#21252b" stroke="#4b5363" stroke-width="1.8"/>
+      <path d="M 0 10 Q 0 0 10 0 L 160 0 Q 170 0 170 10 L 170 38 L 0 38 Z" fill="#282c34"/>
+      <line x1="0" y1="38" x2="170" y2="38" stroke="#333842" stroke-width="1.5"/>
+      <text x="14" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="700" fill="#e6edf3">u_cpu</text>
+      <circle cx="16" cy="60" r="5" fill="#e06c75"/>
+      <text x="30" y="66" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">sys_clk</text>
+      <rect x="10" y="80" width="150" height="32" rx="6" fill="#282c34"/>
+      <text x="20" y="102" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e5c07b">M_AXI4</text>
+      <circle cx="16" cy="132" r="5" fill="#d19a66"/>
+      <text x="30" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">sys_rst_n</text>
+      <text x="16" y="170" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">irq_in[1:0]</text>
+      <circle cx="170" cy="96" r="6" fill="#e5c07b" stroke="#181c24" stroke-width="2"/>
+      <circle cx="170" cy="164" r="6" fill="#c678dd" stroke="#181c24" stroke-width="2"/>
+    </g>
+
+    <g transform="translate(326 62)">
+      <rect x="0" y="0" width="174" height="98" rx="10" fill="#21252b" stroke="#3c4350" stroke-width="1.6"/>
+      <path d="M 0 10 Q 0 0 10 0 L 164 0 Q 174 0 174 10 L 174 34 L 0 34 Z" fill="#282c34"/>
+      <line x1="0" y1="34" x2="174" y2="34" stroke="#333842" stroke-width="1.2"/>
+      <text x="14" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="700" fill="#e6edf3">u_bridge</text>
+      <text x="16" y="62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#e5c07b">S_AXI4</text>
+      <text x="16" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#56b6c2">M_APB4</text>
+      <circle cx="0" cy="56" r="6" fill="#e5c07b" stroke="#181c24" stroke-width="2"/>
+      <circle cx="174" cy="82" r="6" fill="#56b6c2" stroke="#181c24" stroke-width="2"/>
+    </g>
+
+    <g transform="translate(326 172)">
+      <rect x="0" y="0" width="174" height="98" rx="10" fill="#21252b" stroke="#3c4350" stroke-width="1.6"/>
+      <path d="M 0 10 Q 0 0 10 0 L 164 0 Q 174 0 174 10 L 174 34 L 0 34 Z" fill="#282c34"/>
+      <line x1="0" y1="34" x2="174" y2="34" stroke="#333842" stroke-width="1.2"/>
+      <text x="14" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="700" fill="#e6edf3">u_uart0</text>
+      <text x="16" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#56b6c2">S_APB4</text>
+      <text x="16" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#c678dd">irq_out</text>
+      <circle cx="174" cy="54" r="6" fill="#56b6c2" stroke="#181c24" stroke-width="2"/>
+      <circle cx="0" cy="80" r="6" fill="#c678dd" stroke="#181c24" stroke-width="2"/>
+    </g>
+
+    <rect x="22" y="254" width="262" height="34" rx="8" fill="#1e2a22" stroke="#98c379" stroke-width="1.4"/>
+    <circle cx="38" cy="271" r="5" fill="#98c379"/>
+    <text x="52" y="277"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" font-weight="600" fill="#98c379">→ soc_top.sv + .zip</text>
+  </g>
+</svg>

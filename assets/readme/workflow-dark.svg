@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="236" viewBox="0 0 1200 236"
+     role="img" aria-labelledby="wf-title wf-desc">
+  <title id="wf-title">MICA SoC Integration Workflow</title>
+  <desc id="wf-desc">Four-step RTL integration flow: Load Verilog or SystemVerilog files, Auto-Group 70 bus protocols and flattened slots, Auto-Connect with slicing and wrapping, and Export clean SystemVerilog and filelists.</desc>
+
+  <defs>
+    <pattern id="wf-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#8ca0be" fill-opacity="0.18"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="236" rx="20" fill="#181c24"/>
+  <rect width="1200" height="236" rx="20" fill="url(#wf-dots)"/>
+  <rect x="1" y="1" width="1198" height="234" rx="19" fill="none" stroke="#333842" stroke-width="1.8"/>
+
+  <path d="M 294 126 C 314 126, 314 126, 334 126" fill="none" stroke="#61afef" stroke-width="3"/>
+  <path d="M 580 126 C 600 126, 600 126, 620 126" fill="none" stroke="#e5c07b" stroke-width="3"/>
+  <path d="M 866 126 C 886 126, 886 126, 906 126" fill="none" stroke="#98c379" stroke-width="3"/>
+
+  <g transform="translate(48 44)">
+    <rect x="0" y="0" width="246" height="148" rx="12" fill="#21252b" stroke="#3c4350" stroke-width="1.6"/>
+    <text x="20" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#61afef">01 · LOAD RTL</text>
+    <text x="20" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f0f4f8">Import Modules</text>
+    <text x="20" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">.v  .sv  .svh  .f</text>
+    <text x="20" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#8b949e">+ .mica.json wrap</text>
+    <circle cx="246" cy="82" r="6" fill="#61afef" stroke="#181c24" stroke-width="2"/>
+  </g>
+
+  <g transform="translate(334 44)">
+    <rect x="0" y="0" width="246" height="148" rx="12" fill="#21252b" stroke="#3c4350" stroke-width="1.6"/>
+    <text x="20" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e5c07b">02 · AUTO-GROUP</text>
+    <text x="20" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f0f4f8">Detect Buses</text>
+    <text x="20" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">70 protocols +</text>
+    <text x="20" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#8b949e">virtual SLOT0..N</text>
+    <circle cx="0" cy="82" r="6" fill="#61afef" stroke="#181c24" stroke-width="2"/>
+    <circle cx="246" cy="82" r="6" fill="#e5c07b" stroke="#181c24" stroke-width="2"/>
+  </g>
+
+  <g transform="translate(620 44)">
+    <rect x="0" y="0" width="246" height="148" rx="12" fill="#21252b" stroke="#3c4350" stroke-width="1.6"/>
+    <text x="20" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#c678dd">03 · WIRE &amp; WRAP</text>
+    <text x="20" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f0f4f8">Connect SoC</text>
+    <text x="20" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">Match, slice, inv</text>
+    <text x="20" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#8b949e">tie, wrap &amp; layout</text>
+    <circle cx="0" cy="82" r="6" fill="#e5c07b" stroke="#181c24" stroke-width="2"/>
+    <circle cx="246" cy="82" r="6" fill="#98c379" stroke="#181c24" stroke-width="2"/>
+  </g>
+
+  <g transform="translate(906 44)">
+    <rect x="0" y="0" width="246" height="148" rx="12" fill="#21252b" stroke="#3f5d47" stroke-width="1.8"/>
+    <text x="20" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#98c379">04 · EXPORT</text>
+    <text x="20" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f0f4f8">Lint &amp; Emit SV</text>
+    <text x="20" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#abb2bf">soc_top.sv  .f</text>
+    <text x="20" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#8b949e">.mica.json + .zip</text>
+    <circle cx="0" cy="82" r="6" fill="#98c379" stroke="#181c24" stroke-width="2"/>
+  </g>
+</svg>
