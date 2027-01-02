@@ -455,7 +455,7 @@ function _installWorkspace(s,parentFrame=null){
     if(!md)throw new Error('Missing module: '+d.moduleKey);
     const inst=new Instance(md,d.x,d.y,{skipInitMeta:true});
     Object.assign(inst,{id:d.id,moduleKey:d.moduleKey,moduleName:d.moduleName||md.name,
-      instanceName:d.instanceName,params:d.params||{},portGroups:d.portGroups||[],
+      instanceName:d.instanceName,params:d.params||{},_paramOverrides:{...d._paramOverrides},portGroups:d.portGroups||[],
       clocks:d.clocks||[],resets:d.resets||[],clockGroups:d.clockGroups||null,
       resetGroups:d.resetGroups||null,ungroupedPorts:d.ungroupedPorts||[],
       _ties:d._ties||{},_tiesKind:d._tiesKind||{},_exposeTop:{...(d._exposeTop||{})},

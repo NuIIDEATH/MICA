@@ -1,0 +1,8 @@
+top: dual
+pads:
+  - port: top.pad
+    drive: top.a
+    alternate_drive: top.b
+    enable: top.sel
+connections:
+  - {src: top.pad, dst: top.sense}

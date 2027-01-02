@@ -1,0 +1,12 @@
+top: chip
+wrappers: [outer, inner, receive]
+parameters: {N: 2}
+connections:
+  - {src: tx.path.s.y.hdr.code, dst: rx.d.a.hdr.code}
+  - {src: tx.path.s.y.hdr.flag, dst: rx.d.a.hdr.flag}
+  - {src: tx.path.s.y.payload, dst: rx.d.a.payload}
+  - {src: top.reset, dst: rx.d.reset_n, invert: true}
+  - {src: 'top.data[7:4]', dst: rx.d.upper}
+  - {src: 'top.data[3:0]', dst: 'rx.d.lanes[0]'}
+  - {const: '1', dst: 'rx.d.lanes[1]'}
+  - {src: rx.d.z, dst: top.status}

@@ -48,7 +48,7 @@ function duplicateInstance(id){
       const src=instances[sid];if(!src)continue;
       const md=parser.getModule(src.moduleKey);if(!md)continue;
       const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
-      inst.params={...src.params};
+      inst.params={...src.params};inst._paramOverrides={...src._paramOverrides};
       inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
       inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
       inst.clocks=[...src.clocks];inst.resets=[...src.resets];
@@ -112,7 +112,7 @@ function duplicateInstance(id){
   const md=parser.getModule(src.moduleKey);if(!md){toast('Module def not found','error');return;}
   saveSnapshot();
   const inst=new Instance(md,src.x+30,src.y+30,{skipInitMeta:true});inst.instanceName=inst._autoName(md.name);
-  inst.params={...src.params};
+  inst.params={...src.params};inst._paramOverrides={...src._paramOverrides};
   inst._portOverrides=JSON.parse(JSON.stringify(src._portOverrides||{}));
   inst.portGroups=JSON.parse(JSON.stringify(src.portGroups));
   inst.clocks=[...src.clocks];inst.resets=[...src.resets];

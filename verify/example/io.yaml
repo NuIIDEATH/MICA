@@ -1,0 +1,13 @@
+top: io_top
+wrappers: [bridge, pad_bank]
+pads:
+  - port: top.pad
+    drive: {mux: {select: top.sel, high: top.data, low: top.backup}}
+    enable: top.oe_n
+    active_low: true
+connections:
+  - {src: top.clk, dst: tx.send.clk}
+  - {src: top.clk, dst: rx.clk}
+  - {src: tx.send.p.packet, dst: rx.p.packet}
+  - {src: rx.p.ready, dst: tx.send.p.ready}
+  - {src: top.pad, dst: top.sample}

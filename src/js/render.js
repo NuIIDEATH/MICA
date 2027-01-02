@@ -884,7 +884,7 @@ function batchChangeParam(key,val){
   saveSnapshot();
   for(const inst of selInsts){
     if(inst.params&&Object.prototype.hasOwnProperty.call(inst.params,key)){
-      inst.params[key]=String(val).trim();
+      setParamOverride(inst,key,String(val).trim());
       inst.invalidateMeta?.();
     }
   }
@@ -1904,7 +1904,7 @@ function toggleModuleLock(){
     }
     inst.moduleKey=newKey;    inst.moduleName=mod.name;
     inst.instanceName=inst._autoName(mod.name);
-    inst.params={};for(const p of mod.params)if(!p.isLocal)inst.params[p.name]=p.default||p.value||'';
+    inst.params={};inst._paramOverrides={};for(const p of mod.params)if(!p.isLocal)inst.params[p.name]=p.default||p.value||'';
     inst.layoutStyle=mod.layoutStyle||'grouped';
     inst.ports=mod.ports.map(p=>({...p,dimensions:[...(p.dimensions||[])],cooccurInsts:[...(p.cooccurInsts||[])],isClk:grouper._isClock(p.name),isRst:grouper._isReset(p.name)}));
     if(typeof _cleanDirectionBindings==='function')for(const p of inst.ports)_cleanDirectionBindings(inst,p.name,p.direction);
@@ -2080,7 +2080,7 @@ function _genUserContent(inst){
   for(const p of ifs)vv+=`// interface ${p}\n`;
   return vv.trim();
 }
-function changeParam(n,v){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(selectedId){saveSnapshot();const inst=instances[selectedId];inst.params[n]=v;inst.invalidateMeta?.();renderAllInstances();updateProps();logMsg(`Param ${n}=${v}`);}}
+function changeParam(n,v){if(typeof guardReadOnly==='function'&&guardReadOnly())return;if(selectedId){saveSnapshot();const inst=instances[selectedId];setParamOverride(inst,n,v);inst.invalidateMeta?.();renderAllInstances();updateProps();logMsg(`Param ${n}=${v}`);}}
 function saveUserModuleContent(value){
   if(typeof guardReadOnly==='function'&&guardReadOnly())return;
   if(!selectedId)return;

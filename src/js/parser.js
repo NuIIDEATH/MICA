@@ -1002,13 +1002,7 @@ class VerilogParser{
             if(inst.moduleKey!==key)continue;
             const oldPorts=new Set(inst.ports.map(p=>p.name));
             // Sync inst.params: prune removed, update unchanged defaults, add new params
-            const nextParams={};
-            for(const [pk,defVal] of Object.entries(newParamDefs)){
-              const curVal=inst.params?.[pk];
-              if(curVal===undefined||curVal===oldParamDefs[pk])nextParams[pk]=defVal;
-              else nextParams[pk]=curVal;
-            }
-            inst.params=nextParams;
+            syncInstanceParams(inst,oldParamDefs,newParamDefs);
             // Migrate port groups
             inst.portGroups=inst.portGroups.filter(g=>{
               g.portNames=g.portNames.filter(n=>newPorts.has(n));
@@ -1174,12 +1168,7 @@ class VerilogParser{
         for(const inst of Object.values(instances)){
           if(inst.moduleKey!==key)continue;
           const oldPortNames=new Set((inst.ports||[]).map(p=>p.name));
-          const nextParams={};
-          for(const [pk,defVal] of Object.entries(newParamDefs)){
-            const curVal=inst.params?.[pk];
-            nextParams[pk]=(curVal===undefined||curVal===oldParamDefs[pk])?defVal:curVal;
-          }
-          inst.params=nextParams;
+          syncInstanceParams(inst,oldParamDefs,newParamDefs);
           inst.ports=JSON.parse(JSON.stringify(effectiveIfPorts));
           if(typeof _cleanDirectionBindings==='function')for(const p of inst.ports)_cleanDirectionBindings(inst,p.name,p.direction);
           inst.portGroups=(inst.portGroups||[]).filter(g=>{

@@ -6320,16 +6320,19 @@ test('V371-12: micap.md P2-6 (standalone .f implicit pkg:: in width), P2-12 (pac
   assert.equal(ap.ok, true, `apply failed: ${ap.error || ''}`);
 
   // P2-6: standalone .f must include soc_pkg.sv BEFORE no_imp_mod.sv even without `import`
-  const ex = k.call('exportArtifacts', { format: 'sv', extras: ['filelist'], filelistMode: 'standalone' });
+  // (shared_in has 8b vs 16b width mismatch which now blocks normal export per MICA-05; verify block + force export)
+  const exBlocked = k.call('exportArtifacts', { format: 'sv', extras: ['filelist'], filelistMode: 'standalone' });
+  assert.equal(exBlocked.ok, false, 'Expected shared_in width mismatch to block normal export');
+  const ex = k.call('exportArtifacts', { format: 'sv', extras: ['filelist'], filelistMode: 'standalone', force: true });
   assert.equal(ex.ok, true);
   const idxPkg = ex.filelist.indexOf('soc_pkg.sv');
   const idxMod = ex.filelist.indexOf('no_imp_mod.sv');
   assert.ok(idxPkg >= 0 && idxMod > idxPkg, `Expected soc_pkg.sv before no_imp_mod.sv in:\n${ex.filelist}`);
 
-  // P2-12: scalar packed struct bit-slice has 0 Type mismatch blocking errors; shared_in emits width warning
+  // P2-12: scalar packed struct bit-slice has 0 Type mismatch blocking errors; shared_in emits blocking width error
   const errs = k.call('getErrors', {});
   assert.equal(errs.blocking.filter(e => e.type === 'type').length, 0, `Unexpected Type mismatch: ${JSON.stringify(errs.blocking)}`);
-  assert.ok(errs.warnings.some(w => w.type === 'width' && w.msg.includes('shared_in')), `Expected shared_in width warning, got: ${JSON.stringify(errs.warnings)}`);
+  assert.ok(errs.blocking.some(e => e.type === 'width' && e.msg.includes('shared_in')), `Expected shared_in blocking width error, got: ${JSON.stringify(errs.blocking)}`);
 });
 
 test('V371-13: micap.md P2-13 — mica_export .mica.json carries sourceFilePaths/incDirs and block-commented `include is ignored', async () => {
@@ -8536,6 +8539,10 @@ test('MICA40: explicit interface placement is identical in wrapper JSON and SV',
   assert.equal(data.wrapMeta.ports.length,1);
   assert.equal(data.wrapMeta.ports[0].direction,'interface');
   assert.ok(sv.includes('bus_if.slave '+data.wrapMeta.ports[0].name),sv);
+  const top=run("_genExportVerilog('soc_top')").split('module soc_top')[1];
+  const declaration=top.indexOf('bus_if u_bus_if (');
+  assert.ok(declaration>=0 && declaration<top.indexOf('(u_bus_if)'),top);
+  assert.ok(declaration<top.indexOf('a u_a ('),top);
   assert.equal(run('wrappers[0].instances.size'),2);
 });
 
@@ -8967,4 +8974,301 @@ test('Review: group counts include full ties and only matching virtual slices',a
   assert.deepEqual(counts(),[2]);
   apply({...group,action:'split_slots',slotCount:2});
   assert.deepEqual(counts(),[2,1]);
+});
+
+test('AUDIT-MICA-01: slice parameter scoping folds fixed instance params, maps explicit overrides, and blocks unmapped wrapper params', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const content = `
+module src #(parameter W=8)(output [W-1:0] y); assign y = 8'h80; endmodule
+module dst #(parameter DW=8)(input [DW-1:0] a, input b, input [3:0] n4); endmodule
+`;
+  // 1. Shadowed top W=4 vs unoverridden src W=8 -> folds [W-1] to [7], and dstSlice [DW-1] folds to [7]
+  const k1 = await createMicaKernel({ projectRoot: root });
+  k1.call('loadFiles', { files: [{ name: 'ip.sv', content }] });
+  assert.ok(k1.call('apply', { ops: [
+    { op: 'set_top_config', topParams: { W: 4, DW: 4 } },
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.y', dst: 'd.b', srcSlice: '[W-1]' },
+    { op: 'connect', src: 's.y', dst: 'd.a', srcSlice: '[W-1:4]', dstSlice: '[DW-1:4]' },
+  ] }).ok);
+  const ex1 = k1.call('exportArtifacts', { topName: 'top_shadow' });
+  assert.ok(ex1.ok, ex1.error);
+  assert.match(ex1.sv, /w_s_y\[7\]/);
+  assert.match(ex1.sv, /w_d_a\[7:4\]\s*=\s*w_s_y\[7:4\]/);
+
+  // 2. Missing parent W -> folds cleanly to [7:4]
+  const k2 = await createMicaKernel({ projectRoot: root });
+  k2.call('loadFiles', { files: [{ name: 'ip.sv', content }] });
+  assert.ok(k2.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.y', dst: 'd.n4', srcSlice: '[W-1:4]' },
+  ] }).ok);
+  const ex2 = k2.call('exportArtifacts', { topName: 'top_missing' });
+  assert.ok(ex2.ok, ex2.error);
+  assert.match(ex2.sv, /w_s_y\[7:4\]/);
+
+  // 3. Explicit override .W(TOP_W) -> maps [W-1] to [TOP_W-1]
+  const k3 = await createMicaKernel({ projectRoot: root });
+  k3.call('loadFiles', { files: [{ name: 'ip.sv', content }] });
+  assert.ok(k3.call('apply', { ops: [
+    { op: 'set_top_config', topParams: { TOP_W: 4 } },
+    { op: 'instantiate', module: 'src', name: 's', params: { W: 'TOP_W' } },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.y', dst: 'd.b', srcSlice: '[W-1]' },
+  ] }).ok);
+  const ex3 = k3.call('exportArtifacts', { topName: 'top_override' });
+  assert.ok(ex3.ok, ex3.error);
+  assert.match(ex3.sv, /w_s_y\[TOP_W-1\]/);
+
+  // 4. Wrapper without W param blocks instance overriding .W(W) with slice [W-1]
+  const k4 = await createMicaKernel({ projectRoot: root });
+  k4.call('loadFiles', { files: [{ name: 'ip.sv', content }] });
+  assert.ok(k4.call('apply', { ops: [
+    { op: 'set_top_config', topParams: { W: 4 } },
+    { op: 'instantiate', module: 'src', name: 's', params: { W: 'W' } },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.y', dst: 'd.b', srcSlice: '[W-1]' },
+    { op: 'wrap', name: 'sub_w', instanceName: 'u_sub', instances: ['s', 'd'] },
+  ] }).ok);
+  const ex4 = k4.call('exportArtifacts', { topName: 'top_wrap_block' });
+  assert.equal(ex4.ok, false, 'Unmapped wrapper param in slice must block export');
+});
+
+test('AUDIT-MICA-02: multi-dim packed partial coverage blocks in strict mode, fills explicitly when allowed, and clears warnings on full coverage', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const content = `
+module src(output [7:0] y, output [3:0] n4); endmodule
+module dst(input [1:0][7:0] a, output [1:0][7:0] z); endmodule
+`;
+  const k = await createMicaKernel({ projectRoot: root });
+  k.call('loadFiles', { files: [{ name: 'md.sv', content }] });
+  assert.ok(k.call('apply', { ops: [
+    { op: 'set_top_config', unconnInput: 'block' },
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.y', dst: 'd.a', dstSlice: '[0]' },
+    { op: 'tie', target: 'd.z', value: 'top:z' },
+  ] }).ok);
+  const e1 = k.call('getErrors');
+  assert.ok(e1.blocking.some(err => err.type === 'unconn-in' && err.msg.includes('[1]')), JSON.stringify(e1.blocking));
+  assert.equal(k.call('exportArtifacts', { topName: 'top_md' }).ok, false);
+
+  // Active-low default fill unblocks and emits explicit {8{1'b1}}
+  assert.ok(k.call('apply', { ops: [{ op: 'set_dst_fill', target: 'd.a', fill: '1' }] }).ok);
+  const exFill = k.call('exportArtifacts', { topName: 'top_md' });
+  assert.ok(exFill.ok, exFill.error);
+  assert.match(exFill.sv, /assign\s+w_d_a\[1\]\s*=\s*\{8\{1'b1\}\};/);
+  assert.ok(!/partial multi-dim/.test(exFill.sv));
+
+  // Mixed constSlice + wire full coverage emits no fill and no multi-dim warning
+  assert.ok(k.call('apply', { ops: [
+    { op: 'set_const_slices', target: 'd.a', slices: [{ slice: '[1]', value: "8'hA5" }] },
+  ] }).ok);
+  const exFull = k.call('exportArtifacts', { topName: 'top_md' });
+  assert.ok(exFull.ok, exFull.error);
+  assert.match(exFull.sv, /assign\s+w_d_a\[1\]\s*=\s*8'hA5;/);
+  assert.ok(!/\{8\{1'b1\}\}/.test(exFull.sv));
+  assert.ok(!/partial multi-dim/.test(exFull.sv));
+});
+
+test('AUDIT-MICA-03: slice bounds enforce declared direction and accept valid negative indices', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const content = `
+module src(output [7:0] desc8, output [0:7] asc8, output [3:-4] neg8); endmodule
+module dst(input [3:0] d4, input [7:0] d8, input [0:7] da8); endmodule
+`;
+  // Reversed range [4:7] on [7:0] blocked
+  const k1 = await createMicaKernel({ projectRoot: root });
+  k1.call('loadFiles', { files: [{ name: 'dir.sv', content }] });
+  k1.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.desc8', dst: 'd.d4', srcSlice: '[4:7]' },
+  ] });
+  assert.equal(k1.call('exportArtifacts').ok, false, 'reversed srcSlice [4:7] on [7:0] must block');
+
+  // Reversed dstSlice [0:3] on [7:0] blocked
+  const k2 = await createMicaKernel({ projectRoot: root });
+  k2.call('loadFiles', { files: [{ name: 'dir.sv', content }] });
+  k2.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.desc8', dst: 'd.d8', srcSlice: '[7:4]', dstSlice: '[0:3]' },
+  ] });
+  assert.equal(k2.call('exportArtifacts').ok, false, 'reversed dstSlice [0:3] on [7:0] must block');
+
+  // Ascending [0:3] on [0:7] AND negative [-1:-4] on [3:-4] AND single negative [-4] must pass
+  const k3 = await createMicaKernel({ projectRoot: root });
+  k3.call('loadFiles', { files: [{ name: 'dir.sv', content }] });
+  k3.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.asc8', dst: 'd.da8', srcSlice: '[0:3]', dstSlice: '[0:3]' },
+    { op: 'connect', src: 's.neg8', dst: 'd.d4', srcSlice: '[-1:-4]' },
+  ] });
+  const e3 = k3.call('getErrors');
+  assert.equal(e3.blocking.length, 0, JSON.stringify(e3.blocking));
+  assert.equal(k3.call('exportArtifacts').ok, true);
+});
+
+test('AUDIT-MICA-04: sliced paths enforce unpacked array compatibility while allowing legal single-element to vector', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const content = `
+module src(output [15:0] v16, output [3:0] arr4 [3:0]); endmodule
+module dst(input [3:0] a2 [1:0], input [7:0] v8, input [3:0] v4); endmodule
+`;
+  // 16b sliced [7:0] -> [3:0] a2 [1:0] blocked
+  const k1 = await createMicaKernel({ projectRoot: root });
+  k1.call('loadFiles', { files: [{ name: 'u.sv', content }] });
+  k1.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.v16', dst: 'd.a2', srcSlice: '[7:0]' },
+  ] });
+  assert.equal(k1.call('exportArtifacts').ok, false);
+
+  // [3:0] arr4 [3:0] sliced [1:0] -> [7:0] v8 blocked
+  const k2 = await createMicaKernel({ projectRoot: root });
+  k2.call('loadFiles', { files: [{ name: 'u.sv', content }] });
+  k2.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.arr4', dst: 'd.v8', srcSlice: '[1:0]' },
+  ] });
+  assert.equal(k2.call('exportArtifacts').ok, false);
+
+  // Legal: single unpacked element [1] -> [3:0] v4 passes; matching unpacked slice [1:0] -> [3:0] a2 [1:0] passes
+  const k3 = await createMicaKernel({ projectRoot: root });
+  k3.call('loadFiles', { files: [{ name: 'u.sv', content }] });
+  k3.call('apply', { ops: [
+    { op: 'instantiate', module: 'src', name: 's' },
+    { op: 'instantiate', module: 'dst', name: 'd' },
+    { op: 'connect', src: 's.arr4', dst: 'd.v4', srcSlice: '[1]' },
+    { op: 'connect', src: 's.arr4', dst: 'd.a2', srcSlice: '[1:0]' },
+  ] });
+  assert.equal(k3.call('exportArtifacts').ok, true);
+});
+
+test('AUDIT-MICA-05: shared top input width mismatch blocks export and force export is independent of instance creation order', async () => {
+  const { createMicaKernel } = await import('../scripts/mica-kernel.mjs');
+  const content = 'module m8(input [7:0] a); endmodule\nmodule m4(input [3:0] a); endmodule\n';
+  const build = async (first8) => {
+    const k = await createMicaKernel({ projectRoot: root });
+    k.call('loadFiles', { files: [{ name: 's.sv', content }] });
+    const ops = first8
+      ? [{ op: 'instantiate', module: 'm8', name: 'd' }, { op: 'instantiate', module: 'm4', name: 'g' }]
+      : [{ op: 'instantiate', module: 'm4', name: 'g' }, { op: 'instantiate', module: 'm8', name: 'd' }];
+    ops.push({ op: 'tie', target: 'd.a', value: 'top:bus' }, { op: 'tie', target: 'g.a', value: 'top:bus' });
+    k.call('apply', { ops });
+    return {
+      blocked: k.call('exportArtifacts', { topName: 'top_shared' }),
+      forced: k.call('exportArtifacts', { topName: 'top_shared', force: true }),
+    };
+  };
+  const r1 = await build(true);
+  const r2 = await build(false);
+  assert.equal(r1.blocked.ok, false);
+  assert.equal(r2.blocked.ok, false);
+  assert.equal(r1.forced.ok, true);
+  assert.equal(r2.forced.ok, true);
+  assert.equal(r1.forced.sv, r2.forced.sv);
+});
+
+// Exercise the exported hardware as well as the pre-export checks.
+async function auditDesign(content, ops, topParams={}) {
+  const {createMicaKernel}=await import('../scripts/mica-kernel.mjs');
+  const k=await createMicaKernel();
+  assert.ok(k.call('loadFiles',{files:[{name:'ip.sv',content}]}).ok);
+  const result=k.call('apply',{ops:[{op:'set_top_config',unconnInput:'block',topParams},...ops]});
+  assert.ok(result.ok,result.error);
+  return {k,exportRTL:()=>k.call('exportArtifacts',{topName:'audit_top'})};
+}
+const auditInst=(module,name,params={})=>({op:'instantiate',module,name,params});
+const auditWire=opts=>({op:'connect',src:'s.y',dst:'d.a',...opts});
+const auditOut={op:'tie',target:'d.z',value:'top:observed'};
+const auditSink='module dst(input a,output z); assign z=a; endmodule';
+async function checkAuditOutput(t,content,rtl,variants) {
+  assert.ok(rtl.ok,JSON.stringify(rtl.blockingErrors)||rtl.error);
+  const {spawnSync}=await import('node:child_process');
+  const {tmpdir}=await import('node:os');
+  const cwd=fs.mkdtempSync(path.join(tmpdir(),'mica-sim-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  for(const [config,want] of variants) {
+    const tb='module tb; audit_top '+config+' dut(); initial begin #1; $display("%b",dut.observed); end endmodule';
+    fs.writeFileSync(path.join(cwd,'design.sv'),[content,rtl.sv,tb].join('\n'));
+    for(const [cmd,args] of [['iverilog',['-g2012','-s','tb','-o','sim','design.sv']],['vvp',['sim']]]) {
+      const r=spawnSync(cmd,args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000});
+      if(r.error?.code==='ENOENT')return t.skip(cmd+' unavailable');
+      assert.ifError(r.error);
+      assert.equal(r.status,0,r.stderr);
+      if(cmd==='vvp')assert.equal(r.stdout.trim(),want,config+'\n'+rtl.sv);
+    }
+  }
+}
+
+test('AUDIT-MICA-06: swapped operands keep their parent and child bindings',async t=>{
+  const content="module src #(parameter A=1,parameter B=1)(output [7:0] y); assign y=8'h20; endmodule\n"+auditSink;
+  for(const srcSlice of ['[A+B]','[B+A]']) {
+    const {exportRTL}=await auditDesign(content,[auditInst('src','s',{A:'B'}),auditInst('dst','d'),auditWire({srcSlice}),auditOut],{A:1,B:4});
+    await checkAuditOutput(t,content,exportRTL(),[['','1'],['#(.B(3))','0']]);
+  }
+});
+
+test('AUDIT-MICA-07: preserve implicit and explicitly identical expressions across save/load',async t=>{
+  const content='module src #(parameter W=8,parameter MSB=W-1)(output y); assign y=(MSB==7); endmodule\n'+auditSink;
+  for(const [params,want] of [[{},'1'],[{MSB:'W-1'},'0']]) {
+    const {k,exportRTL}=await auditDesign(content,[auditInst('src','s',params),auditInst('dst','d'),auditWire(),auditOut],{W:4});
+    const {data}=k.call('workspace',{action:'save',includeSourceFiles:true});
+    assert.ok(k.call('workspace',{action:'load',data:JSON.parse(JSON.stringify(data))}).ok);
+    await checkAuditOutput(t,content,exportRTL(),[['',want]]);
+  }
+});
+
+test('AUDIT-MICA-07: derived parameter slice follows the overridden leaf width',async t=>{
+  const content="module src #(parameter W=8,parameter MSB=W-1)(output [W-1:0] y); assign y=8'h80; endmodule\n"+auditSink;
+  for(const params of [{},{W:'N'}]){
+    const {exportRTL}=await auditDesign(content,[auditInst('src','s',params),auditInst('dst','d'),auditWire({srcSlice:'[MSB]'}),auditOut],{N:8});
+    await checkAuditOutput(t,content,exportRTL(),[['','1'],['#(.N(6))',params.W?'0':'1']]);
+  }
+});
+
+test('AUDIT-MICA-08: zero/one fill follows the elaborated dimensions, including shrink',async t=>{
+  const content="module src(output [7:0] y); assign y=8'h80; endmodule\n"+
+    'module dst #(parameter L=2)(input [L-1:0][7:0] a,output [L-1:0][7:0] z); assign z=a; endmodule';
+  for(const fill of ['0','1']){
+    const {exportRTL}=await auditDesign(content,[auditInst('src','s'),auditInst('dst','d',{L:'N'}),auditWire({dstSlice:'[0]'}),
+      {op:'set_dst_fill',target:'d.a',fill},auditOut],{N:2});
+    await checkAuditOutput(t,content,exportRTL(),[['#(.N(3))',fill.repeat(16)+'10000000'],['#(.N(1))','10000000']]);
+  }
+});
+
+test('AUDIT-MICA-09: equal total bits do not make shared unpacked and packed top inputs compatible',async()=>{
+  const content='module src(input [7:0] a); endmodule\nmodule dst(input [3:0] a [1:0]); endmodule';
+  const {k,exportRTL}=await auditDesign(content,[auditInst('src','s'),auditInst('dst','d'),
+    ...['s.a','d.a'].map(target=>({op:'tie',target,value:'top:bus'}))]);
+  assert.ok(k.call('getErrors').blocking.some(e=>e.type==='width'&&e.msg.includes('bus')));
+  assert.equal(exportRTL().ok,false);
+});
+
+test('AUDIT-MICA-10: only the final selector may be a range',async()=>{
+  for(const [key,src,dst] of [['srcSlice','[1:0][7:0]','[7:0]'],['dstSlice','[7:0]','[1:0][7:0]']]){
+    const content='module src(output '+src+' y); endmodule\nmodule dst(input '+dst+' a); endmodule';
+    const {k,exportRTL}=await auditDesign(content,[auditInst('src','s'),auditInst('dst','d'),auditWire({[key]:'[1:0][3:0]'}),
+      ...(key==='dstSlice'?[{op:'set_dst_fill',target:'d.a',fill:'0'}]:[])]);
+    assert.ok(k.call('getErrors').blocking.some(e=>e.type==='width'));
+    assert.equal(exportRTL().ok,false);
+  }
+});
+
+test('AUDIT-MICA-07: dropping and reintroducing a parameter clears its old override',async t=>{
+  const leaf='module src #(parameter W=8,parameter MSB=W-1)(output y); assign y=(MSB==7); endmodule\n';
+  const content=leaf+auditSink;
+  const {k,exportRTL}=await auditDesign(content,[auditInst('src','s'),auditInst('dst','d'),auditWire(),auditOut,
+    {op:'set_params',name:'s',params:{MSB:'W-1'}}],{W:4});
+  for(const updated of ['module src #(parameter W=8)(output y); assign y=1; endmodule\n'+auditSink,content]){
+    assert.ok(k.call('loadFiles',{files:[{name:'ip.sv',content:updated}],autoRebind:true}).ok);
+  }
+  await checkAuditOutput(t,content,exportRTL(),[['','1']]);
 });

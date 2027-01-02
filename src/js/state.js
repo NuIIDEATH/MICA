@@ -433,7 +433,7 @@ function captureState(opts={}){
   for(const [id,inst] of Object.entries(instances)){
     snap.instances[id]={
       id:inst.id, moduleKey:inst.moduleKey, moduleName:inst.moduleName,
-      instanceName:inst.instanceName, params:{...inst.params},
+      instanceName:inst.instanceName, params:{...inst.params},_paramOverrides:{...inst._paramOverrides},
       portGroups:inst.portGroups.map(stripGrpDerived),
       clocks:[...inst.clocks], resets:[...inst.resets],
       ungroupedPorts:[...inst.ungroupedPorts], _ties:{...inst._ties}, _tiesKind:inst._tiesKind?{...inst._tiesKind}:null,
@@ -562,7 +562,7 @@ function _restoreSnapshot(snap,opts={}){
     const modDef=parser.getModule(idata.moduleKey)||parser.unresolvedModules?.[idata.moduleKey]||{key:idata.moduleKey,name:idata.moduleName,ports:idata.ports||[],params:[]};
     const inst=new Instance(modDef,idata.x,idata.y,{skipInitMeta:true});
     inst.id=idata.id;inst.instanceName=idata.instanceName;
-    inst.params={...idata.params};inst.portGroups=JSON.parse(JSON.stringify(idata.portGroups));
+    inst.params={...idata.params};inst._paramOverrides={...idata._paramOverrides};inst.portGroups=JSON.parse(JSON.stringify(idata.portGroups));
     inst.clocks=[...idata.clocks];inst.resets=[...idata.resets];
     inst.ungroupedPorts=[...idata.ungroupedPorts];inst._ties={...idata._ties};inst._tiesKind=idata._tiesKind?{...idata._tiesKind}:undefined;
     inst._exposeTop={...(idata._exposeTop||{})};
@@ -822,7 +822,7 @@ function unpackWrapToLocal(instId,opts={}){
     }
     Object.assign(ni,{
       moduleKey:mk,moduleName:md.name,
-      instanceName:baseName,params:JSON.parse(JSON.stringify(d.params||{})),
+      instanceName:baseName,params:JSON.parse(JSON.stringify(d.params||{})),_paramOverrides:{...d._paramOverrides},
       portGroups:JSON.parse(JSON.stringify(d.portGroups||[])),
       clocks:[...(d.clocks||[])],resets:[...(d.resets||[])],
       clockGroups:d.clockGroups?JSON.parse(JSON.stringify(d.clockGroups)):null,

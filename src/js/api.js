@@ -598,7 +598,7 @@
               for(const k of Object.keys(op.params)){
                 if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${mod.name}"`);
               }
-              for(const [k,v] of Object.entries(op.params))inst.params[k]=String(v);
+              for(const [k,v] of Object.entries(op.params))setParamOverride(inst,k,v);
               inst.invalidateMeta?.();
             }
             instances[inst.id]=inst;
@@ -632,7 +632,7 @@
             for(const k of Object.keys(pMap)){
               if(!validParamNames.has(k))throw new Error(`Unknown parameter "${k}" on module "${inst.moduleName}"`);
             }
-            for(const [k,v] of Object.entries(pMap))inst.params[k]=String(v);
+            for(const [k,v] of Object.entries(pMap))setParamOverride(inst,k,v);
             inst.invalidateMeta?.();
             logs.push(`Updated params on ${inst.instanceName}`);
             break;
@@ -1797,14 +1797,10 @@
               mod.imports=Array.isArray(op.imports)?op.imports.map(s=>String(s).trim()).filter(Boolean):[];
             }
             if(op.params!==undefined){
-              const oldDefs=new Map(mod.params.map(p=>[p.name,p.default??p.value]));
+              const oldDefs=Object.fromEntries(mod.params.map(p=>[p.name,p.default??p.value]));
               mod.params=_userModuleParams(op.params);
-              for(const inst of affectedInsts){
-                inst.params=Object.fromEntries(mod.params.map(p=>{
-                  const cur=inst.params?.[p.name];
-                  return [p.name,cur===undefined||cur===oldDefs.get(p.name)?p.default:cur];
-                }));
-              }
+              const newDefs=Object.fromEntries(mod.params.map(p=>[p.name,p.default]));
+              for(const inst of affectedInsts)syncInstanceParams(inst,oldDefs,newDefs);
             }
             if(Array.isArray(op.removePorts)&&op.removePorts.length>0){
               const rmSet=new Set(op.removePorts.map(s=>String(s||'').trim()).filter(Boolean));

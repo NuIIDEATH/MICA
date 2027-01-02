@@ -8,6 +8,7 @@ class Instance{
     this.instanceName=this._autoName(modDef.name);
     if(modDef.userContent!==undefined)this._userContent=modDef.userContent;
     this.params={};
+    this._paramOverrides={};
     for(const p of modDef.params)if(!p.isLocal)this.params[p.name]=p.default||p.value||'';
     this.layoutStyle=modDef.layoutStyle||'grouped';
     this.ports=modDef.ports.map((p,idx)=>{
@@ -302,15 +303,24 @@ class Instance{
     }
     Object.assign(out,scopeDefaults);
     _applyImports(mod?.imports);
-    if(mod)for(const p of mod.params)out[p.name]=p.default||p.value||'';
+    if(!mod?.params?.length&&!Object.keys(this.params||{}).length)return out;
+    const parentValues={...out};
+    const defaults=new Map();
+    if(mod)for(const p of mod.params){
+      out[p.name]=p.default||p.value||'';
+      defaults.set(p.name,out[p.name]);
+    }
     for(const [k,v] of Object.entries(this.params||{})){
       const sv=String(v??'').trim();
       if(!sv)continue;
-      if(sv===k){
-        if(Object.prototype.hasOwnProperty.call(scopeDefaults,k))out[k]=scopeDefaults[k];
-      }else{
-        out[k]=sv;
-      }
+      if(this._paramOverrides?.[k]!==true&&sv===defaults.get(k))continue;
+      // Evaluate parent references before child names can shadow them.
+      const refs=typeof _extractParamSymbols==='function'?_extractParamSymbols(sv,[]):[];
+      const resolved=refs.some(id=>defaults.has(id))&&typeof _resolveExpr==='function'
+        ?_resolveExpr(sv,parentValues):null;
+      if(resolved!==null)out[k]=String(resolved);
+      else if(sv!==k)out[k]=sv;
+      else if(Object.hasOwn(scopeDefaults,k))out[k]=scopeDefaults[k];
     }
     return out;
   }

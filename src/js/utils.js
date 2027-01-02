@@ -481,13 +481,8 @@ function loadWrapJsonObject(data,filename){
           inst.resetGroups=inst.resetGroups.map(g=>({...g,portNames:(g.portNames||[]).filter(n=>newPorts.has(n))})).filter(g=>g.portNames.length>=2);
           if(inst.resetGroups.length===0)inst.resetGroups=null;
         }
-        const nextParams={};
-        const oldDefs=new Map((prevMod?.params||[]).map(p=>[p.name,p.default??p.value]));
-        for(const pr of params){
-          const cur=inst.params?.[pr.name];
-          nextParams[pr.name]=cur===undefined||cur===oldDefs.get(pr.name)?(pr.default??pr.value??'1'):cur;
-        }
-        inst.params=nextParams;
+        const oldDefs=Object.fromEntries((prevMod?.params||[]).map(p=>[p.name,p.default??p.value]));
+        syncInstanceParams(inst,oldDefs,Object.fromEntries(params.map(p=>[p.name,p.default??p.value??'1'])));
         const oldPortNames=new Set((inst.ports||[]).map(p=>p.name));
         if(inst._portOverrides){for(const k of Object.keys(inst._portOverrides))if(!newPorts.has(k))delete inst._portOverrides[k];}
         inst.ports=ports.map(p=>({...p,dimensions:[...(p.dimensions||[])]}));
@@ -913,4 +908,27 @@ function _foldSlice1D(baseSl,subSl,targetPort){
     return start===end?'['+start+']':'['+start+':'+end+']';
   }
   return nHi===nLo?`[${nLo}]`:`[${nHi}:${nLo}]`;
+}
+
+// Bindings are parent expressions even when their text equals a leaf default.
+function setParamOverride(inst,name,value){
+  inst.params[name]=String(value);
+  (inst._paramOverrides??={})[name]=true;
+}
+
+// A reload keeps explicit bindings, updates inherited values and forgets
+// removed names. Older snapshots only record values differing from defaults
+// implicitly, so retain those too.
+function syncInstanceParams(inst,oldDefs,newDefs){
+  const params={...newDefs},overrides={};
+  for(const name of Object.keys(newDefs)){
+    if(!Object.hasOwn(inst.params||{},name))continue;
+    const current=inst.params[name];
+    if(inst._paramOverrides?.[name]===true||current!==oldDefs[name]){
+      params[name]=current;
+      overrides[name]=true;
+    }
+  }
+  inst.params=params;
+  inst._paramOverrides=overrides;
 }
